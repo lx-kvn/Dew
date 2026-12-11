@@ -6,7 +6,7 @@
 
 把任何 Windows 應用程式打包成 macOS DMG 風格、拖曳就能安裝的安裝檔。是舊專案 `mac-style-windows-installer`（Python 版）的 Rust 重寫，目標是拿掉網頁介面、跑得更快、體積更小。
 
-- **名稱還沒定**，資料夾名 `DragSetup` 是暫定的。程式碼裡的套件名、登錄表機碼名、視窗標題先不要寫死成這個名字，集中放在一個常數，之後好換。
+- **名稱是 Dew**（2026-12-12 定案，GitHub 上沒有同類工具撞名）。資料夾名 `DragSetup` 是舊的暫定名，還沒改。程式碼裡會出現在使用者電腦上的名字一律從 `product.rs` 的常數拿，不要到處寫死。
 - 技術：Rust + `windows` crate。安裝檔的畫面不用介面框架，自己用 Win32 + Direct2D + DirectWrite 畫，預設用 CPU 畫（ADR-0005）。打包工具用什麼還沒決定。
 - 本機 Rust 是 1.93，`Cargo.toml` 寫 `rust-version = "1.93"`（edition 2024）。不要擅自更新使用者電腦上的 Rust。
 - 介面走 Apple 風格。Claude Code 做介面、動畫前先載入 `apple-design` skill。

@@ -31,7 +31,7 @@
 ## 全部單子共用的規定
 
 - 程式碼放 `crates/` 底下，見 001。
-- **測試絕對不碰使用者真的東西**：檔案一律在測試自己建的暫存資料夾；登錄表一律在 `HKCU\Software\DragSetupTest\<每個測試自己的隨機名稱>` 底下，測完刪掉。做法見 001 的「環境 (Env)」。
+- **測試絕對不碰使用者真的東西**：檔案一律在測試自己建的暫存資料夾；登錄表一律在 `HKCU\Software\DewTest\<每個測試自己的隨機名稱>` 底下，測完刪掉。做法見 001 的「環境 (Env)」。
 - commit 前 `cargo fmt --check`、`cargo clippy --all-targets --locked -- -D warnings`、`cargo test --locked` 都要過。
 - 有 `unsafe` 的地方，上面寫 `// SAFETY:` 說明為什麼安全。
 - 錯誤訊息、註解用繁體中文。

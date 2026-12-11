@@ -46,11 +46,11 @@ profile 照實驗 01、02：`release`（opt-level 3、lto、codegen-units 1、st
 
 ### `product.rs`：名稱集中放一處
 
-專案名稱還沒定（`CLAUDE.md`）。所有會出現在使用者電腦上的名字都從這裡拿：
+專案名稱是 Dew。所有會出現在使用者電腦上的名字都從這裡拿，不要到處寫死：
 
 ```rust
-/// 本專案的名稱（暫定）。資料夾、標記檔位置都用它。
-pub const PRODUCT_NAME: &str = "DragSetup";
+/// 本專案的名稱。資料夾、標記檔位置都用它。
+pub const PRODUCT_NAME: &str = "Dew";
 ```
 
 ### `env.rs`：環境（Env）
@@ -86,13 +86,13 @@ impl Env {
 另外提供一個**測試小工具**（`#[cfg(test)]` 或 `pub mod testing`，後面的單子都會用）：
 
 ```rust
-/// 建一個暫存資料夾和 HKCU\Software\DragSetupTest\<隨機名稱> 機碼，
+/// 建一個暫存資料夾和 HKCU\Software\DewTest\<隨機名稱> 機碼，
 /// Drop 時兩個都刪掉（登錄表用 RegDeleteTreeW，只刪這個測試自己的機碼）。
 pub struct TestEnv { pub env: Env, /* ... */ }
 impl TestEnv { pub fn new() -> TestEnv; }
 ```
 
-隨機名稱用 `BCryptGenRandom` 產生 8 bytes 轉十六進位。**`RegDeleteTreeW` 只能對 `Software\DragSetupTest\` 開頭的機碼呼叫**，在函式裡 assert 這件事。
+隨機名稱用 `BCryptGenRandom` 產生 8 bytes 轉十六進位。**`RegDeleteTreeW` 只能對 `Software\DewTest\` 開頭的機碼呼叫**，在函式裡 assert 這件事。
 
 ### CI
 
