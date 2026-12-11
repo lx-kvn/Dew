@@ -61,6 +61,8 @@ pub enum Rule {
     ReparsePoint,
     /// 捷徑只能是捷徑資料夾底下直接一層的 `.lnk`。
     NotShortcut,
+    /// 實際打開的位置跟寫的不一樣（檢查之後中間某層被換掉了）。
+    PathChanged,
     /// 查詢檔案屬性失敗（不是「不存在」），看不清楚就不放行。
     Io(String),
     /// 允許的根本身不合規則：是系統資料夾、在 Windows 資料夾底下、或是它們的上層。
@@ -89,6 +91,7 @@ impl fmt::Display for Reject {
             Rule::IsRoot => "就是允許的位置本身".to_string(),
             Rule::ReparsePoint => "路徑中間有重新導向點（junction 或 symlink）".to_string(),
             Rule::NotShortcut => "不是捷徑資料夾裡的 .lnk".to_string(),
+            Rule::PathChanged => "實際打開的位置跟紀錄的不一樣".to_string(),
             Rule::Io(e) => format!("查詢檔案屬性失敗：{e}"),
             Rule::ForbiddenRoot(what) => format!("不能用這個位置：{what}"),
             Rule::TooShallow => "離磁碟機根目錄太近，至少要兩層".to_string(),
@@ -530,6 +533,20 @@ impl AllowedRoots {
                 self.check_key(reg_root_name(*root), key)
             }
         }
+    }
+}
+
+/// 用 handle 實際打開的路徑（`GetFinalPathNameByHandleW` 的結果，`\\?\` 開頭）
+/// 是不是就是 `expected`。網路路徑（`\\?\UNC\`）一律不算。
+pub(crate) fn opened_matches(expected: &Path, opened: &[u16]) -> bool {
+    let prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let Some(rest) = opened.strip_prefix(&prefix[..]) else {
+        return false;
+    };
+    let opened = PathBuf::from(std::ffi::OsString::from_wide(rest));
+    match (normalize(expected), normalize(&opened)) {
+        (Ok(a), Ok(b)) => same(&a, &b),
+        _ => false,
     }
 }
 

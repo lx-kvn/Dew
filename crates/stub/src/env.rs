@@ -146,8 +146,29 @@ pub mod testing {
                 let _ = RegCloseKey(key);
             }
 
+            // 正式環境的 Uninstall 機碼一定存在，測試環境也先建好，
+            // 不然寫解除安裝資訊時會連 Uninstall 都記成「這次建的」，還原時被允許的根擋下。
+            let env = Env::for_test(&root, &reg_root);
+            let sub = HSTRING::from(env.uninstall_key_parent.as_str());
+            // SAFETY: 同上，建在剛剛建的測試機碼底下。
+            unsafe {
+                let err = RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    &sub,
+                    None,
+                    None,
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_WRITE,
+                    None,
+                    &mut key,
+                    None,
+                );
+                assert!(err.is_ok(), "建立測試機碼失敗：{err:?}");
+                let _ = RegCloseKey(key);
+            }
+
             TestEnv {
-                env: Env::for_test(&root, &reg_root),
+                env,
                 root,
                 reg_root,
             }
