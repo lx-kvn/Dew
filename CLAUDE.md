@@ -10,6 +10,7 @@
 - 技術：Rust + `windows` crate + Slint（見 ADR-0004，等實驗 01 定案）。
 - 本機 Rust 是 1.93，`Cargo.toml` 寫 `rust-version = "1.93"`（edition 2024）。不要擅自更新使用者電腦上的 Rust。
 - 介面走 Apple 風格。Claude Code 做介面、動畫前先載入 `apple-design` skill。
+- 畫 App 圖示一律用使用者給的 Apple 圓角範本（Affinity 檔）：`DragSetup_專案\素材\App Icon 範本\`。`App Icon 範本.af` 是滿版的，`App Icon 完整範本.af` 含陰影跟留白。
 
 ## 文件地圖
 
@@ -77,7 +78,7 @@ cargo test --locked
 
 - commit 前這三個都要過。
 - 不要為了讓檢查過關而加 `#[allow(...)]`；真的需要的話，旁邊寫為什麼。
-- 編譯產物放在 repo 外面：設 `CARGO_TARGET_DIR=DragSetup_專案/cargo-target`。
+- 編譯產物放在 repo 外面：正式程式設 `CARGO_TARGET_DIR=DragSetup_專案/編譯產物/cargo-target`，實驗用 `.../編譯產物/cargo-target-exp`。
 
 ## 實測守則
 
@@ -126,6 +127,20 @@ cargo test --locked
 
 - 有破壞性變更時，類型後面加 `!`，例如 `feat!: ...`。
 - commit 後用 `git show --stat` 確認該進去的檔案都有進去。
+
+## 資料夾
+
+上一層 `DragSetup_專案` 放不進 Git 的東西，**照用途收進子資料夾，不要直接散在這一層**：
+
+| 資料夾 | 放什麼 |
+|---|---|
+| `DragSetup\` | 專案本體（Git 追蹤） |
+| `素材\` | 設計素材，例如 `App Icon 範本\` |
+| `編譯產物\` | Cargo 的編譯輸出（`cargo-target`、`cargo-target-exp`） |
+| `實驗\測試資料\` | 實驗用的負載（例如 Haze 0.2.0、舊專案原始碼），多個實驗共用 |
+| `實驗\NN-輸出\` | 各實驗編出來的 exe、量測紀錄、測試安裝目錄 |
+
+要新增一類東西時，先想它屬於哪一類；真的都不屬於，再開新的子資料夾，並更新這張表。
 
 ## 分支
 
