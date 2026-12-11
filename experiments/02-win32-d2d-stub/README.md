@@ -16,14 +16,13 @@
 ## 怎麼跑
 
 ```bash
-export CARGO_TARGET_DIR="Dew_專案/編譯產物/cargo-target-exp"
 cargo build --profile min --features xz
 pack <stub2.exe> <資料夾> <setup.exe> xz   # pack 是實驗 01 的打包小工具
 
 setup.exe [--gpu] [--timing-out t.txt] [--auto-exit] [--extract-to x]
 ```
 
-`--gpu`：改用顯示卡畫（預設用 CPU，原因見下面）。編出來的檔案和紀錄在 `Dew_專案\實驗\02-輸出\`。
+`--gpu`：改用顯示卡畫（預設用 CPU，原因見下面）。編出來的檔案和紀錄在 repo 上一層的 `實驗/02-輸出/`。
 
 ## 結果
 

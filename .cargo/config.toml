@@ -1,0 +1,3 @@
+# 編譯產物放在 repo 外面（相對這個檔案所在的 .cargo 上一層，也就是 repo 根目錄）
+[build]
+target-dir = "../編譯產物/cargo-target"

@@ -10,7 +10,7 @@
 - 技術：Rust + `windows` crate。安裝檔的畫面不用介面框架，自己用 Win32 + Direct2D + DirectWrite 畫，預設用 CPU 畫（ADR-0005）。打包工具用什麼還沒決定。
 - 本機 Rust 是 1.93，`Cargo.toml` 寫 `rust-version = "1.93"`（edition 2024）。不要擅自更新使用者電腦上的 Rust。
 - 介面走 Apple 風格。Claude Code 做介面、動畫前先載入 `apple-design` skill。
-- 畫 App 圖示一律用使用者給的 Apple 圓角範本（Affinity 檔）：`Dew_專案\素材\App Icon 範本\`。`App Icon 範本.af` 是滿版的，`App Icon 完整範本.af` 含陰影跟留白。
+- 畫 App 圖示一律用使用者給的 Apple 圓角範本（Affinity 檔）：`../素材/App Icon 範本/`（repo 上一層）。`App Icon 範本.af` 是滿版的，`App Icon 完整範本.af` 含陰影跟留白。
 
 ## 文件地圖
 
@@ -22,7 +22,7 @@
 | `docs/tasks/` | 任務單（見下面「模型分工」） |
 | `experiments/NN-名稱/` | 技術驗證 |
 
-**舊專案是參考書，不是規則**：`mac-style-windows-installer_專案\mac-style-windows-installer`。它的 ADR、`CONTEXT.md`、`docs/investigations/` 可以查踩過的坑，但它的 `CLAUDE.md`、commit 規範、文件放法都不適用這裡。兩邊不相容（ADR-0003）。
+**舊專案是參考書，不是規則**：`../../mac-style-windows-installer_專案/mac-style-windows-installer`（相對 repo 根目錄）。它的 ADR、`CONTEXT.md`、`docs/investigations/` 可以查踩過的坑，但它的 `CLAUDE.md`、commit 規範、文件放法都不適用這裡。兩邊不相容（ADR-0003）。
 
 ## 模型分工
 
@@ -42,7 +42,7 @@
 
 ### OpenCode（之後）
 
-全域設定在 `~\.config\opencode\opencode.json`，這個專案照它的分工走：
+全域設定在使用者家目錄的 `~/.config/opencode/opencode.json`，這個專案照它的分工走：
 
 | 角色 | 模型 | 在這個專案負責 |
 |---|---|---|
@@ -97,7 +97,7 @@ cargo test --locked
 
 - commit 前這三個都要過。
 - 不要為了讓檢查過關而加 `#[allow(...)]`；真的需要的話，旁邊寫為什麼。
-- 編譯產物放在 repo 外面：正式程式設 `CARGO_TARGET_DIR=Dew_專案/編譯產物/cargo-target`，實驗用 `.../編譯產物/cargo-target-exp`。
+- 編譯產物放在 repo 外面，已經寫在 `.cargo/config.toml`（正式程式 → `../編譯產物/cargo-target`）和 `experiments/.cargo/config.toml`（實驗 → `../編譯產物/cargo-target-exp`），直接 `cargo build` 就好，不用設環境變數。
 
 ## 實測守則
 
@@ -149,7 +149,7 @@ cargo test --locked
 
 ## 資料夾
 
-上一層 `Dew_專案` 放不進 Git 的東西，**照用途收進子資料夾，不要直接散在這一層**：
+上一層資料夾（`Dew_專案`）放不進 Git 的東西，**照用途收進子資料夾，不要直接散在這一層**：
 
 | 資料夾 | 放什麼 |
 |---|---|
@@ -160,6 +160,14 @@ cargo test --locked
 | `實驗\NN-輸出\` | 各實驗編出來的 exe、量測紀錄、測試安裝目錄 |
 
 要新增一類東西時，先想它屬於哪一類；真的都不屬於，再開新的子資料夾，並更新這張表。
+
+## 隱私：不寫本機路徑和個人資料
+
+- **文件、程式碼、注釋、commit 訊息都不要寫這台電腦的絕對路徑**（磁碟機代號開頭的路徑、含使用者名稱的路徑），也不要寫帳號、email 這類個人資料。
+- 要指到 repo 外面的東西，用**相對 repo 根目錄**的路徑（例如 `../素材/`、`../實驗/測試資料/`）；使用者家目錄寫 `~`；系統資料夾寫 `%LOCALAPPDATA%` 這類變數。
+- 舉例用的路徑一律用假的（例如 `C:\Users\x\AppData\…`）。
+- 程式要用到系統資料夾時從 Windows API 拿（001 的 `Env`），不寫死。
+- 2026-12-12 使用者要求。之前的 commit 歷史裡還留有本機路徑，推上 GitHub 之前要決定要不要清。
 
 ## 分支
 

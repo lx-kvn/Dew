@@ -19,6 +19,7 @@
   - `src/lib.rs`、`src/main.rs`、`src/product.rs`、`src/env.rs`
 - 新增 `.github/workflows/ci.yml`
 - 修改 `.gitignore`（如果需要）
+- `.cargo/config.toml` 已經存在（編譯產物位置），不要改
 
 ## 規格
 
@@ -108,7 +109,6 @@ impl TestEnv { pub fn new() -> TestEnv; }
 ## 要跑的指令
 
 ```bash
-export CARGO_TARGET_DIR="Dew_專案/編譯產物/cargo-target"
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked

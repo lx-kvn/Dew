@@ -5,7 +5,7 @@
 
 ## 背景
 
-舊專案 `mac-style-windows-installer`（`mac-style-windows-installer_專案\mac-style-windows-installer`）從 v0.5 到 v0.17 都是預發布版，用 Python + pywebview + PyInstaller。本專案用 Rust 重寫，目標是拿掉網頁介面、跑得更快、體積更小。
+舊專案 `mac-style-windows-installer`（`../../mac-style-windows-installer_專案/mac-style-windows-installer`，相對 repo 根目錄）從 v0.5 到 v0.17 都是預發布版，用 Python + pywebview + PyInstaller。本專案用 Rust 重寫，目標是拿掉網頁介面、跑得更快、體積更小。
 
 ## 決定
 

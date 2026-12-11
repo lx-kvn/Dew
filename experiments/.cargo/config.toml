@@ -1,0 +1,3 @@
+# 實驗共用的編譯產物位置（相對 experiments/）
+[build]
+target-dir = "../../編譯產物/cargo-target-exp"

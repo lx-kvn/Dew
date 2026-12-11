@@ -15,7 +15,6 @@
 ## 怎麼跑
 
 ```bash
-export CARGO_TARGET_DIR="Dew_專案/編譯產物/cargo-target-exp"
 cargo build --profile min -p stub --features stub/xz     # min = 追體積（opt-level z）
 cargo build --release -p pack
 pack <stub.exe> <要裝的資料夾> <setup.exe> <none|deflate|zstd|xz>
@@ -25,7 +24,7 @@ setup.exe --timing-out t.txt --auto-exit    # 量啟動時間
 setup.exe --timing-out t.txt --extract-to x # 不開畫面，量解壓時間
 ```
 
-編出來的檔案和量測紀錄在 `Dew_專案\實驗\01-輸出\`，測試資料在 `..\測試資料\`。
+編出來的檔案和量測紀錄在 repo 上一層的 `實驗/01-輸出/`，測試資料在 `..\測試資料\`。
 
 ## 測試資料
 
