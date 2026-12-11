@@ -1,0 +1,451 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::*;
+use crate::env::testing::TestEnv;
+use crate::journal::RegValue;
+
+const LOCAL: &str = r"C:\Users\x\AppData\Local";
+const PARENT: &str = r"Software\DewTest\none\Uninstall";
+const APP: &str = "com.example.foo";
+
+/// 假的環境：路徑都是假的，不會碰到真的資料夾（只查屬性，不存在就停）。
+fn fake_env() -> Env {
+    Env::for_test(Path::new(LOCAL), r"Software\DewTest\none")
+}
+
+fn install() -> PathBuf {
+    PathBuf::from(format!(r"{LOCAL}\Programs\Foo"))
+}
+
+fn roots() -> AllowedRoots {
+    AllowedRoots::for_run(&fake_env(), &install(), APP).expect("for_run 應該成功")
+}
+
+fn rule_of(r: Result<(), Reject>) -> Rule {
+    r.expect_err("應該被擋").rule
+}
+
+#[test]
+fn 安裝目錄底下放行() {
+    let r = roots();
+    let ok = [
+        r"\Foo\bin\a.exe",
+        r"\FOO\BIN\A.EXE",
+        r"\Foo\a.exe",
+        r"\Foo\\bin\\\a.exe",
+        r"\Foo\bin\",
+        r"\Foo\中文 資料夾\檔案.txt",
+    ];
+    for s in ok {
+        let p = format!(r"{LOCAL}\Programs{s}");
+        r.check_path(Path::new(&p))
+            .unwrap_or_else(|e| panic!("{p}：{e}"));
+    }
+    // 小寫磁碟機代號、正斜線
+    r.check_path(Path::new(r"c:\Users\x\AppData\Local\Programs\Foo\a.exe"))
+        .unwrap();
+    r.check_path(Path::new("C:/Users/x/AppData/Local/Programs/Foo/a.exe"))
+        .unwrap();
+}
+
+#[test]
+fn 怪寫法一律擋() {
+    let r = roots();
+    let cases: &[(&str, Rule)] = &[
+        (
+            r"C:\Users\x\AppData\Local\Programs\Foo\..\Bar\a.exe",
+            Rule::DotComponent,
+        ),
+        (
+            r"C:\Users\x\AppData\Local\Programs\Foo\.\a.exe",
+            Rule::DotComponent,
+        ),
+        (
+            r"C:\Users\x\AppData\Local\Programs\Foo\bin\..",
+            Rule::DotComponent,
+        ),
+        (
+            r"C:\Users\x\AppData\Local\Programs\Foo\a.exe.",
+            Rule::DotComponent,
+        ),
+        (
+            r"C:\Users\x\AppData\Local\Programs\Foo\a.exe ",
+            Rule::DotComponent,
+        ),
+        (
+            r"C:\Users\x\AppData\Local\Programs\Foo\bin \a.exe",
+            Rule::DotComponent,
+        ),
+        (
+            r"\\?\C:\Users\x\AppData\Local\Programs\Foo\a.exe",
+            Rule::NotDrivePath,
+        ),
+        (
+            r"\\.\C:\Users\x\AppData\Local\Programs\Foo\a.exe",
+            Rule::NotDrivePath,
+        ),
+        (
+            r"\??\C:\Users\x\AppData\Local\Programs\Foo\a.exe",
+            Rule::NotDrivePath,
+        ),
+        (r"\\server\share\Foo\a.exe", Rule::NotDrivePath),
+        (r"//server/share/Foo/a.exe", Rule::NotDrivePath),
+        (r"Programs\Foo\a.exe", Rule::NotDrivePath),
+        (r"C:Programs\Foo\a.exe", Rule::NotDrivePath),
+        (
+            r"\Users\x\AppData\Local\Programs\Foo\a.exe",
+            Rule::NotDrivePath,
+        ),
+        ("", Rule::NotDrivePath),
+        (
+            r"C:\Users\x\AppData\Local\Programs\Foo\a.exe:evil",
+            Rule::Colon,
+        ),
+        (
+            r"C:\Users\x\AppData\Local\Programs\Foo\a.exe::$DATA",
+            Rule::Colon,
+        ),
+        (
+            r"C:\Users\x\AppData\Local\Programs\Foo\a*.exe",
+            Rule::BadChar,
+        ),
+        (
+            r"C:\Users\x\AppData\Local\Programs\Foo\a?.exe",
+            Rule::BadChar,
+        ),
+        (
+            "C:\\Users\\x\\AppData\\Local\\Programs\\Foo\\a\u{1}.exe",
+            Rule::BadChar,
+        ),
+        (
+            r"C:\Users\x\AppData\Local\Programs\FooBar\a.exe",
+            Rule::OutsideRoots,
+        ),
+        (
+            r"C:\Users\x\AppData\Local\Programs\Fo\a.exe",
+            Rule::OutsideRoots,
+        ),
+        (
+            r"C:\Users\x\AppData\Local\Programs\a.exe",
+            Rule::OutsideRoots,
+        ),
+        (
+            r"D:\Users\x\AppData\Local\Programs\Foo\a.exe",
+            Rule::OutsideRoots,
+        ),
+        (r"C:\Windows\System32\kernel32.dll", Rule::OutsideRoots),
+        (r"C:\Users\x\AppData\Local\Programs\Foo", Rule::IsRoot),
+        (r"C:\Users\x\AppData\Local\Programs\foo\", Rule::IsRoot),
+        (r"C:\Users\x\AppData\Local\StartMenu\Programs", Rule::IsRoot),
+    ];
+    for (p, want) in cases {
+        let got = rule_of(r.check_path(Path::new(p)));
+        assert_eq!(&got, want, "{p}");
+    }
+}
+
+#[test]
+fn 依動作種類檢查() {
+    let r = roots();
+    let file = |p: &str| Op::CreateFile {
+        path: PathBuf::from(p),
+        size: 0,
+        crc32: 0,
+    };
+    let lnk = |p: &str| Op::CreateShortcut {
+        path: PathBuf::from(p),
+    };
+    let start = format!(r"{LOCAL}\StartMenu\Programs");
+
+    r.check_op(&file(&format!(r"{LOCAL}\Programs\Foo\a.exe")))
+        .unwrap();
+    r.check_op(&Op::CreateDir {
+        path: PathBuf::from(format!(r"{LOCAL}\Programs\Foo\bin")),
+    })
+    .unwrap();
+    r.check_op(&lnk(&format!(r"{start}\Foo.lnk"))).unwrap();
+    r.check_op(&lnk(&format!(r"{start}\富士.LNK"))).unwrap();
+
+    // 檔案不能動到捷徑資料夾；捷徑只能是直接一層的 .lnk、不能在安裝目錄
+    let cases: &[(Op, Rule)] = &[
+        (file(&format!(r"{start}\Foo.lnk")), Rule::OutsideRoots),
+        (lnk(&format!(r"{start}\Sub\Foo.lnk")), Rule::NotShortcut),
+        (lnk(&format!(r"{start}\Foo.exe")), Rule::NotShortcut),
+        (lnk(&format!(r"{start}\Foo.lnk:x")), Rule::Colon),
+        (
+            lnk(&format!(r"{LOCAL}\Programs\Foo\Foo.lnk")),
+            Rule::OutsideRoots,
+        ),
+        (
+            Op::CreateDir {
+                path: PathBuf::from(format!(r"{LOCAL}\Programs\Foo")),
+            },
+            Rule::IsRoot,
+        ),
+    ];
+    for (op, want) in cases {
+        assert_eq!(&rule_of(r.check_op(op)), want, "{op:?}");
+    }
+
+    let reg = |key: &str| Op::RegSetValue {
+        root: RegRoot::Hkcu,
+        key: key.to_string(),
+        name: "x".into(),
+        prev: Some(RegValue {
+            kind: 1,
+            data: vec![],
+        }),
+    };
+    r.check_op(&reg(&format!(r"{PARENT}\{APP}"))).unwrap();
+    assert_eq!(
+        rule_of(r.check_op(&reg(r"Software\Microsoft\Windows\CurrentVersion\Run"))),
+        Rule::KeyOutsideRoots
+    );
+}
+
+#[test]
+fn 登錄表() {
+    let r = roots();
+    assert_eq!(r.uninstall_key(), format!(r"{PARENT}\{APP}"));
+    for k in [
+        format!(r"{PARENT}\{APP}"),
+        format!(r"{PARENT}\{APP}\x"),
+        format!(r"{PARENT}\{APP}\x\y"),
+        format!(r"{}\{}", PARENT.to_uppercase(), APP.to_uppercase()),
+    ] {
+        r.check_key("HKCU", &k)
+            .unwrap_or_else(|e| panic!("{k}：{e}"));
+    }
+    let cases: Vec<(&str, String, Rule)> = vec![
+        ("HKCU", format!(r"{PARENT}\{APP}x"), Rule::KeyOutsideRoots),
+        ("HKCU", PARENT.to_string(), Rule::KeyOutsideRoots),
+        ("HKCU", format!(r"{PARENT}\other"), Rule::KeyOutsideRoots),
+        (
+            "HKCU",
+            r"Software\Microsoft\Windows\CurrentVersion\Run".into(),
+            Rule::KeyOutsideRoots,
+        ),
+        ("HKCU", format!(r"{PARENT}\\{APP}"), Rule::BadKey),
+        ("HKCU", format!(r"\{PARENT}\{APP}"), Rule::BadKey),
+        ("HKCU", format!(r"{PARENT}\{APP}\"), Rule::BadKey),
+        ("HKCU", String::new(), Rule::BadKey),
+        ("HKCU", format!("{PARENT}\\{APP}\0"), Rule::BadKey),
+        ("HKLM", format!(r"{PARENT}\{APP}"), Rule::BadRegRoot),
+        ("hkcu", format!(r"{PARENT}\{APP}"), Rule::BadRegRoot),
+    ];
+    for (root, key, want) in cases {
+        assert_eq!(rule_of(r.check_key(root, &key)), want, "{root}\\{key}");
+    }
+}
+
+#[test]
+fn 不合規則的根_for_run_失敗() {
+    let env = fake_env();
+    let fail = |dir: &Path| {
+        AllowedRoots::for_run(&env, dir, APP)
+            .expect_err(&format!("{} 應該被擋", dir.display()))
+            .rule
+    };
+
+    assert_eq!(fail(Path::new(r"C:\")), Rule::TooShallow);
+    assert_eq!(fail(Path::new(r"D:\Foo")), Rule::TooShallow);
+    assert!(matches!(fail(&env.programs_dir), Rule::ForbiddenRoot(_)));
+    assert!(matches!(fail(Path::new(LOCAL)), Rule::ForbiddenRoot(_)));
+    assert!(matches!(fail(&env.data_dir), Rule::ForbiddenRoot(_)));
+    assert!(matches!(fail(&env.start_menu_dir), Rule::ForbiddenRoot(_)));
+    assert!(matches!(
+        fail(&env.start_menu_dir.join("Foo")),
+        Rule::ForbiddenRoot(_)
+    ));
+    assert_eq!(fail(Path::new(r"C:\Users\x\..\x\Foo")), Rule::DotComponent);
+    assert_eq!(fail(Path::new(r"\\server\share\a\b")), Rule::NotDrivePath);
+
+    // 真的系統資料夾（從 Windows 拿，不寫死）
+    let windows = known_folder(&FOLDERID_Windows).unwrap();
+    assert!(matches!(
+        fail(&windows),
+        Rule::ForbiddenRoot(_) | Rule::TooShallow
+    ));
+    assert!(matches!(fail(&windows.join("Foo")), Rule::ForbiddenRoot(_)));
+    assert!(matches!(
+        fail(&windows.join("System32").join("Foo")),
+        Rule::ForbiddenRoot(_)
+    ));
+    for id in [
+        &FOLDERID_Profile,
+        &FOLDERID_ProgramFiles,
+        &FOLDERID_ProgramFilesX86,
+        &FOLDERID_LocalAppData,
+        &FOLDERID_UserProgramFiles,
+    ] {
+        let dir = known_folder(id).unwrap();
+        assert!(
+            matches!(fail(&dir), Rule::ForbiddenRoot(_) | Rule::TooShallow),
+            "{}",
+            dir.display()
+        );
+        if let Some(parent) = dir.parent().filter(|p| p.parent().is_some()) {
+            assert!(
+                matches!(fail(parent), Rule::ForbiddenRoot(_) | Rule::TooShallow),
+                "{}",
+                parent.display()
+            );
+        }
+    }
+    // Program Files 底下的子資料夾是可以的（之後「整台電腦」範圍會用到）
+    let pf = known_folder(&FOLDERID_ProgramFiles).unwrap();
+    AllowedRoots::for_run(&env, &pf.join("Foo"), APP).unwrap();
+
+    // App ID 不能當機碼名稱
+    for id in ["", ".", "..", r"a\b", "a/b", " a", "a\0"] {
+        assert_eq!(
+            AllowedRoots::for_run(&env, &install(), id)
+                .unwrap_err()
+                .rule,
+            Rule::BadAppId,
+            "{id:?}"
+        );
+    }
+
+    // 捷徑資料夾本身也要檢查
+    let mut bad = fake_env();
+    bad.start_menu_dir = PathBuf::from(r"C:\Startmenu");
+    assert_eq!(
+        AllowedRoots::for_run(&bad, &install(), APP)
+            .unwrap_err()
+            .rule,
+        Rule::TooShallow
+    );
+    bad.start_menu_dir = known_folder(&FOLDERID_Desktop).unwrap();
+    assert!(matches!(
+        AllowedRoots::for_run(&bad, &install(), APP)
+            .unwrap_err()
+            .rule,
+        Rule::ForbiddenRoot(_)
+    ));
+}
+
+/// 用 `mklink /J` 建 junction，只指向測試自己的暫存資料夾。
+fn junction(link: &Path, target: &Path) {
+    let out = Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("執行 mklink 失敗");
+    assert!(out.status.success(), "mklink 失敗：{out:?}");
+}
+
+#[test]
+fn 重新導向點_擋() {
+    let t = TestEnv::new();
+    let dir = t.env.programs_dir.join("Foo");
+    let outside = t.root.join("Outside");
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("victim.txt"), b"x").unwrap();
+    junction(&dir.join("link"), &outside);
+
+    let r = AllowedRoots::for_run(&t.env, &dir, APP).unwrap();
+    r.check_path(&dir.join(r"bin\a.exe")).unwrap();
+    assert_eq!(
+        rule_of(r.check_path(&dir.join(r"link\victim.txt"))),
+        Rule::ReparsePoint
+    );
+    assert_eq!(rule_of(r.check_path(&dir.join("link"))), Rule::ReparsePoint);
+    // 不存在的檔案也一樣：上層是 junction 就擋
+    assert_eq!(
+        rule_of(r.check_path(&dir.join(r"link\nope\x.txt"))),
+        Rule::ReparsePoint
+    );
+    assert!(outside.join("victim.txt").exists());
+
+    // 安裝目錄本身是 junction
+    let dir2 = t.env.programs_dir.join("Bar");
+    junction(&dir2, &outside);
+    let r2 = AllowedRoots::for_run(&t.env, &dir2, APP).unwrap();
+    assert_eq!(
+        rule_of(r2.check_path(&dir2.join("victim.txt"))),
+        Rule::ReparsePoint
+    );
+    assert_eq!(rule_of(r2.check_is_install_dir(&dir2)), Rule::ReparsePoint);
+    r.check_is_install_dir(&dir).unwrap();
+    assert_eq!(rule_of(r.check_is_install_dir(&dir2)), Rule::OutsideRoots);
+    assert_eq!(
+        rule_of(r.check_is_install_dir(&dir.join("bin"))),
+        Rule::OutsideRoots
+    );
+}
+
+fn short_name(p: &Path) -> Option<PathBuf> {
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+    let mut w = wide(p);
+    w.push(0);
+    // SAFETY: w 以 0 結尾；緩衝區由 call_with_buf 配置。
+    let s = call_with_buf(|buf| unsafe { GetShortPathNameW(PCWSTR(w.as_ptr()), buf) })?;
+    let s = PathBuf::from(std::ffi::OsString::from_wide(&s));
+    (s != p).then_some(s)
+}
+
+#[test]
+fn 短檔名轉成長檔名再比() {
+    let t = TestEnv::new();
+    let dir = t.env.programs_dir.join("LongFolderName12345");
+    let evil = t.env.programs_dir.join("LongFolderName12345Evil");
+    fs::create_dir_all(dir.join("SubFolderWithLongName")).unwrap();
+    fs::create_dir_all(&evil).unwrap();
+
+    let (Some(short_dir), Some(short_evil)) = (short_name(&dir), short_name(&evil)) else {
+        eprintln!("這個磁碟沒有開 8.3 短檔名，略過");
+        return;
+    };
+
+    // 用短檔名給安裝目錄，結果一樣是長檔名
+    let r = AllowedRoots::for_run(&t.env, &short_dir, APP).unwrap();
+    assert_eq!(
+        normalize(&r.install_dir()).unwrap(),
+        normalize(&dir).unwrap()
+    );
+    r.check_path(&dir.join("a.exe")).unwrap();
+    r.check_path(&short_dir.join("a.exe")).unwrap();
+    if let Some(short_sub) = short_name(&dir.join("SubFolderWithLongName")) {
+        r.check_path(&short_sub.join("a.exe")).unwrap();
+    }
+    // 另一個資料夾的短檔名：轉成長檔名後在根外面
+    assert_eq!(
+        rule_of(r.check_path(&short_evil.join("a.exe"))),
+        Rule::OutsideRoots
+    );
+    assert_eq!(rule_of(r.check_path(&short_dir)), Rule::IsRoot);
+}
+
+#[test]
+fn 長路徑也查得到重新導向點() {
+    let t = TestEnv::new();
+    let dir = t.env.programs_dir.join("Foo");
+    let outside = t.root.join("Outside");
+    // 超過 260 字元
+    let mut deep = dir.clone();
+    for i in 0..12 {
+        deep.push(format!("level-{i:02}-abcdefghijklmnop"));
+    }
+    fs::create_dir_all(&deep).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    assert!(deep.as_os_str().len() > 260);
+    let link = deep.join("link");
+    // mklink 不吃長路徑，改用 \\?\ 前綴
+    let mut long_link = std::ffi::OsString::from(r"\\?\");
+    long_link.push(link.as_os_str());
+    junction(Path::new(&long_link), &outside);
+
+    let r = AllowedRoots::for_run(&t.env, &dir, APP).unwrap();
+    r.check_path(&deep.join("a.exe")).unwrap();
+    assert_eq!(
+        rule_of(r.check_path(&link.join("a.exe"))),
+        Rule::ReparsePoint
+    );
+}

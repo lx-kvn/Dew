@@ -35,7 +35,7 @@ pub struct Env {
 }
 
 /// 用 SHGetKnownFolderPath 取得系統資料夾。
-fn known_folder(id: &GUID) -> io::Result<PathBuf> {
+pub(crate) fn known_folder(id: &GUID) -> io::Result<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
 
     // SAFETY: 回傳的字串由系統配置，讀完立刻用 CoTaskMemFree 釋放。

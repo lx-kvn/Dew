@@ -1,0 +1,556 @@
+//! 允許的根（ADR-0002、ADR-0006）：還原時每一個目標都要先問這裡能不能動。
+//!
+//! 日誌是使用者改得到的檔案。不檢查的話，改一行日誌就能讓解除安裝刪掉系統檔，
+//! 所以這裡是「改日誌就能刪系統檔」的最後一道門：寧可多擋，不要少擋。
+//!
+//! 路徑的做法：先用字串規則把奇怪的寫法全部擋掉（UNC、`\\?\`、`..`、替代資料流……），
+//! 再用 `GetFullPathNameW` 確認系統看到的路徑跟字面上一模一樣，最後把 8.3 短檔名轉成長檔名，
+//! 一個元件一個元件不分大小寫比對。不用 `std::fs::canonicalize`：它會跟著 junction 走。
+//!
+//! 已知的限制：檢查和真正動手之間如果有人把資料夾換成 junction，這裡擋不到（檢查時間和使用時間的落差）。
+//! 這要靠 005 動手時用不跟隨重新導向點的方式開檔來補，見任務單 004 的紀錄。
+
+use std::fmt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError};
+use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesW, GetFullPathNameW, GetLongPathNameW,
+    INVALID_FILE_ATTRIBUTES,
+};
+use windows::Win32::UI::Shell::{
+    FOLDERID_CommonPrograms, FOLDERID_CommonStartMenu, FOLDERID_Desktop, FOLDERID_Documents,
+    FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramData,
+    FOLDERID_ProgramFiles, FOLDERID_ProgramFilesCommon, FOLDERID_ProgramFilesX86, FOLDERID_Public,
+    FOLDERID_RoamingAppData, FOLDERID_StartMenu, FOLDERID_Startup, FOLDERID_System,
+    FOLDERID_UserProfiles, FOLDERID_UserProgramFiles, FOLDERID_Windows,
+};
+use windows::core::{GUID, PCWSTR};
+
+use crate::env::{Env, known_folder};
+use crate::journal::{Op, RegRoot};
+
+/// 被擋下來的原因：哪一條規則、擋的是什麼。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reject {
+    pub rule: Rule,
+    /// 被擋的路徑或機碼（給人看的）。
+    pub target: String,
+}
+
+/// 擋下來的規則。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rule {
+    /// 不是 `X:\` 開頭的絕對路徑（UNC、`\\?\`、`\\.\`、`\??\`、相對路徑都算）。
+    NotDrivePath,
+    /// 磁碟機代號以外出現 `:`（替代資料流）。
+    Colon,
+    /// 含有檔名不能用的字元（控制字元、`* ? " < > |`）。
+    BadChar,
+    /// 有 `.`、`..` 元件，或元件結尾是 `.` 或空白（系統會偷偷改掉，等於另一個路徑）。
+    DotComponent,
+    /// 系統正規化後的路徑跟字面上不一樣。
+    NotNormalized,
+    /// 不在任何允許的根底下（含元件邊界：`C:\App` 不放行 `C:\AppData`）。
+    OutsideRoots,
+    /// 目標就是允許的根本身。
+    IsRoot,
+    /// 從根往下某一層是重新導向點（junction、symlink）。
+    ReparsePoint,
+    /// 捷徑只能是捷徑資料夾底下直接一層的 `.lnk`。
+    NotShortcut,
+    /// 查詢檔案屬性失敗（不是「不存在」），看不清楚就不放行。
+    Io(String),
+    /// 允許的根本身不合規則：是系統資料夾、在 Windows 資料夾底下、或是它們的上層。
+    ForbiddenRoot(&'static str),
+    /// 安裝目錄離磁碟機根目錄太近（至少要兩層）。
+    TooShallow,
+    /// App ID 不能當機碼名稱。
+    BadAppId,
+    /// 登錄表的根不是 HKCU。
+    BadRegRoot,
+    /// 機碼寫法不對（空元件、開頭或結尾是 `\`）。
+    BadKey,
+    /// 機碼不在本程式自己的解除安裝機碼底下。
+    KeyOutsideRoots,
+}
+
+impl fmt::Display for Reject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let why = match &self.rule {
+            Rule::NotDrivePath => "不是磁碟機代號開頭的絕對路徑".to_string(),
+            Rule::Colon => "含有替代資料流的「:」".to_string(),
+            Rule::BadChar => "含有檔名不能用的字元".to_string(),
+            Rule::DotComponent => "含有「.」「..」或結尾是點、空白的名稱".to_string(),
+            Rule::NotNormalized => "系統解讀出來的路徑跟寫的不一樣".to_string(),
+            Rule::OutsideRoots => "不在允許的位置底下".to_string(),
+            Rule::IsRoot => "就是允許的位置本身".to_string(),
+            Rule::ReparsePoint => "路徑中間有重新導向點（junction 或 symlink）".to_string(),
+            Rule::NotShortcut => "不是捷徑資料夾裡的 .lnk".to_string(),
+            Rule::Io(e) => format!("查詢檔案屬性失敗：{e}"),
+            Rule::ForbiddenRoot(what) => format!("不能用這個位置：{what}"),
+            Rule::TooShallow => "離磁碟機根目錄太近，至少要兩層".to_string(),
+            Rule::BadAppId => "App ID 不能當機碼名稱".to_string(),
+            Rule::BadRegRoot => "登錄表只允許 HKCU".to_string(),
+            Rule::BadKey => "機碼寫法不對".to_string(),
+            Rule::KeyOutsideRoots => "不在本程式自己的解除安裝機碼底下".to_string(),
+        };
+        write!(f, "拒絕「{}」：{why}", self.target)
+    }
+}
+
+impl std::error::Error for Reject {}
+
+/// 正規化過的路徑：第一個元件是磁碟機（例如 `C:`），後面每個元件一個。
+type Comps = Vec<Vec<u16>>;
+
+/// 一次 run 允許碰的地方。
+#[derive(Clone, Debug)]
+pub struct AllowedRoots {
+    /// 安裝目錄。
+    install_dir: Comps,
+    /// 開始功能表的程式集資料夾（捷徑只能直接放在這層）。
+    shortcut_dir: Comps,
+    /// `uninstall_key_parent\<App ID>`，一個元件一個。
+    reg_key: Vec<String>,
+}
+
+const BACKSLASH: u16 = b'\\' as u16;
+const SLASH: u16 = b'/' as u16;
+const COLON: u16 = b':' as u16;
+const DOT: u16 = b'.' as u16;
+const SPACE: u16 = b' ' as u16;
+
+fn wide(p: &Path) -> Vec<u16> {
+    p.as_os_str().encode_wide().collect()
+}
+
+fn display(comps: &[Vec<u16>]) -> String {
+    PathBuf::from(std::ffi::OsString::from_wide(&join(comps)))
+        .display()
+        .to_string()
+}
+
+/// 把元件接回 `C:\a\b`（只有磁碟機時是 `C:\`）。
+fn join(comps: &[Vec<u16>]) -> Vec<u16> {
+    let mut out = Vec::new();
+    for (i, c) in comps.iter().enumerate() {
+        if i > 0 {
+            out.push(BACKSLASH);
+        }
+        out.extend_from_slice(c);
+    }
+    if comps.len() == 1 {
+        out.push(BACKSLASH);
+    }
+    out
+}
+
+/// 給 Windows API 用的路徑：已經正規化過，所以加上 `\\?\` 讓長路徑也能用。
+fn api_path(comps: &[Vec<u16>]) -> Vec<u16> {
+    let mut out: Vec<u16> = r"\\?\".encode_utf16().collect();
+    out.extend(join(comps));
+    out.push(0);
+    out
+}
+
+/// 呼叫「給緩衝區、回傳需要長度」這種 API，回傳結果字串；失敗回傳 None。
+fn call_with_buf(f: impl Fn(Option<&mut [u16]>) -> u32) -> Option<Vec<u16>> {
+    let mut buf = vec![0u16; 300];
+    loop {
+        let n = f(Some(&mut buf)) as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < buf.len() {
+            buf.truncate(n);
+            return Some(buf);
+        }
+        if n > 32_768 + 8 {
+            return None;
+        }
+        buf = vec![0u16; n + 1];
+    }
+}
+
+fn eq_ci(a: &[u16], b: &[u16]) -> bool {
+    // SAFETY: 兩個都是有效的切片，函式只讀。
+    unsafe { CompareStringOrdinal(a, b, true) == CSTR_EQUAL }
+}
+
+/// `prefix` 是 `p` 的開頭（含相等），元件邊界、不分大小寫。
+fn starts_with(p: &[Vec<u16>], prefix: &[Vec<u16>]) -> bool {
+    p.len() >= prefix.len() && prefix.iter().zip(p).all(|(a, b)| eq_ci(a, b))
+}
+
+fn same(a: &[Vec<u16>], b: &[Vec<u16>]) -> bool {
+    a.len() == b.len() && starts_with(a, b)
+}
+
+/// 規則 1～3 和 7：字面檢查、系統正規化必須不變、轉成長檔名。
+fn normalize(p: &Path) -> Result<Comps, Rule> {
+    let w = wide(p);
+
+    // 1. X:\ 開頭。UNC（\\server）、\\?\、\\.\、\??\、C:foo、相對路徑都不是這個樣子。
+    if w.len() < 3
+        || !(w[0] < 128 && (w[0] as u8).is_ascii_alphabetic())
+        || w[1] != COLON
+        || !(w[2] == BACKSLASH || w[2] == SLASH)
+    {
+        return Err(Rule::NotDrivePath);
+    }
+    // 2. 磁碟機代號以外不能有 :（替代資料流）。
+    if w[2..].contains(&COLON) {
+        return Err(Rule::Colon);
+    }
+    if w.iter().any(|&c| {
+        c < 32
+            || [b'*', b'?', b'"', b'<', b'>', b'|']
+                .iter()
+                .any(|&b| c == b as u16)
+    }) {
+        return Err(Rule::BadChar);
+    }
+
+    let drive = vec![(w[0] as u8).to_ascii_uppercase() as u16, COLON];
+    let mut comps: Comps = vec![drive];
+    for piece in w[3..].split(|&c| c == BACKSLASH || c == SLASH) {
+        if piece.is_empty() {
+            continue; // 多餘的 \ 系統也會吃掉，不影響意思
+        }
+        // 3. . 和 .. 一律擋：日誌裡根本不該出現。結尾是點或空白，系統會偷偷砍掉，也擋。
+        if piece == [DOT] || piece == [DOT, DOT] || matches!(piece.last(), Some(&DOT | &SPACE)) {
+            return Err(Rule::DotComponent);
+        }
+        comps.push(piece.to_vec());
+    }
+
+    // 3. 系統正規化的結果要跟字面一模一樣（只差磁碟機代號大小寫）。
+    let mut input = w.clone();
+    input.push(0);
+    // SAFETY: input 以 0 結尾；緩衝區由 call_with_buf 配置，長度一併傳入。
+    let mut full =
+        call_with_buf(|buf| unsafe { GetFullPathNameW(PCWSTR(input.as_ptr()), buf, None) })
+            .ok_or(Rule::NotNormalized)?;
+    // 結尾的 \ 系統會留著，不影響意思。
+    while full.len() > 3 && full.last() == Some(&BACKSLASH) {
+        full.pop();
+    }
+    let expect = join(&comps);
+    if full.len() != expect.len()
+        || !(full[0] < 128 && (full[0] as u8).to_ascii_uppercase() as u16 == expect[0])
+        || full[1..] != expect[1..]
+    {
+        return Err(Rule::NotNormalized);
+    }
+
+    // 7. 8.3 短檔名轉成長檔名。目標可能不存在：從最深的、存在的那層開始轉，剩下的照原樣接上。
+    Ok(long_path(comps))
+}
+
+fn long_path(comps: Comps) -> Comps {
+    for keep in (1..=comps.len()).rev() {
+        let p = api_path(&comps[..keep]);
+        // SAFETY: p 以 0 結尾；緩衝區由 call_with_buf 配置。
+        let Some(long) = call_with_buf(|buf| unsafe { GetLongPathNameW(PCWSTR(p.as_ptr()), buf) })
+        else {
+            continue;
+        };
+        let Some(rest) = long.strip_prefix(&r"\\?\".encode_utf16().collect::<Vec<_>>()[..]) else {
+            continue;
+        };
+        let mut out: Comps = rest
+            .split(|&c| c == BACKSLASH)
+            .filter(|s| !s.is_empty())
+            .map(<[u16]>::to_vec)
+            .collect();
+        // 轉出來的東西要合理：同一個磁碟機、一樣多層。不然就用原本的。
+        if out.len() != keep || !eq_ci(&out[0], &comps[0]) {
+            return comps;
+        }
+        out[0] = comps[0].clone();
+        out.extend_from_slice(&comps[keep..]);
+        return out;
+    }
+    comps
+}
+
+/// 規則 6：從根（含）往下到目標（含），已經存在的每一層都不能是重新導向點。
+fn check_no_reparse(root_len: usize, target: &[Vec<u16>]) -> Result<(), Rule> {
+    for depth in root_len..=target.len() {
+        let p = api_path(&target[..depth]);
+        // SAFETY: p 以 0 結尾。GetFileAttributesW 不跟隨最後一層的重新導向點。
+        let attr = unsafe { GetFileAttributesW(PCWSTR(p.as_ptr())) };
+        if attr == INVALID_FILE_ATTRIBUTES {
+            // SAFETY: 緊接在失敗的呼叫之後讀錯誤碼。
+            let err = unsafe { GetLastError() };
+            if err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
+                return Ok(()); // 這層不存在，底下更不會存在
+            }
+            return Err(Rule::Io(windows::core::Error::from(err).message()));
+        }
+        if attr & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(Rule::ReparsePoint);
+        }
+    }
+    Ok(())
+}
+
+/// 系統資料夾：不能當允許的根，安裝目錄也不能是它們的上層。
+/// 開始功能表的程式集資料夾（FOLDERID_Programs）不在這裡：它就是捷徑的根。
+const SYSTEM_DIRS: &[(&GUID, &str)] = &[
+    (&FOLDERID_Profile, "使用者資料夾"),
+    (&FOLDERID_UserProfiles, "所有使用者的資料夾"),
+    (&FOLDERID_LocalAppData, "LocalAppData"),
+    (&FOLDERID_RoamingAppData, "AppData"),
+    (&FOLDERID_UserProgramFiles, "使用者的 Programs 資料夾"),
+    (&FOLDERID_Desktop, "桌面"),
+    (&FOLDERID_Documents, "文件"),
+    (&FOLDERID_Downloads, "下載"),
+    (&FOLDERID_StartMenu, "開始功能表"),
+    (&FOLDERID_Startup, "啟動資料夾"),
+    (&FOLDERID_CommonStartMenu, "所有人的開始功能表"),
+    (&FOLDERID_CommonPrograms, "所有人的程式集"),
+    (&FOLDERID_ProgramData, "ProgramData"),
+    (&FOLDERID_Public, "公用資料夾"),
+    (&FOLDERID_ProgramFiles, "Program Files"),
+    (&FOLDERID_ProgramFilesX86, "Program Files (x86)"),
+    (&FOLDERID_ProgramFilesCommon, "Common Files"),
+    (&FOLDERID_System, "System32"),
+];
+
+fn known(id: &GUID) -> Option<Comps> {
+    known_folder(id).ok().and_then(|p| normalize(&p).ok())
+}
+
+fn forbid(what: &'static str, target: &[Vec<u16>]) -> Reject {
+    Reject {
+        rule: Rule::ForbiddenRoot(what),
+        target: display(target),
+    }
+}
+
+impl AllowedRoots {
+    /// 目前使用者範圍（ADR-0006）：安裝目錄、開始功能表程式集資料夾、
+    /// `uninstall_key_parent\<App ID>`。安裝目錄不需要已經存在。
+    pub fn for_run(env: &Env, install_dir: &Path, app_id: &str) -> Result<AllowedRoots, Reject> {
+        let norm = |p: &Path| {
+            normalize(p).map_err(|rule| Reject {
+                rule,
+                target: p.display().to_string(),
+            })
+        };
+        let install = norm(install_dir)?;
+        let shortcut = norm(&env.start_menu_dir)?;
+
+        // 系統資料夾（拿不到的就略過），加上這個環境自己的幾個資料夾。
+        let windows = known(&FOLDERID_Windows);
+        let mut system: Vec<(Comps, &'static str)> = SYSTEM_DIRS
+            .iter()
+            .filter_map(|(id, what)| known(id).map(|c| (c, *what)))
+            .collect();
+        for (p, what) in [
+            (&env.programs_dir, "Programs 資料夾"),
+            (&env.data_dir, "本程式自己的資料夾"),
+        ] {
+            if let Ok(c) = normalize(p) {
+                system.push((c, what));
+            }
+        }
+
+        // 安裝目錄：至少在磁碟機底下兩層，不在 Windows 底下，
+        // 不能是系統資料夾或它們的上層，也不能是捷徑資料夾、在它底下或是它的上層。
+        if install.len() < 3 {
+            return Err(Reject {
+                rule: Rule::TooShallow,
+                target: display(&install),
+            });
+        }
+        if windows.as_ref().is_some_and(|w| starts_with(&install, w)) {
+            return Err(forbid("Windows 資料夾", &install));
+        }
+        for (dir, what) in &system {
+            if starts_with(dir, &install) {
+                return Err(forbid(what, &install));
+            }
+        }
+        if starts_with(&install, &shortcut) || starts_with(&shortcut, &install) {
+            return Err(forbid("開始功能表程式集", &install));
+        }
+
+        // 捷徑資料夾：不在 Windows 底下、不是系統資料夾本身、不是磁碟機根目錄附近。
+        if shortcut.len() < 3 {
+            return Err(Reject {
+                rule: Rule::TooShallow,
+                target: display(&shortcut),
+            });
+        }
+        if windows.as_ref().is_some_and(|w| starts_with(&shortcut, w)) {
+            return Err(forbid("Windows 資料夾", &shortcut));
+        }
+        for (dir, what) in &system {
+            if same(dir, &shortcut) {
+                return Err(forbid(what, &shortcut));
+            }
+        }
+
+        // 登錄表：uninstall_key_parent\<App ID>。
+        let bad_app_id = app_id.is_empty()
+            || app_id == "."
+            || app_id == ".."
+            || app_id.contains(['\\', '/', '\0'])
+            || app_id.trim() != app_id;
+        if bad_app_id {
+            return Err(Reject {
+                rule: Rule::BadAppId,
+                target: app_id.to_string(),
+            });
+        }
+        let mut reg_key = split_key(&env.uninstall_key_parent).ok_or_else(|| Reject {
+            rule: Rule::BadKey,
+            target: env.uninstall_key_parent.clone(),
+        })?;
+        reg_key.push(app_id.to_string());
+
+        Ok(AllowedRoots {
+            install_dir: install,
+            shortcut_dir: shortcut,
+            reg_key,
+        })
+    }
+
+    /// 正規化後的安裝目錄。
+    pub fn install_dir(&self) -> PathBuf {
+        PathBuf::from(std::ffi::OsString::from_wide(&join(&self.install_dir)))
+    }
+
+    /// 本程式自己的解除安裝機碼（相對 HKCU）。
+    pub fn uninstall_key(&self) -> String {
+        self.reg_key.join("\\")
+    }
+
+    /// 檔案路徑：要在某個允許的根**底下**（不能是根本身），而且一路上沒有重新導向點。
+    pub fn check_path(&self, p: &Path) -> Result<(), Reject> {
+        self.check_under(p, &[&self.install_dir, &self.shortcut_dir])
+            .map(|_| ())
+    }
+
+    /// 跟 `check_path` 一樣，但只認安裝目錄。
+    pub fn check_in_install_dir(&self, p: &Path) -> Result<(), Reject> {
+        self.check_under(p, &[&self.install_dir]).map(|_| ())
+    }
+
+    /// 安裝目錄本身能不能動（只給 005 的 `remove_install_dir_if_ours` 用）：
+    /// `p` 要正規化後就是安裝目錄，而且它不是重新導向點。
+    pub fn check_is_install_dir(&self, p: &Path) -> Result<(), Reject> {
+        let reject = |rule| Reject {
+            rule,
+            target: p.display().to_string(),
+        };
+        let c = normalize(p).map_err(reject)?;
+        if !same(&c, &self.install_dir) {
+            return Err(reject(Rule::OutsideRoots));
+        }
+        check_no_reparse(c.len(), &c).map_err(reject)
+    }
+
+    fn check_under(&self, p: &Path, roots: &[&Comps]) -> Result<Comps, Reject> {
+        let reject = |rule| Reject {
+            rule,
+            target: p.display().to_string(),
+        };
+        let c = normalize(p).map_err(reject)?;
+        // 4. 元件邊界、不分大小寫，在某個根底下。5. 不能是根本身。
+        let mut is_root = false;
+        for root in roots {
+            if starts_with(&c, root) {
+                if c.len() == root.len() {
+                    is_root = true;
+                    continue;
+                }
+                // 6. 根（含）往下到目標都不能是重新導向點。
+                check_no_reparse(root.len(), &c).map_err(reject)?;
+                return Ok(c);
+            }
+        }
+        Err(reject(if is_root {
+            Rule::IsRoot
+        } else {
+            Rule::OutsideRoots
+        }))
+    }
+
+    /// 登錄表：`root` 只允許 `HKCU`，`key` 要等於或在 `uninstall_key_parent\<App ID>` 底下。
+    pub fn check_key(&self, root: &str, key: &str) -> Result<(), Reject> {
+        let reject = |rule| Reject {
+            rule,
+            target: format!(r"{root}\{key}"),
+        };
+        if root != "HKCU" {
+            return Err(reject(Rule::BadRegRoot));
+        }
+        let comps = split_key(key).ok_or_else(|| reject(Rule::BadKey))?;
+        let under = comps.len() >= self.reg_key.len()
+            && self.reg_key.iter().zip(&comps).all(|(a, b)| {
+                eq_ci(
+                    &a.encode_utf16().collect::<Vec<_>>(),
+                    &b.encode_utf16().collect::<Vec<_>>(),
+                )
+            });
+        if !under {
+            return Err(reject(Rule::KeyOutsideRoots));
+        }
+        Ok(())
+    }
+
+    /// 依動作種類檢查，005 每一項還原前都呼叫這個：
+    ///
+    /// - `create_file`、`create_dir`：只能在安裝目錄底下。
+    /// - `create_shortcut`：只能是捷徑資料夾底下**直接一層**的 `.lnk`，
+    ///   這樣改過的日誌最多也只能刪到開始功能表裡的捷徑。
+    /// - 登錄表：`check_key`。
+    pub fn check_op(&self, op: &Op) -> Result<(), Reject> {
+        match op {
+            Op::CreateFile { path, .. } | Op::CreateDir { path } => self.check_in_install_dir(path),
+            Op::CreateShortcut { path } => {
+                let c = self.check_under(path, &[&self.shortcut_dir])?;
+                let name = c.last().map(|n| String::from_utf16_lossy(n));
+                let is_lnk = name.is_some_and(|n| n.to_ascii_lowercase().ends_with(".lnk"));
+                if c.len() != self.shortcut_dir.len() + 1 || !is_lnk {
+                    return Err(Reject {
+                        rule: Rule::NotShortcut,
+                        target: path.display().to_string(),
+                    });
+                }
+                Ok(())
+            }
+            Op::RegCreateKey { root, key } | Op::RegSetValue { root, key, .. } => {
+                self.check_key(reg_root_name(*root), key)
+            }
+        }
+    }
+}
+
+/// 日誌裡的根轉成這裡用的名字。
+pub fn reg_root_name(root: RegRoot) -> &'static str {
+    match root {
+        RegRoot::Hkcu => "HKCU",
+    }
+}
+
+/// 機碼拆成元件：不能有空元件、開頭或結尾的 `\`、NUL。
+fn split_key(key: &str) -> Option<Vec<String>> {
+    if key.is_empty() || key.contains('\0') {
+        return None;
+    }
+    let comps: Vec<String> = key.split('\\').map(str::to_string).collect();
+    if comps.iter().any(String::is_empty) {
+        return None;
+    }
+    Some(comps)
+}
+
+#[cfg(test)]
+mod tests;

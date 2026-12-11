@@ -11,7 +11,7 @@
 | [001](001-project-skeleton.md) | 正式專案骨架 | 否 | Sonnet | Opus 看一眼 | 完成 |
 | [002](002-payload-format-v1.md) | 負載格式 v1：寫入、讀取、路徑檢查 | 是 | Opus | — | 完成 |
 | [003](003-journal.md) | 日誌：先記再做、分批、讀得懂寫一半的最後一行 | 是 | Opus | — | 完成 |
-| [004](004-allowed-roots.md) | 允許的根檢查 | 是 | Opus | — | 待做 |
+| [004](004-allowed-roots.md) | 允許的根檢查 | 是 | Opus | — | 完成 |
 | [005](005-undo-engine.md) | 倒著還原（回滾和解除安裝共用） | 是 | Opus | — | 待做 |
 | [006](006-file-ops.md) | 檔案操作：建資料夾、寫檔案、CRC 驗證 | 是 | Sonnet | Opus | 待做 |
 | [007](007-registry-ops.md) | 登錄表操作：建機碼、寫值、記下舊值 | 是 | Sonnet | Opus | 待做 |
