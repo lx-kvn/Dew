@@ -39,5 +39,7 @@
 | 詞 | 意思 | 狀態 |
 |---|---|---|
 | **傳統引擎** | 安裝檔自己複製檔案、寫登錄表、建捷徑，並留下 uninstall.exe。M1 只做這個 | 已定案 |
+| **自己畫** | 安裝檔的畫面不用介面框架，直接用 Win32 視窗 + Direct2D 畫圖 + DirectWrite 排字。見 ADR-0005 | 已定案 |
+| **用 CPU 畫** | Direct2D 不用顯示卡、自己用 CPU 畫（software render target），有動畫時用 DwmFlush 對齊螢幕更新。省掉準備顯示卡的約 245 ms | 已定案 |
 | **MSIX 引擎** | 交給 Windows 的套件系統安裝。放在待辦，M1 不做 | 待辦 |
 | **舊專案** | `mac-style-windows-installer`（Python 版）。跟本專案完全切開，不相容，只當參考書。見 ADR-0003 | 已定案 |
