@@ -1,6 +1,6 @@
 # 001：正式專案骨架
 
-- 狀態：待做
+- 狀態：完成（見 git log 中「feat: 建立正式專案骨架」那筆）
 - 危險區：否
 - 建議模型：Sonnet
 - 審查：Opus 看一眼結構
@@ -28,6 +28,7 @@
 ```toml
 [workspace]
 members = ["crates/payload", "crates/stub"]
+exclude = ["experiments"]   # 實驗各自是獨立的 workspace
 resolver = "3"
 
 [workspace.package]
@@ -99,6 +100,8 @@ impl TestEnv { pub fn new() -> TestEnv; }
 
 `.github/workflows/ci.yml`：`windows-latest`，裝 Rust 1.93（`dtolnay/rust-toolchain@1.93`，components `rustfmt, clippy`），依序跑 `CLAUDE.md`「自動檢查」那三個指令。`paths-ignore`：`docs/**`、`experiments/**`、`**.md`。
 
+`.cargo/config.toml` 把編譯產物放到 repo 上一層，在 CI 上不需要：在 workflow 的 `env` 設 `CARGO_TARGET_DIR: target`，讓它放回 repo 裡面。
+
 ## 做完長什麼樣子
 
 - 根目錄 `cargo build`、`cargo build --profile min` 成功。
@@ -120,3 +123,12 @@ cargo test --locked
 - 不要寫任何安裝邏輯、日誌、負載解析（那是 002～009）。
 - 不要在 `Env::current_user()` 以外的地方取得系統資料夾。
 - 不要 push（還沒有遠端 repo）。
+- 不要 commit（Opus 看過再 commit）。
+- 文件、程式、注釋不要寫這台電腦的絕對路徑或個人資料（見 `CLAUDE.md`「隱私」）。
+
+## 做完的紀錄
+
+- `min` 版 `stub.exe`（什麼都不做）約 97 KB。
+- `TestEnv` 放在 `env.rs` 的 `pub mod testing`；`for_test` 的配置：`root\Programs`、`root\StartMenu\Programs`、`root\Data\Dew`，解除安裝資訊放 `<reg_root>\Uninstall`。
+- 測完會留下一個空的 `HKCU\Software\DewTest` 上層機碼（每個測試只刪自己的隨機子機碼，上層多個測試共用，同時刪會打架）。裡面是空的，算可接受；要整個清掉可以手動刪。
+- `FOLDERID_UserProgramFiles` 只在 Windows 11 上測過。

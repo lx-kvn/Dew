@@ -8,7 +8,7 @@
 
 | # | 標題 | 危險區 | 建議模型 | 審查 | 狀態 |
 |---|---|---|---|---|---|
-| [001](001-project-skeleton.md) | 正式專案骨架 | 否 | Sonnet | Opus 看一眼 | 待做 |
+| [001](001-project-skeleton.md) | 正式專案骨架 | 否 | Sonnet | Opus 看一眼 | 完成 |
 | [002](002-payload-format-v1.md) | 負載格式 v1：寫入、讀取、路徑檢查 | 是 | Opus | — | 待做 |
 | [003](003-journal.md) | 日誌：先記再做、分批、讀得懂寫一半的最後一行 | 是 | Opus | — | 待做 |
 | [004](004-allowed-roots.md) | 允許的根檢查 | 是 | Opus | — | 待做 |
