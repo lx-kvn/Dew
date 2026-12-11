@@ -24,7 +24,23 @@
 
 **舊專案是參考書，不是規則**：`mac-style-windows-installer_專案\mac-style-windows-installer`。它的 ADR、`CONTEXT.md`、`docs/investigations/` 可以查踩過的坑，但它的 `CLAUDE.md`、commit 規範、文件放法都不適用這裡。兩邊不相容（ADR-0003）。
 
-## 模型分工（OpenCode）
+## 模型分工
+
+2026-12 由 Claude Code 做，之後換 OpenCode。兩邊用同一套任務單。
+
+### Claude Code（目前）
+
+| 模型 | 負責 |
+|---|---|
+| Opus（主對話） | 拆任務單、寫危險區的程式、審查其他模型的改動、跟使用者討論 |
+| Sonnet（叫出來的小幫手） | 照任務單實作「建議模型：Sonnet」的單 |
+| Haiku（叫出來的小幫手） | 翻舊專案找踩過的坑、跑測試整理結果 |
+
+- 小幫手看不到主對話，**只看得到任務單**。叫它之前確認單子自己就講得清楚；它回來說單子不清楚，就改單子，不是口頭補充。
+- 小幫手做完由 Opus 看過 diff、跑過三個自動檢查，才 commit。
+- 危險區由 Opus 自己寫，所以不用再叫別的模型審。
+
+### OpenCode（之後）
 
 全域設定在 `~\.config\opencode\opencode.json`，這個專案照它的分工走：
 
@@ -44,6 +60,9 @@
 
 - 狀態：待做 ／ 進行中 ／ 完成（完成時寫上 commit）
 - 危險區：是／否
+- 建議模型：Opus／Sonnet／Haiku（換到 OpenCode 時：Opus 的單由 `plan` 寫、`review` 審）
+- 審查：誰看（危險區一定要有）
+- 依賴：要先做完哪幾張
 - 相關：ADR-XXXX、CONTEXT.md 裡的哪些詞
 
 ## 要做什麼
@@ -54,7 +73,7 @@
 ```
 
 - 一張單做完應該是一個 commit 的大小。做到一半發現單子寫錯或不夠，停下來回報，不要自己擴大範圍。
-- 單子做完把狀態改成「完成」並寫上 commit，跟程式一起 commit。
+- 單子做完把狀態改成「完成」並寫上 commit，跟程式一起 commit；`docs/tasks/README.md` 的總表也一起改。
 
 ### 危險區
 
