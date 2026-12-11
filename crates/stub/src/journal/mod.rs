@@ -1,0 +1,146 @@
+//! 日誌（ADR-0002）：安裝時每個有副作用的動作，**先記再做**。
+//!
+//! 檔案是 `<安裝目錄>\uninstall-journal.jsonl`：UTF-8，一行一個 JSON 物件，`\n` 結尾，只往後加。
+//! 這個模組只管日誌本身的格式、寫入、讀取，不執行任何動作、不做還原（還原是 005）。
+
+mod b64;
+mod read;
+mod write;
+
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+pub use read::{JournalError, Run, read};
+pub use write::JournalWriter;
+
+/// 日誌的檔名，放在安裝目錄裡。
+pub const FILE_NAME: &str = "uninstall-journal.jsonl";
+/// 目前的格式版本。讀到比這個新的就拒絕，不猜。
+pub const SCHEMA: u64 = 1;
+/// 讀取時整份日誌的大小上限。
+pub const MAX_JOURNAL_LEN: u64 = 64 << 20;
+
+/// 安裝範圍。目前只有裝給目前使用者（ADR-0006）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunScope {
+    #[serde(rename = "user")]
+    User,
+}
+
+/// 一個 run 的第一行（`run_begin`）帶的資訊。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunBegin {
+    pub scope: RunScope,
+    pub app_id: String,
+    pub app_version: String,
+    /// 絕對路徑。
+    pub install_dir: PathBuf,
+    /// 安裝目錄是不是這次建的。建目錄發生在日誌存在之前（ADR-0007）。
+    pub install_dir_created: bool,
+}
+
+/// 登錄表的根。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RegRoot {
+    #[serde(rename = "HKCU")]
+    Hkcu,
+}
+
+/// 登錄表的一個值：型別（REG_SZ 之類的數字）和原始資料。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegValue {
+    #[serde(rename = "type")]
+    pub kind: u32,
+    /// JSON 裡寫成 base64。
+    #[serde(with = "b64")]
+    pub data: Vec<u8>,
+}
+
+/// 一個有副作用的動作。還原時倒著做。
+///
+/// 所有 `path` 都是絕對路徑；`key` 是相對於 `root` 的路徑。
+/// 不認得的 `op` 一律是讀取錯誤：略過就等於拆不乾淨。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    /// 建了一個資料夾（只在原本不存在時記）。
+    CreateDir { path: PathBuf },
+    /// 寫了一個新檔案。
+    CreateFile {
+        path: PathBuf,
+        size: u64,
+        #[serde(with = "crc_hex")]
+        crc32: u32,
+    },
+    /// 建了一個機碼（只在原本不存在時記）。
+    RegCreateKey { root: RegRoot, key: String },
+    /// 寫了一個值；`prev` 是寫之前的舊值，原本沒有就是 `None`。
+    RegSetValue {
+        root: RegRoot,
+        key: String,
+        name: String,
+        prev: Option<RegValue>,
+    },
+    /// 建了一個 .lnk。
+    CreateShortcut { path: PathBuf },
+}
+
+impl Op {
+    /// 日誌裡的 `op` 名稱。
+    pub fn name(&self) -> &'static str {
+        match self {
+            Op::CreateDir { .. } => "create_dir",
+            Op::CreateFile { .. } => "create_file",
+            Op::RegCreateKey { .. } => "reg_create_key",
+            Op::RegSetValue { .. } => "reg_set_value",
+            Op::CreateShortcut { .. } => "create_shortcut",
+        }
+    }
+
+    /// 欄位本身合不合規則（路徑要是絕對路徑、機碼要是相對路徑）。寫和讀都檢查。
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        match self {
+            Op::CreateDir { path } | Op::CreateFile { path, .. } | Op::CreateShortcut { path } => {
+                if !path.is_absolute() {
+                    return Err("path 不是絕對路徑");
+                }
+            }
+            Op::RegCreateKey { key, .. } | Op::RegSetValue { key, .. } => {
+                if key.is_empty() || key.starts_with('\\') || key.contains('\0') {
+                    return Err("key 要是不以 \\ 開頭的相對路徑");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl RunBegin {
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        if !self.install_dir.is_absolute() {
+            return Err("install_dir 不是絕對路徑");
+        }
+        Ok(())
+    }
+}
+
+mod crc_hex {
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&format!("{v:08x}"))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+        let s = String::deserialize(d)?;
+        if s.len() != 8 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(D::Error::custom("crc32 要是 8 個十六進位字元"));
+        }
+        u32::from_str_radix(&s, 16).map_err(D::Error::custom)
+    }
+}
