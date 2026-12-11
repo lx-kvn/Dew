@@ -80,6 +80,37 @@ stub.exe --install-to <資料夾> [--test-env <暫存根目錄> <HKCU 底下的�
 
 `--test-env` 時用 `Env::for_test`。結果印到 `--log <檔案>`（因為是視窗程式，沒有主控台）。
 
+## 目前程式的樣子和補充決定（2026-12-12 Opus 補，以這節為準）
+
+### 已經有的東西
+
+- 負載：`payload::open(&exe) -> Result<Option<Payload>>`；`Payload::manifest()`、`files()`、`stub_len()`。清單欄位：`app_id`（32 個小寫十六進位）、`app_name`、`app_version`、`publisher`、`folder_name`、`main_exe`（`/` 分隔的相對路徑）、`files`。`Manifest::total_size()`。
+- 日誌：`crate::journal::{JournalWriter, Op, RunBegin, RunScope, read, FILE_NAME}`，日誌檔是 `<安裝目錄>\uninstall-journal.jsonl`。
+- 允許的根：`crate::roots::AllowedRoots::for_run(env, install_dir, app_id)`；`roots.uninstall_key()` 給 `uninstall_key_parent\<App ID>`。
+- 還原：`crate::undo::{undo, Mode, Report, Outcome, remove_install_dir_if_ours}`，`report.is_clean()`。
+- 檔案：`crate::ops::files::{FileInstaller, InstallError as FileError}`，`FileInstaller::new(&mut journal, dest).install_all(manifest, payload.files()?)`。
+- 登錄表：`crate::ops::registry::{RegistryWriter, key_exists, read_value}`。`RegistryWriter::new(&mut journal)`、`ensure_key`、`set_string`、`set_dword`。
+- 捷徑：`crate::ops::shortcut::create_shortcut(&mut journal, &env.start_menu_dir, &manifest.app_name, &主程式路徑)`。**呼叫前先 `create_dir_all(env.start_menu_dir)`**（正式環境一定存在，測試環境不一定；這個資料夾不記日誌）。
+- 測試小工具：`crate::env::testing::{TestEnv, fake_exe, manifest_for, write_installer}`，用法看 `ops/files/tests.rs`。
+
+### 補充決定
+
+1. **簽名**：`pub fn install(env: &Env, exe: &Path, install_dir: &Path) -> Result<InstallReport, InstallError>`。`exe` 是負載所在的安裝檔，`install` 自己 `payload::open`。uninstall.exe 的內容是 `exe` 的前 `stub_len` bytes：先讀一遍算 CRC32，`record(CreateFile { size: stub_len, crc32 })` 成功後再用 `create_new` 寫出（已經存在 → 錯誤）。
+2. **測試放在 crate 裡面**：故意失敗要用 `#[cfg(test)]` 的東西，整合測試（`tests/` 資料夾）看不到，所以測試改放 `crates/stub/src/install/tests.rs`（`install.rs` 底部 `#[cfg(test)] mod tests;`），不要建 `crates/stub/tests/install_flow.rs`。
+3. **「第 N 個有副作用的動作」的失敗點放在 `JournalWriter::record`**：每個動作都一定先經過它（先記再做），所以「第 N 次 `record` 失敗」就等於「第 N 批動作之前失敗」。做法：
+   - `JournalWriter` 加 `#[cfg(test)] pub(crate) fail_record_at: Option<usize>` 和計數，第 N 次（從 0 數）`record` 直接回傳錯誤、什麼都不寫。這是 003 的檔案，只准加這幾行 `#[cfg(test)]` 的東西，正常路徑一個字都不改。
+   - `install` 的內部版本 `install_with(env, exe, install_dir, hooks: &Hooks)`，`Hooks` 只有測試時有欄位：`fail_record_at: Option<usize>`、`crash: bool`。`install()` 傳 `Hooks::default()`。
+   - `crash: false`：照「失敗時」的流程回滾。`crash: true`：模擬程式被殺掉——失敗後**什麼都不收**，直接回傳錯誤（未完成標記、日誌、做到一半的東西都留著），然後測試再呼叫一次 `install`（不帶 hooks）要能收拾上次的並裝好。
+   - 因為 `record` 失敗時這一批什麼都還沒做，「第 N 次 record 失敗後當機」＝「第 N−1 批做完後當機」。N 從 0 跑到「record 總次數」（最後一個 N 等於全部做完、只差 `commit`—— `commit` 不經過 `record`，另外用 `Hooks` 的 `fail_before_commit: bool` 試一次）。
+   - 用小的樣本（例如 5 個檔案、批次預設），每次 `record` 都會寫進硬碟，N 太大會很慢。
+   - 未完成標記和安裝目錄是在日誌之前寫的，另外各測一次「寫完標記就當機」：標記在、日誌不在 → 下次直接刪標記（ADR-0007 第 6 點）。
+4. **收拾上次的**：只還原標記裡那個 `run` 而且沒 `commit` 的；日誌裡如果有別的 run（M1 擋掉重裝，理論上不會有）→ 回報錯誤、不動，不要猜。還原報告不乾淨（有 `Refused`／`Failed`）→ 不刪日誌、不刪標記、回傳錯誤。標記裡的安裝目錄、App ID 一樣要過 `AllowedRoots::for_run`。
+5. **安裝目錄**：存在而且是空的 → `install_dir_created = false`（之後回滾不刪它）；不存在 → 建（只建最後一層；上層不存在 → 錯誤，M1 不幫忙建上層）；存在不空 → `DirNotEmpty`。
+6. **未完成標記**放 `env.data_dir\pending\<App ID>.json`，`data_dir\pending` 用 `create_dir_all`（這是本程式自己的資料夾，不記日誌）。暫存檔名用 `<App ID>.json.tmp`。
+7. **錯誤型別** `InstallError` 自己定，要有：`Payload`、`NoPayload`、`PendingCorrupt`、`PreviousCleanupIncomplete { report }`、`AlreadyInstalled { version: Option<String> }`、`Roots(Reject)`、`DirNotEmpty`、`Step { step: &'static str, source }`（哪一步失敗）、`RolledBack { cause, report }`（失敗後回滾乾淨）、`RollbackIncomplete { cause, report }`（回滾沒拆乾淨，標記留著）。都要有繁體中文的 `Display`。
+8. **命令列**（`main.rs`）：`--test-env <根目錄> <機碼>` 的機碼**一定要以 `Software\DewTest\` 開頭**，不然拒絕執行（防止手動測試打錯字寫到真的地方）。沒給 `--test-env` 就拒絕執行（M1 第二步只給測試用，正式入口等畫面做好）。`--log` 寫純文字，每一步一行。
+9. **做安裝檔的小工具**：`crates/stub/examples/make_installer.rs`，參數 `<空殼 exe> <來源資料夾> <輸出 exe> <app_id> <app_name> <版本> <主程式相對路徑>`，把來源資料夾整個（遞迴、依路徑排序）打進負載，用 `payload::write_payload`。手動測試由 Opus 跑，你只要做出工具、確認它能編譯，再用一個暫存資料夾的小例子跑一次。
+
 ## 做完長什麼樣子
 
 整合測試全部用 `TestEnv`，負載用 002 的 `write_payload` 現場產生、接在一個測試用 exe 後面（可以用 `std::env::current_exe()` 的前段當空殼）：
