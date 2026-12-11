@@ -1,6 +1,6 @@
 # 008：開始功能表捷徑
 
-- 狀態：待做
+- 狀態：完成（見 git log 中「feat(ops): 開始功能表捷徑」那筆）
 - 危險區：否（刪除由 005 負責）
 - 建議模型：Sonnet
 - 審查：Opus 看一眼
@@ -53,3 +53,14 @@ pub fn create_shortcut(journal: &mut JournalWriter, dir: &Path, name: &str, targ
 
 - 測試**不要**寫到真的開始功能表，一律用 `TestEnv` 的資料夾。
 - 不要建桌面捷徑（M1 不做）。
+
+## 做完的紀錄
+
+Sonnet 實作，Opus 審過 diff、跑過三個檢查，補了保留名稱。
+
+- `create_shortcut(journal, dir, name, target) -> io::Result<PathBuf>`，另外公開 `sanitize_name`。
+- COM：`CoInitializeEx(COINIT_APARTMENTTHREADED)` 成功（含 `S_FALSE`）就自己收；`RPC_E_CHANGED_MODE` 代表別人用別的模式初始化過，直接用、不收（有測試）。
+- 已經存在：記日誌**之前**先檢查（不然回滾會刪到別人的檔），記完再用 `create_new` 佔住檔名、交給 `Save` 寫進去（`Save` 本身會直接蓋掉）。記完到佔住之間被搶先建同名檔的極小空檔，這層消不掉。
+- 名稱：單子的換字規則之外，控制字元也換、頭尾空白去掉；Windows 保留名稱（`CON`、`NUL`、`COM1`、`LPT9.app`……）在第一個 `.` 前面加 `_`（Opus 補的）。
+- 名稱整個變空字串：簽名沒有 `folder_name`，所以改用 `target` 所在資料夾的名字（就是安裝資料夾名），再不行用檔名、最後 `App`。
+- 測試 7 個；`min` 版 stub.exe 還是 97 KB（main 還沒用到這些）。
