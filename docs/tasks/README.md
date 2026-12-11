@@ -13,7 +13,7 @@
 | [003](003-journal.md) | 日誌：先記再做、分批、讀得懂寫一半的最後一行 | 是 | Opus | — | 完成 |
 | [004](004-allowed-roots.md) | 允許的根檢查 | 是 | Opus | — | 完成 |
 | [005](005-undo-engine.md) | 倒著還原（回滾和解除安裝共用） | 是 | Opus | — | 完成 |
-| [006](006-file-ops.md) | 檔案操作：建資料夾、寫檔案、CRC 驗證 | 是 | Sonnet | Opus | 待做 |
+| [006](006-file-ops.md) | 檔案操作：建資料夾、寫檔案、CRC 驗證 | 是 | Sonnet | Opus | 完成 |
 | [007](007-registry-ops.md) | 登錄表操作：建機碼、寫值、記下舊值 | 是 | Sonnet | Opus | 待做 |
 | [008](008-shortcut.md) | 開始功能表捷徑 | 否 | Sonnet | Opus 看一眼 | 待做 |
 | [009](009-install-flow.md) | 串成完整安裝流程＋故意失敗的測試 | 是 | Sonnet | Opus | 待做 |

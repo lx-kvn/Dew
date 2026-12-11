@@ -1,6 +1,6 @@
 # 006：檔案操作——建資料夾、寫檔案、CRC 驗證
 
-- 狀態：待做
+- 狀態：完成（見 git log 中「feat(ops): 檔案操作」那筆）
 - 危險區：**是**（會寫使用者的硬碟；記錄順序錯了就會漏記）
 - 建議模型：Sonnet
 - 審查：Opus
@@ -85,3 +85,15 @@ impl FileInstaller<'_> {
 - 不要覆蓋已經存在的檔案。
 - 不要寫到暫存檔再改名（改名前的暫存檔沒被日誌記到，當掉就成了殘留）。
 - 不要在這裡處理登錄表、捷徑、uninstall.exe。
+
+## 做完的紀錄
+
+Sonnet 實作，Opus 審過 diff、跑過三個檢查。
+
+- 公開 API：`FileInstaller::new(&mut JournalWriter, dest)`、`.with_batch(files, bytes)`、`.install_all(&Manifest, FileReader) -> Result<Stats, InstallError>`。`InstallError` 分成記日誌、路徑、已經存在、建資料夾、開檔、寫入、負載、核對幾種，都帶出是哪個檔案。
+- **單子沒寫到的防護**：記日誌**之前**先檢查目標檔案存不存在，存在就直接回 `AlreadyExists`、什麼都不記。因為回滾不看內容，先記了才發現已經存在的話，回滾會把使用者原本的檔案刪掉。`create_new` 還是保留，擋「記完之後才冒出來」的情況（這種極少見的競態，回滾仍可能刪到那個檔案）。
+- 已經存在的資料夾不記；路徑上某一層是檔案或 junction（`symlink_metadata` 看到的不是資料夾）→ `AlreadyExists`。
+- 自己再算一次大小和 CRC32（`FileReader` 讀到結尾已經核對過，這層是多保險）。
+- 全部寫完後多叫一次 `next_file()`，確認負載沒有比清單多。
+- 故意失敗分兩種：動作之前失敗、檔案開出來（空檔）之後失敗。每次 `record` 都會寫進硬碟，所以故意失敗的測試樣本縮成 12 個檔案，涵蓋批次 1、5、1000。
+- 測試 7 個。
