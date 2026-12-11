@@ -35,6 +35,16 @@ pub fn create_shortcut(journal: &mut JournalWriter, dir: &Path, name: &str, targ
 - 已經存在 → `AlreadyExists`，原本的檔案沒被改。
 - 日誌裡有 `create_shortcut`，`Rollback` 後捷徑消失。
 
+## 目前程式的樣子（2026-12-12 Opus 補，做之前先看）
+
+- `Cargo.toml` 已經有 `Win32_System_Com`、`Win32_UI_Shell`；`IPersistFile` 如果要別的 feature 再加（只加需要的）。
+- `crates/stub/src/ops/mod.rs` 加一行 `pub mod shortcut;`。
+- 日誌：`crate::journal::{JournalWriter, Op}`，`Op::CreateShortcut { path }`（絕對路徑）。
+- **允許的根**：還原時捷徑一定要是開始功能表程式集資料夾（`env.start_menu_dir`）**直接一層**的 `.lnk`，不然會被拒絕。所以測試的 `dir` 一律給 `t.env.start_menu_dir`（先 `create_dir_all`）。
+- 回滾（測試用）：`crate::roots::AllowedRoots::for_run(&t.env, &t.env.programs_dir.join("Foo"), "0123456789abcdef0123456789abcdef")`，`crate::undo::undo(&crate::journal::read(&p)?, crate::undo::Mode::Rollback, &roots)`，`report.is_clean()` 要是 true。日誌檔放 `t.root` 底下就好。
+- 錯誤型別用 `io::Result`；COM 的錯誤轉成 `io::Error`。注意 `windows` 套件的錯誤是 HRESULT（`0x8007xxxx`），檔案已經存在時 `IPersistFile::Save` 不會失敗、會直接蓋掉，所以「已經存在」要自己先檢查（用 `OpenOptions::create_new` 先佔住檔名再交給 Save，或 Save 前檢查；選一個並在紀錄說明）。
+- 捷徑指向的目標不需要真的存在（測試可以指向 `t.root` 底下一個假的 `app.exe`）。
+
 ## 要跑的指令
 
 同 001。

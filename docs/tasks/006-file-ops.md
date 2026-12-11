@@ -62,6 +62,19 @@ impl FileInstaller<'_> {
 - **故意失敗**：讓第 N 個檔案寫入時失敗（用一個測試用的失敗點，例如 `#[cfg(test)]` 的計數器），N 從 0 到全部，每次都接著 `Rollback`，安裝目錄底下都是空的。
 - 批次邊界：`batch_files = 1`、`= 7`、`= 1000` 都通過上面的測試。
 
+## 目前程式的樣子（2026-12-12 Opus 補，做之前先看）
+
+- `crates/stub` 已經相依 `payload`、`crc32fast`，不用改 `Cargo.toml`。
+- `crates/stub/src/ops/mod.rs` 已經有 `pub mod registry;`，加一行 `pub mod files;` 就好。
+- 日誌：`crate::journal::{JournalWriter, Op, RunBegin, RunScope}`。`JournalWriter::begin(&path, RunBegin { .. })`、`w.record(&[Op])`、`w.commit()`。`Op::CreateDir { path }`、`Op::CreateFile { path, size, crc32 }`，`path` 一律是絕對路徑。讀回來用 `crate::journal::read(&path) -> Vec<Run>`，`Run { id, begin, ops, committed }`。
+- 負載：清單的路徑是 `/` 分隔的相對路徑（已經檢查過，沒有 `..`、保留名稱等等），要一段一段 `join` 到安裝目錄。`FileReader::next_file()` 依清單順序給 `(entry, reader)`；**要一直呼叫到回傳 `None` 才算整份驗證完**，最後別忘了多叫一次。分批的做法：先從 `manifest.files` 看下一批有哪些、記進日誌，再從 `FileReader` 依序讀出這幾個（順序一定一樣，可以 `debug_assert` 路徑相同）。
+- 安裝目錄由呼叫的人先建好（009 做），`FileInstaller` 只在底下建子資料夾。
+- `InstallError` 在 `ops/files.rs` 自己定義，要帶出是哪個檔案、哪一步（記日誌／建資料夾／開檔／寫入／核對）。
+- 回滾（測試用）：`crate::roots::AllowedRoots::for_run(&t.env, &dest, &manifest.app_id)`，然後 `crate::undo::undo(&runs, crate::undo::Mode::Rollback, &roots)`，`report.is_clean()` 要是 true。日誌檔本身在安裝目錄裡，「安裝目錄底下全部清空」是指除了日誌檔之外。
+- 測試小工具在 `crate::env::testing`：`TestEnv::new()`（`t.env.programs_dir.join("Foo")` 當安裝目錄）、`fake_exe()`、`manifest_for(&[("app.exe", b"..."), ("sub/a.txt", b"...")])`（第一個檔案要是 `.exe`）、`write_installer(&exe_path, &fake_exe(), &manifest, &[內容…], payload::Codec::Xz)`，再用 `payload::open(&exe_path).unwrap().unwrap()` 拿到 `Payload`，`payload.files()` 拿到 `FileReader`。
+- 做壞掉的負載：`write_installer` 用 `payload::Codec::None`（不壓縮），資料區就是所有檔案內容照順序接在**檔案最後面**，改最後一個 byte 就是改最後一個檔案的內容 → 讀到那個檔案結尾時 CRC 不符。
+- 故意失敗：在 `FileInstaller` 加一個只有測試有的欄位（`#[cfg(test)] fail_at: Option<usize>`，第 N 個「有副作用的動作」回傳錯誤），不要用全域變數（測試會平行跑）。
+
 ## 要跑的指令
 
 同 001。

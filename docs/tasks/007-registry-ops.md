@@ -57,6 +57,19 @@ pub fn delete_key_if_empty(key: &str) -> Result<Outcome>;  // RegDeleteKeyExW，
 - 使用者另外在 `a\b\c` 加了一個值 → `Uninstall` 後 `a\b\c` 留下（不空）。
 - 故意失敗：第 N 個動作失敗，接著 `Rollback`，測試機碼底下跟開始前一模一樣（逐一比對所有值）。
 
+## 目前程式的樣子（2026-12-12 Opus 補，做之前先看）
+
+- `crates/stub/src/ops/registry.rs` **已經存在**（005 寫的），裡面有：`Key`（會自己關的機碼）、`open(key, access) -> io::Result<Option<Key>>`（自動加 `KEY_WOW64_64KEY`，不存在回 `None`）、`key_exists`、`read_value(key, name) -> io::Result<Option<RegValue>>`、`read_value_in(&Key, name)`、`restore_value`、`delete_key_if_empty`、`win_err`。`RegistryWriter` 加在同一個檔案，用這些函式，不要重寫一份。
+- `Cargo.toml` 的 `Win32_System_Registry` 已經有了，不用改。
+- `Outcome`、`Why` 在 `crate::undo`。`undo` 已經在呼叫 `registry::restore_value`、`registry::delete_key_if_empty`。
+- 日誌：`crate::journal::{JournalWriter, Op, RegRoot, RegValue}`；`Op::RegCreateKey { root: RegRoot::Hkcu, key }`、`Op::RegSetValue { root, key, name, prev: Option<RegValue> }`；`RegValue { kind: u32, data: Vec<u8> }`。
+- `RegistryWriter` 的 `Result` 用 `io::Result`。值的名稱 `""` 是機碼的預設值，也要能用。
+- `REG_SZ` 的資料是 UTF-16LE **含結尾的 0**；`REG_DWORD` 是 4 bytes little-endian。
+- **允許的根**：還原時機碼一定要在 `uninstall_key_parent\<App ID>` 底下（`AllowedRoots::uninstall_key()` 會給這個字串），所以測試裡的 `a\b\c` 要放在它底下，例如 `format!(r"{}\a\b\c", roots.uninstall_key())`；「`a` 原本就存在」那條，就先自己建好 `…\<App ID>\a`。`TestEnv` 已經先建好 `<測試機碼>\Uninstall`（正式環境的 Uninstall 也一定存在），`<App ID>` 這層不存在。
+- 回滾（測試用）：`AllowedRoots::for_run(&t.env, &t.env.programs_dir.join("Foo"), APP_ID)`（安裝目錄不用真的存在），日誌放在 `t.root` 底下任意位置就行，`crate::undo::undo(&runs, Mode::Rollback, &roots)`。
+- 「跟開始前一模一樣」：自己寫一個測試小工具，用 `RegEnumKeyExW`／`RegEnumValueW` 把 `t.reg_root` 底下整棵樹（機碼、值的名稱、型別、資料）讀成一個可以比較的結構，前後比對。
+- 故意失敗：`#[cfg(test)]` 的欄位，第 N 個有副作用的動作回傳錯誤，不要用全域變數。
+
 ## 要跑的指令
 
 同 001。
