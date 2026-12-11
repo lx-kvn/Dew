@@ -1,0 +1,12 @@
+[package]
+name = "pack"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+format = { path = "../format" }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+zstd = "0.13"
+liblzma = { version = "0.4", features = ["static"] }
