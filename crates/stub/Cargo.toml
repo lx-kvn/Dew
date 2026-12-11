@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 crc32fast = "1"
+payload = { path = "../payload" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

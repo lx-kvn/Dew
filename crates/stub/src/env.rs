@@ -175,6 +175,69 @@ pub mod testing {
         }
     }
 
+    /// 測試用的假 exe（PE32+、一個區段、0x400 bytes），後面可以直接接負載。
+    pub fn fake_exe() -> Vec<u8> {
+        let mut b = vec![0u8; 0x400];
+        b[0..2].copy_from_slice(b"MZ");
+        b[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        b[0x40..0x44].copy_from_slice(b"PE\0\0");
+        let coff = 0x44;
+        b[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes());
+        b[coff + 2..coff + 4].copy_from_slice(&1u16.to_le_bytes());
+        b[coff + 16..coff + 18].copy_from_slice(&240u16.to_le_bytes());
+        let opt = coff + 20;
+        b[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+        b[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+        let sec = opt + 240;
+        b[sec + 16..sec + 20].copy_from_slice(&0x200u32.to_le_bytes());
+        b[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes());
+        b
+    }
+
+    /// 測試用的清單：App ID 固定，第一個檔案當主程式（要是 .exe）。路徑用 `/` 分隔。
+    pub fn manifest_for(files: &[(&str, &[u8])]) -> payload::Manifest {
+        payload::Manifest {
+            app_id: "0123456789abcdef0123456789abcdef".into(),
+            app_name: "測試程式".into(),
+            app_version: "1.2.3".into(),
+            publisher: "Dew 測試".into(),
+            folder_name: "TestApp".into(),
+            main_exe: files.first().map(|f| f.0).unwrap_or("app.exe").into(),
+            files: files
+                .iter()
+                .map(|(p, d)| payload::FileEntry {
+                    path: (*p).into(),
+                    size: d.len() as u64,
+                    crc32: crc32fast::hash(d),
+                })
+                .collect(),
+        }
+    }
+
+    /// 在 `path` 寫一個安裝檔：`stub` 當空殼，後面接上負載。
+    /// `codec` 用 `Codec::None` 時資料不壓縮，測試可以直接改 byte 做出壞掉的負載。
+    pub fn write_installer(
+        path: &Path,
+        stub: &[u8],
+        manifest: &payload::Manifest,
+        contents: &[&[u8]],
+        codec: payload::Codec,
+    ) {
+        use std::io::Write;
+        let mut f = fs::File::create(path).expect("建立測試安裝檔失敗");
+        f.write_all(stub).unwrap();
+        payload::write_payload_with(
+            &mut f,
+            manifest,
+            contents.iter().copied(),
+            &payload::WriteOptions {
+                codec,
+                xz_preset: 1,
+            },
+        )
+        .expect("寫負載失敗");
+    }
+
     impl Default for TestEnv {
         fn default() -> Self {
             Self::new()
@@ -217,6 +280,21 @@ mod tests {
         };
         assert!(!root.exists());
         assert!(!hkcu_key_exists(&reg_root));
+    }
+
+    #[test]
+    fn 測試安裝檔讀得回來() {
+        use super::testing::{fake_exe, manifest_for, write_installer};
+        let t = TestEnv::new();
+        let exe = t.root.join("setup.exe");
+        let files: [(&str, &[u8]); 2] = [("app.exe", b"exe"), ("sub/a.txt", b"aaa")];
+        let m = manifest_for(&files);
+        for codec in [payload::Codec::Xz, payload::Codec::None] {
+            write_installer(&exe, &fake_exe(), &m, &[b"exe", b"aaa"], codec);
+            let p = payload::open(&exe).unwrap().unwrap();
+            assert_eq!(p.manifest(), &m);
+            assert_eq!(p.stub_len(), 0x400);
+        }
     }
 
     #[test]
