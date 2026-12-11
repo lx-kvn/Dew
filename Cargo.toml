@@ -19,3 +19,10 @@ panic = "abort"
 [profile.min]
 inherits = "release"
 opt-level = "z"
+
+# 除錯版也把壓縮和 CRC 編成最佳化，不然大檔案的測試會很慢
+[profile.dev.package.liblzma-sys]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3

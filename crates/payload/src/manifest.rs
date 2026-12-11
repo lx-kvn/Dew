@@ -1,0 +1,202 @@
+//! 清單（Manifest）：負載裡不壓縮的 UTF-8 JSON，記程式資訊和每個檔案。
+//!
+//! 不認得的欄位忽略（之後加欄位不用升版本）；缺必要欄位就是錯誤。
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::PayloadError;
+
+/// 單一路徑元件的長度上限（UTF-16 字元數，跟 Windows 一樣算法）。
+pub const MAX_COMPONENT_LEN: usize = 255;
+/// 整個相對路徑的長度上限（UTF-16 字元數）。
+pub const MAX_PATH_LEN: usize = 400;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Manifest {
+    /// 同一個程式所有版本共用的識別碼，32 個小寫十六進位字元。
+    pub app_id: String,
+    /// 顯示名稱，任何語言。
+    pub app_name: String,
+    pub app_version: String,
+    /// 發行者，可以是空字串或省略。
+    #[serde(default)]
+    pub publisher: String,
+    /// 安裝資料夾名，只能 ASCII，規則同路徑元件。
+    pub folder_name: String,
+    /// 主程式的相對路徑，必須出現在 `files` 裡。
+    pub main_exe: String,
+    /// 依資料區的順序排列。
+    pub files: Vec<FileEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    /// 相對安裝目錄的路徑，用 `/` 分隔。
+    pub path: String,
+    pub size: u64,
+    /// JSON 裡寫成 8 個十六進位字元。
+    #[serde(with = "crc_hex")]
+    pub crc32: u32,
+}
+
+mod crc_hex {
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&format!("{v:08x}"))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+        let s = String::deserialize(d)?;
+        if s.len() != 8 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(D::Error::custom("crc32 要是 8 個十六進位字元"));
+        }
+        u32::from_str_radix(&s, 16).map_err(D::Error::custom)
+    }
+}
+
+impl Manifest {
+    /// 所有檔案大小的總和；溢位回傳 `None`。
+    pub fn total_size(&self) -> Option<u64> {
+        self.files
+            .iter()
+            .try_fold(0u64, |sum, f| sum.checked_add(f.size))
+    }
+
+    /// 檢查所有欄位。讀的時候和寫的時候都會呼叫。
+    pub fn validate(&self) -> Result<(), PayloadError> {
+        let invalid = |why: &str| Err(PayloadError::ManifestInvalid(why.to_string()));
+
+        if self.app_id.len() != 32
+            || !self
+                .app_id
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return invalid("app_id 要是 32 個小寫十六進位字元");
+        }
+        check_text(&self.app_name, "app_name", 256, false)?;
+        check_text(&self.app_version, "app_version", 64, false)?;
+        check_text(&self.publisher, "publisher", 256, true)?;
+
+        if !self.folder_name.is_ascii() {
+            return Err(bad_path(&self.folder_name, "安裝資料夾名只能用 ASCII"));
+        }
+        check_component(&self.folder_name).map_err(|r| bad_path(&self.folder_name, r))?;
+
+        let mut files = HashSet::new();
+        let mut dirs = HashSet::new();
+        for f in &self.files {
+            check_path(&f.path)?;
+            let lower = f.path.to_lowercase();
+            if !files.insert(lower.clone()) {
+                return Err(bad_path(&f.path, "跟另一個檔案重複（不分大小寫）"));
+            }
+            let mut end = 0;
+            while let Some(i) = lower[end..].find('/') {
+                end += i;
+                dirs.insert(lower[..end].to_string());
+                end += 1;
+            }
+        }
+        if let Some(f) = self
+            .files
+            .iter()
+            .find(|f| dirs.contains(&f.path.to_lowercase()))
+        {
+            return Err(bad_path(&f.path, "同時是檔案又是別的檔案的資料夾"));
+        }
+
+        if !self.files.iter().any(|f| f.path == self.main_exe) {
+            return invalid("main_exe 不在 files 裡");
+        }
+        if !self.main_exe.to_ascii_lowercase().ends_with(".exe") {
+            return invalid("main_exe 要是 .exe");
+        }
+        if self.total_size().is_none() {
+            return invalid("檔案總大小溢位");
+        }
+        Ok(())
+    }
+}
+
+fn bad_path(path: &str, reason: &'static str) -> PayloadError {
+    PayloadError::BadPath {
+        path: path.to_string(),
+        reason,
+    }
+}
+
+/// 會顯示在畫面上的文字：長度上限、不能有控制字元。
+fn check_text(s: &str, field: &str, max: usize, may_be_empty: bool) -> Result<(), PayloadError> {
+    let why = if !may_be_empty && s.trim().is_empty() {
+        "不能是空的"
+    } else if s.chars().count() > max {
+        "太長"
+    } else if s.chars().any(char::is_control) {
+        "不能有控制字元"
+    } else {
+        return Ok(());
+    };
+    Err(PayloadError::ManifestInvalid(format!("{field} {why}")))
+}
+
+/// 檢查一個 `/` 分隔的相對路徑。
+pub(crate) fn check_path(path: &str) -> Result<(), PayloadError> {
+    if path.encode_utf16().count() > MAX_PATH_LEN {
+        return Err(bad_path(path, "路徑太長"));
+    }
+    for c in path.split('/') {
+        check_component(c).map_err(|r| bad_path(path, r))?;
+    }
+    Ok(())
+}
+
+/// 檢查單一路徑元件（資料夾名或檔名）。
+pub(crate) fn check_component(c: &str) -> Result<(), &'static str> {
+    if c.is_empty() {
+        return Err("有空的路徑元件");
+    }
+    if c == "." || c == ".." {
+        return Err("不能是 . 或 ..");
+    }
+    if c.chars().any(|ch| (ch as u32) < 0x20) {
+        return Err("含控制字元");
+    }
+    if c.chars().any(|ch| r#"\/:*?"<>|"#.contains(ch)) {
+        return Err(r#"含不允許的字元 \ / : * ? " < > |"#);
+    }
+    if c.ends_with(' ') || c.ends_with('.') {
+        return Err("不能以空白或 . 結尾");
+    }
+    if c.encode_utf16().count() > MAX_COMPONENT_LEN {
+        return Err("路徑元件太長");
+    }
+    if is_reserved(c) {
+        return Err("是 Windows 保留的名稱");
+    }
+    Ok(())
+}
+
+/// CON、PRN、AUX、NUL、COM0～9、LPT0～9（不分大小寫、不管副檔名）。
+/// Windows 也把 CONIN$、CONOUT$ 和上標數字的 COM¹ 之類當保留名稱，一起擋。
+fn is_reserved(c: &str) -> bool {
+    let stem = c.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let (Some(prefix), Some(rest)) = (stem.get(..3), stem.get(3..)) else {
+        return false;
+    };
+    let mut rest = rest.chars();
+    matches!(prefix, "COM" | "LPT")
+        && matches!(rest.next(), Some('0'..='9' | '¹' | '²' | '³'))
+        && rest.next().is_none()
+}

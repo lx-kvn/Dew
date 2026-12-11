@@ -1,0 +1,699 @@
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+
+use crate::format::Header;
+use crate::read::{FileReader, Layout, parse};
+use crate::write::write_unchecked;
+use crate::*;
+
+// ---------- 小工具 ----------
+
+/// 假的 PE32+ exe：一個區段，檔案 0x400 bytes。`cert` 是數位簽章目錄 (位移, 長度)。
+fn fake_exe(cert: Option<(u32, u32)>) -> Vec<u8> {
+    let mut b = vec![0u8; 0x400];
+    b[0..2].copy_from_slice(b"MZ");
+    b[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+    b[0x40..0x44].copy_from_slice(b"PE\0\0");
+    let coff = 0x44;
+    b[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes());
+    b[coff + 2..coff + 4].copy_from_slice(&1u16.to_le_bytes());
+    b[coff + 16..coff + 18].copy_from_slice(&240u16.to_le_bytes());
+    let opt = coff + 20;
+    b[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+    b[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+    if let Some((off, len)) = cert {
+        let d = opt + 112 + 4 * 8;
+        b[d..d + 4].copy_from_slice(&off.to_le_bytes());
+        b[d + 4..d + 8].copy_from_slice(&len.to_le_bytes());
+    }
+    let sec = opt + 240;
+    b[sec + 16..sec + 20].copy_from_slice(&0x200u32.to_le_bytes());
+    b[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes());
+    b
+}
+
+const STUB_LEN: u64 = 0x400;
+
+fn manifest_for(files: &[(&str, &[u8])]) -> Manifest {
+    Manifest {
+        app_id: "0123456789abcdef0123456789abcdef".into(),
+        app_name: "測試程式".into(),
+        app_version: "1.2.3".into(),
+        publisher: String::new(),
+        folder_name: "TestApp".into(),
+        main_exe: files.first().map(|f| f.0).unwrap_or("app.exe").into(),
+        files: files
+            .iter()
+            .map(|(p, d)| FileEntry {
+                path: (*p).into(),
+                size: d.len() as u64,
+                crc32: crc32fast::hash(d),
+            })
+            .collect(),
+    }
+}
+
+fn xz_fast() -> WriteOptions {
+    WriteOptions {
+        codec: Codec::Xz,
+        xz_preset: 1,
+    }
+}
+
+fn plain() -> WriteOptions {
+    WriteOptions {
+        codec: Codec::None,
+        xz_preset: 0,
+    }
+}
+
+/// 假 exe 後面接上負載。
+fn build(files: &[(&str, &[u8])], opts: &WriteOptions) -> Vec<u8> {
+    let m = manifest_for(files);
+    let mut c = Cursor::new(fake_exe(None));
+    c.seek(SeekFrom::End(0)).unwrap();
+    write_payload_with(&mut c, &m, files.iter().map(|f| f.1), opts).unwrap();
+    c.into_inner()
+}
+
+type Files = Vec<(String, Vec<u8>)>;
+
+/// 解析並讀出全部檔案。
+fn read_all(bytes: &[u8]) -> Result<Option<(Manifest, Files)>> {
+    let mut c = Cursor::new(bytes);
+    let Some(layout) = parse(&mut c, bytes.len() as u64)? else {
+        return Ok(None);
+    };
+    let files = read_files(&layout, bytes)?;
+    Ok(Some((layout.manifest, files)))
+}
+
+fn read_files(layout: &Layout, bytes: &[u8]) -> Result<Files> {
+    let mut c = Cursor::new(bytes);
+    c.seek(SeekFrom::Start(layout.data_offset))?;
+    let mut fr = FileReader::new(layout, c)?;
+    let mut out = Vec::new();
+    while let Some(next) = fr.next_file() {
+        let (entry, mut r) = next?;
+        let mut data = Vec::new();
+        r.read_to_end(&mut data)?;
+        out.push((entry.path.clone(), data));
+    }
+    Ok(out)
+}
+
+fn assert_round_trip(files: &[(&str, &[u8])], opts: &WriteOptions) {
+    let bytes = build(files, opts);
+    let (m, got) = read_all(&bytes).unwrap().unwrap();
+    assert_eq!(m, manifest_for(files));
+    assert_eq!(got.len(), files.len());
+    for ((p, d), (gp, gd)) in files.iter().zip(&got) {
+        assert_eq!(p, gp);
+        assert_eq!(*d, gd.as_slice());
+    }
+}
+
+fn sample_files() -> Vec<(&'static str, &'static [u8])> {
+    vec![
+        ("app.exe", b"MZ fake main exe".as_slice()),
+        ("empty.txt", b"".as_slice()),
+        ("lib/data.bin", b"hello hello hello hello world".as_slice()),
+        ("lib/中文 名稱.txt", "內容".as_bytes()),
+    ]
+}
+
+// ---------- 寫→讀 ----------
+
+#[test]
+fn 來回_各種內容() {
+    for opts in [xz_fast(), plain()] {
+        assert_round_trip(&sample_files(), &opts);
+        assert_round_trip(&[("app.exe", b"")], &opts);
+    }
+}
+
+#[test]
+fn 來回_零個檔案時清單不合法() {
+    // main_exe 一定要在 files 裡，所以 0 個檔案的清單寫不出去。
+    let m = manifest_for(&[]);
+    let r = write_payload(Cursor::new(Vec::new()), &m, Vec::<&[u8]>::new());
+    assert!(matches!(r, Err(PayloadError::ManifestInvalid(_))));
+}
+
+#[test]
+fn 來回_零個檔案的資料區() {
+    // 跳過清單檢查硬寫一份 0 個檔案的負載，讀的那邊也要擋下來，不能 panic。
+    let m = manifest_for(&[]);
+    let json = serde_json::to_vec(&m).unwrap();
+    let mut c = Cursor::new(fake_exe(None));
+    c.seek(SeekFrom::End(0)).unwrap();
+    write_unchecked(&mut c, &m, &json, Vec::<&[u8]>::new(), &xz_fast()).unwrap();
+    assert!(matches!(
+        read_all(c.get_ref()),
+        Err(PayloadError::ManifestInvalid(_))
+    ));
+}
+
+#[test]
+fn 來回_很多小檔案() {
+    let data: Vec<(String, Vec<u8>)> = (0..2000)
+        .map(|i| {
+            (
+                format!("d{}/f{i}.txt", i % 37),
+                format!("file {i} ").repeat(i % 13).into_bytes(),
+            )
+        })
+        .collect();
+    let mut files: Vec<(&str, &[u8])> = vec![("app.exe", b"x")];
+    files.extend(data.iter().map(|(p, d)| (p.as_str(), d.as_slice())));
+    assert_round_trip(&files, &xz_fast());
+}
+
+/// 不佔記憶體地產生大檔案內容。
+struct Gen {
+    left: u64,
+    state: u64,
+}
+
+impl Read for Gen {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(self.left as usize);
+        for b in &mut buf[..n] {
+            // xorshift，再讓一半的 bytes 重複，壓得動但不會壓成零
+            self.state ^= self.state << 13;
+            self.state ^= self.state >> 7;
+            self.state ^= self.state << 17;
+            *b = (self.state as u8) & 0x0F;
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+
+#[test]
+fn 來回_一個_50mb_檔案() {
+    const SIZE: u64 = 50 << 20;
+    let mut crc = crc32fast::Hasher::new();
+    let mut g = Gen {
+        left: SIZE,
+        state: 7,
+    };
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = g.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        crc.update(&buf[..n]);
+    }
+    let crc = crc.finalize();
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.files[0].size = SIZE;
+    m.files[0].crc32 = crc;
+    let mut c = Cursor::new(fake_exe(None));
+    c.seek(SeekFrom::End(0)).unwrap();
+    write_payload_with(
+        &mut c,
+        &m,
+        [Gen {
+            left: SIZE,
+            state: 7,
+        }],
+        &xz_fast(),
+    )
+    .unwrap();
+    let bytes = c.into_inner();
+
+    let mut c = Cursor::new(bytes.as_slice());
+    let layout = parse(&mut c, bytes.len() as u64).unwrap().unwrap();
+    c.seek(SeekFrom::Start(layout.data_offset)).unwrap();
+    let mut fr = FileReader::new(&layout, c).unwrap();
+    let (_, mut r) = fr.next_file().unwrap().unwrap();
+    let n = std::io::copy(&mut r, &mut std::io::sink()).unwrap();
+    assert_eq!(n, SIZE);
+    assert!(fr.next_file().is_none());
+}
+
+#[test]
+fn 沒讀完就換下一個檔案() {
+    let bytes = build(&sample_files(), &xz_fast());
+    let mut c = Cursor::new(bytes.as_slice());
+    let layout = parse(&mut c, bytes.len() as u64).unwrap().unwrap();
+    c.seek(SeekFrom::Start(layout.data_offset)).unwrap();
+    let mut fr = FileReader::new(&layout, c).unwrap();
+    let mut count = 0;
+    while let Some(next) = fr.next_file() {
+        let (_, mut r) = next.unwrap();
+        let mut one = [0u8; 1];
+        let _ = r.read(&mut one).unwrap();
+        count += 1;
+    }
+    assert_eq!(count, sample_files().len());
+}
+
+#[test]
+fn 寫的時候內容跟清單不符會失敗() {
+    let files = sample_files();
+    let m = manifest_for(&files);
+    let mut wrong: Vec<&[u8]> = files.iter().map(|f| f.1).collect();
+    wrong[2] = b"hello hello hello hello WORLD";
+    let r = write_payload_with(Cursor::new(Vec::new()), &m, wrong, &xz_fast());
+    assert!(matches!(r, Err(PayloadError::FileMismatch { .. })));
+
+    let short: Vec<&[u8]> = files.iter().take(2).map(|f| f.1).collect();
+    let r = write_payload_with(Cursor::new(Vec::new()), &m, short, &xz_fast());
+    assert!(matches!(r, Err(PayloadError::FileMismatch { .. })));
+}
+
+// ---------- 路徑規則 ----------
+
+fn bad_path(p: &str) {
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.files.push(FileEntry {
+        path: p.into(),
+        size: 0,
+        crc32: 0,
+    });
+    let r = m.validate();
+    assert!(
+        matches!(r, Err(PayloadError::BadPath { .. })),
+        "應該擋下 {p:?}，結果 {r:?}"
+    );
+}
+
+#[test]
+fn 路徑規則_空元件() {
+    bad_path("");
+    bad_path("a//b");
+    bad_path("/a");
+    bad_path("a/");
+}
+
+#[test]
+fn 路徑規則_點和點點() {
+    bad_path(".");
+    bad_path("..");
+    bad_path("a/../b");
+    bad_path("a/./b");
+}
+
+#[test]
+fn 路徑規則_不允許的字元() {
+    for ch in ['\\', ':', '*', '?', '"', '<', '>', '|'] {
+        bad_path(&format!("a{ch}b"));
+    }
+}
+
+#[test]
+fn 路徑規則_控制字元() {
+    bad_path("a\0b");
+    bad_path("a\nb");
+    bad_path("a\u{1f}b");
+}
+
+#[test]
+fn 路徑規則_結尾空白或點() {
+    bad_path("a ");
+    bad_path("a.");
+    bad_path("dir./a");
+}
+
+#[test]
+fn 路徑規則_保留名稱() {
+    for n in [
+        "CON",
+        "con",
+        "Prn.txt",
+        "AUX.tar.gz",
+        "nul",
+        "COM0",
+        "com9.log",
+        "LPT1",
+        "lpt0",
+        "CON .txt",
+        "COM¹",
+    ] {
+        bad_path(n);
+        bad_path(&format!("dir/{n}"));
+    }
+    // 只是開頭一樣的不算
+    let m = manifest_for(&[
+        ("app.exe", b""),
+        ("CONsole.txt", b""),
+        ("COM10", b""),
+        ("LPT", b""),
+    ]);
+    m.validate().unwrap();
+}
+
+#[test]
+fn 路徑規則_長度() {
+    bad_path(&"a".repeat(256));
+    bad_path(&format!("{}/{}", "a".repeat(200), "b".repeat(200)));
+    // 剛好上限可以
+    let ok = "a".repeat(255);
+    let m = manifest_for(&[("app.exe", b""), (ok.as_str(), b"")]);
+    m.validate().unwrap();
+}
+
+#[test]
+fn 路徑規則_不分大小寫重複() {
+    let m = manifest_for(&[("app.exe", b""), ("Lib/A.txt", b""), ("lib/a.TXT", b"")]);
+    assert!(matches!(m.validate(), Err(PayloadError::BadPath { .. })));
+}
+
+#[test]
+fn 路徑規則_檔案和資料夾同名() {
+    let m = manifest_for(&[("app.exe", b""), ("lib", b""), ("LIB/a.txt", b"")]);
+    assert!(matches!(m.validate(), Err(PayloadError::BadPath { .. })));
+    let m = manifest_for(&[("app.exe", b""), ("a/b/c.txt", b""), ("a/B", b"")]);
+    assert!(matches!(m.validate(), Err(PayloadError::BadPath { .. })));
+}
+
+#[test]
+fn 路徑規則_安裝資料夾名() {
+    for name in ["測試", "a/b", "..", "CON", "x ", ""] {
+        let mut m = manifest_for(&[("app.exe", b"")]);
+        m.folder_name = name.into();
+        assert!(
+            matches!(m.validate(), Err(PayloadError::BadPath { .. })),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn 清單其他欄位() {
+    let base = manifest_for(&[("app.exe", b"")]);
+    let mut cases: Vec<Manifest> = Vec::new();
+    for id in [
+        "",
+        "0123456789ABCDEF0123456789ABCDEF",
+        "0123456789abcdef0123456789abcde",
+    ] {
+        let mut m = base.clone();
+        m.app_id = id.into();
+        cases.push(m);
+    }
+    let mut m = base.clone();
+    m.app_name = " ".into();
+    cases.push(m);
+    let mut m = base.clone();
+    m.app_version = "1\n2".into();
+    cases.push(m);
+    let mut m = base.clone();
+    m.main_exe = "other.exe".into();
+    cases.push(m);
+    let mut m = manifest_for(&[("readme.txt", b"")]);
+    m.main_exe = "readme.txt".into();
+    cases.push(m);
+    for m in cases {
+        assert!(
+            matches!(m.validate(), Err(PayloadError::ManifestInvalid(_))),
+            "{m:?}"
+        );
+    }
+}
+
+#[test]
+fn 讀的時候也會檢查路徑() {
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.files.push(FileEntry {
+        path: "../evil.dll".into(),
+        size: 0,
+        crc32: 0,
+    });
+    let json = serde_json::to_vec(&m).unwrap();
+    let mut c = Cursor::new(fake_exe(None));
+    c.seek(SeekFrom::End(0)).unwrap();
+    write_unchecked(
+        &mut c,
+        &m,
+        &json,
+        [b"".as_slice(), b"".as_slice()],
+        &xz_fast(),
+    )
+    .unwrap();
+    assert!(matches!(
+        read_all(c.get_ref()),
+        Err(PayloadError::BadPath { .. })
+    ));
+}
+
+#[test]
+fn 清單不認得的欄位忽略_缺欄位是錯誤() {
+    let m = manifest_for(&[("app.exe", b"")]);
+    let mut v = serde_json::to_value(&m).unwrap();
+    v["future_field"] = serde_json::json!({ "x": 1 });
+    let parsed: Manifest = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(parsed, m);
+    v.as_object_mut().unwrap().remove("main_exe");
+    assert!(serde_json::from_value::<Manifest>(v).is_err());
+}
+
+// ---------- 檔頭 ----------
+
+#[test]
+fn 檔頭各欄位() {
+    let h = Header {
+        manifest_len: 10,
+        manifest_crc: 0xdead_beef,
+        codec: Codec::Xz,
+        data_len: 1 << 40,
+    };
+    let b = h.encode();
+    assert_eq!(Header::decode(&b).unwrap(), h);
+
+    let mut x = b;
+    x[0] = b'X';
+    assert!(matches!(Header::decode(&x), Err(PayloadError::BadMagic)));
+    let mut x = b;
+    x[8] = 2;
+    assert!(matches!(
+        Header::decode(&x),
+        Err(PayloadError::VersionTooNew(2))
+    ));
+    let mut x = b;
+    x[8] = 0;
+    assert!(matches!(
+        Header::decode(&x),
+        Err(PayloadError::BadHeader(_))
+    ));
+    let mut x = b;
+    x[12] = 1;
+    assert!(matches!(
+        Header::decode(&x),
+        Err(PayloadError::BadHeader(_))
+    ));
+    let mut x = b;
+    x[16..20].copy_from_slice(&(MAX_MANIFEST_LEN + 1).to_le_bytes());
+    assert!(matches!(
+        Header::decode(&x),
+        Err(PayloadError::ManifestTooLarge(_))
+    ));
+    let mut x = b;
+    x[24] = 1;
+    assert!(matches!(
+        Header::decode(&x),
+        Err(PayloadError::BadHeader(_))
+    ));
+}
+
+#[test]
+fn 沒有負載和不是_exe() {
+    assert!(read_all(&fake_exe(None)).unwrap().is_none());
+    assert!(matches!(
+        read_all(b"not an exe at all"),
+        Err(PayloadError::NotExe)
+    ));
+    assert!(matches!(read_all(b""), Err(PayloadError::NotExe)));
+    let mut x = fake_exe(None);
+    x.extend_from_slice(b"something else entirely, not a payload");
+    assert!(matches!(read_all(&x), Err(PayloadError::BadMagic)));
+}
+
+#[test]
+fn 數位簽章不算負載() {
+    // 只有簽章：沒有負載
+    let mut x = fake_exe(Some((0x400, 16)));
+    x.extend_from_slice(&[0xAA; 16]);
+    assert!(read_all(&x).unwrap().is_none());
+
+    // 負載後面接簽章：找得到負載，簽章不影響
+    let files = sample_files();
+    let mut bytes = build(&files, &xz_fast());
+    let cert_at = bytes.len() as u32;
+    bytes[..0x400].copy_from_slice(&fake_exe(Some((cert_at, 24))));
+    bytes.extend_from_slice(&[0xBB; 24]);
+    let (_, got) = read_all(&bytes).unwrap().unwrap();
+    assert_eq!(got.len(), files.len());
+
+    // 簽章位置在負載起點之前：不合法
+    let mut x = fake_exe(Some((0x100, 16)));
+    x.extend_from_slice(&[0; 16]);
+    assert!(matches!(read_all(&x), Err(PayloadError::NotExe)));
+}
+
+#[test]
+fn 檔頭記的長度超出檔案() {
+    let mut bytes = build(&sample_files(), &xz_fast());
+    let at = STUB_LEN as usize + 25;
+    let len = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    bytes[at..at + 8].copy_from_slice(&(len + 1).to_le_bytes());
+    assert!(matches!(
+        read_all(&bytes),
+        Err(PayloadError::DataOutOfRange)
+    ));
+    bytes[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(matches!(
+        read_all(&bytes),
+        Err(PayloadError::DataOutOfRange)
+    ));
+}
+
+// ---------- 壞資料 ----------
+
+/// 結果只能是錯誤，或是跟原本一模一樣的檔案內容。
+fn check_mutant(bytes: &[u8], original: &[(&str, &[u8])]) {
+    if let Ok(Some((_, got))) = read_all(bytes) {
+        assert_eq!(got.len(), original.len());
+        for ((_, d), (_, gd)) in original.iter().zip(&got) {
+            assert_eq!(*d, gd.as_slice());
+        }
+    }
+}
+
+#[test]
+fn 破壞_逐_byte_改掉() {
+    let files = sample_files();
+    for opts in [xz_fast(), plain()] {
+        let good = build(&files, &opts);
+        let stub = STUB_LEN as usize;
+        let manifest_len =
+            u32::from_le_bytes(good[stub + 16..stub + 20].try_into().unwrap()) as usize;
+        let data_at = stub + HEADER_LEN + manifest_len;
+        for i in stub..good.len() {
+            // 檔頭和清單逐 byte；資料區全部也只有幾百 bytes，一樣逐 byte
+            for flip in [0xFFu8, 0x01, 0x80] {
+                let mut x = good.clone();
+                x[i] ^= flip;
+                check_mutant(&x, &files);
+
+                // 清單改掉之後把 CRC 補對，讓 JSON 解析和清單檢查也被打到
+                if (stub + HEADER_LEN..data_at).contains(&i) {
+                    let crc = crc32fast::hash(&x[stub + HEADER_LEN..data_at]);
+                    x[stub + 20..stub + 24].copy_from_slice(&crc.to_le_bytes());
+                    check_mutant(&x, &files);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn 破壞_各種長度截斷() {
+    let files = sample_files();
+    for opts in [xz_fast(), plain()] {
+        let good = build(&files, &opts);
+        for len in 0..good.len() {
+            let r = read_all(&good[..len]);
+            if len <= STUB_LEN as usize {
+                assert!(
+                    matches!(r, Err(PayloadError::NotExe) | Ok(None)),
+                    "{len}: {r:?}"
+                );
+            } else {
+                assert!(r.is_err(), "截在 {len} 應該是錯誤");
+            }
+        }
+    }
+}
+
+#[test]
+fn 解壓出來比清單多() {
+    // 清單少寫一個檔案，資料卻有兩個檔案的內容
+    let files = sample_files();
+    let m_full = manifest_for(&files);
+    let mut m = m_full.clone();
+    m.files.pop();
+    let json = serde_json::to_vec(&m).unwrap();
+    let mut c = Cursor::new(fake_exe(None));
+    c.seek(SeekFrom::End(0)).unwrap();
+    // 先用完整清單寫資料區，再把清單換成少一個的版本
+    let mut tmp = Cursor::new(Vec::new());
+    write_payload_with(&mut tmp, &m_full, files.iter().map(|f| f.1), &xz_fast()).unwrap();
+    let full = tmp.into_inner();
+    let old_mlen = u32::from_le_bytes(full[16..20].try_into().unwrap()) as usize;
+    let data = &full[HEADER_LEN + old_mlen..];
+    let h = Header {
+        manifest_len: json.len() as u32,
+        manifest_crc: crc32fast::hash(&json),
+        codec: Codec::Xz,
+        data_len: data.len() as u64,
+    };
+    c.write_all(&h.encode()).unwrap();
+    c.write_all(&json).unwrap();
+    c.write_all(data).unwrap();
+    assert!(matches!(
+        read_all(c.get_ref()),
+        Err(PayloadError::Decompress(_))
+    ));
+}
+
+#[test]
+fn 壓縮資料後面有多餘的內容() {
+    let mut bytes = build(&sample_files(), &xz_fast());
+    let at = STUB_LEN as usize + 25;
+    let len = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    bytes[at..at + 8].copy_from_slice(&(len + 4).to_le_bytes());
+    bytes.extend_from_slice(b"junk");
+    assert!(matches!(read_all(&bytes), Err(PayloadError::Decompress(_))));
+}
+
+// ---------- 真的 exe ----------
+
+#[test]
+fn 真的_exe_接上負載() {
+    let me = std::env::current_exe().unwrap();
+    assert!(open(&me).unwrap().is_none(), "測試程式本身沒有負載");
+
+    let dir = std::env::temp_dir().join(format!("DewPayloadTest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("with-payload.exe");
+    std::fs::copy(&me, &exe).unwrap();
+    let stub_len = std::fs::metadata(&exe).unwrap().len();
+
+    let files = sample_files();
+    let m = manifest_for(&files);
+    {
+        let mut f = std::fs::OpenOptions::new().write(true).open(&exe).unwrap();
+        f.seek(SeekFrom::End(0)).unwrap();
+        write_payload(&mut f, &m, files.iter().map(|f| f.1)).unwrap();
+    }
+
+    let p = open(&exe).unwrap().unwrap();
+    assert_eq!(p.stub_len(), stub_len);
+    assert_eq!(p.manifest(), &m);
+    let mut fr = p.files().unwrap();
+    let mut i = 0;
+    while let Some(next) = fr.next_file() {
+        let (entry, mut r) = next.unwrap();
+        let mut d = Vec::new();
+        r.read_to_end(&mut d).unwrap();
+        assert_eq!(entry.path, files[i].0);
+        assert_eq!(d, files[i].1);
+        i += 1;
+    }
+    assert_eq!(i, files.len());
+    drop(fr);
+    drop(p);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn 錯誤從_io_error_拆回原型別() {
+    let e = PayloadError::ManifestCrc.into_io();
+    assert!(matches!(PayloadError::from(e), PayloadError::ManifestCrc));
+    let e = std::io::Error::other("x");
+    assert!(matches!(PayloadError::from(e), PayloadError::Io(_)));
+}

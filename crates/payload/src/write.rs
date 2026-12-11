@@ -1,0 +1,150 @@
+//! 寫出負載。給打包工具和測試用。
+
+use std::io::{self, Read, Seek, SeekFrom, Write};
+
+use liblzma::write::XzEncoder;
+
+use crate::PayloadError;
+use crate::format::{Codec, HEADER_LEN, Header, MAX_MANIFEST_LEN};
+use crate::manifest::Manifest;
+
+/// 寫負載的選項。
+#[derive(Clone, Copy, Debug)]
+pub struct WriteOptions {
+    /// 正式發佈一律用 xz；`None` 只給測試。
+    pub codec: Codec,
+    /// xz 壓縮等級，例如 `9 | liblzma::stream::PRESET_EXTREME`。
+    pub xz_preset: u32,
+}
+
+impl Default for WriteOptions {
+    fn default() -> Self {
+        WriteOptions {
+            codec: Codec::Xz,
+            xz_preset: 9 | liblzma::stream::PRESET_EXTREME,
+        }
+    }
+}
+
+/// 用預設選項（xz 最高壓縮）寫出完整負載：檔頭＋清單＋壓縮資料。見 [`write_payload_with`]。
+pub fn write_payload<W, R>(
+    w: W,
+    manifest: &Manifest,
+    contents: impl IntoIterator<Item = R>,
+) -> Result<(), PayloadError>
+where
+    W: Write + Seek,
+    R: Read,
+{
+    write_payload_with(w, manifest, contents, &WriteOptions::default())
+}
+
+/// 從 `w` 目前的位置開始寫出完整負載。
+///
+/// `contents` 依清單 `files` 的順序給出每個檔案的內容；大小或 CRC32 跟清單不符就失敗。
+/// 需要 `Seek`：資料區壓完才知道長度，寫完要回頭補檔頭。寫完後停在負載結尾。
+pub fn write_payload_with<W, R>(
+    w: W,
+    manifest: &Manifest,
+    contents: impl IntoIterator<Item = R>,
+    opts: &WriteOptions,
+) -> Result<(), PayloadError>
+where
+    W: Write + Seek,
+    R: Read,
+{
+    manifest.validate()?;
+    let json =
+        serde_json::to_vec(manifest).map_err(|e| PayloadError::ManifestInvalid(e.to_string()))?;
+    write_unchecked(w, manifest, &json, contents, opts)
+}
+
+/// 不檢查清單就寫出去。只有測試直接用（用來做「讀的時候也會擋」的壞資料）。
+pub(crate) fn write_unchecked<W, R>(
+    mut w: W,
+    manifest: &Manifest,
+    json: &[u8],
+    contents: impl IntoIterator<Item = R>,
+    opts: &WriteOptions,
+) -> Result<(), PayloadError>
+where
+    W: Write + Seek,
+    R: Read,
+{
+    let manifest_len = u32::try_from(json.len())
+        .ok()
+        .filter(|&n| n <= MAX_MANIFEST_LEN)
+        .ok_or(PayloadError::ManifestTooLarge(json.len() as u64))?;
+    let mut header = Header {
+        manifest_len,
+        manifest_crc: crc32fast::hash(json),
+        codec: opts.codec,
+        data_len: 0,
+    };
+    let start = w.stream_position()?;
+    w.write_all(&header.encode())?;
+    w.write_all(json)?;
+
+    let data_start = w.stream_position()?;
+    match opts.codec {
+        Codec::None => write_files(&mut w, manifest, contents)?,
+        Codec::Xz => {
+            let mut enc = XzEncoder::new(&mut w, opts.xz_preset);
+            write_files(&mut enc, manifest, contents)?;
+            enc.finish()?;
+        }
+    }
+    let data_end = w.stream_position()?;
+    debug_assert_eq!(data_start, start + HEADER_LEN as u64 + json.len() as u64);
+
+    header.data_len = data_end - data_start;
+    w.seek(SeekFrom::Start(start))?;
+    w.write_all(&header.encode())?;
+    w.seek(SeekFrom::Start(data_end))?;
+    w.flush()?;
+    Ok(())
+}
+
+fn write_files<W: Write, R: Read>(
+    w: &mut W,
+    manifest: &Manifest,
+    contents: impl IntoIterator<Item = R>,
+) -> Result<(), PayloadError> {
+    let mut contents = contents.into_iter();
+    let mut buf = vec![0u8; 64 * 1024];
+    for entry in &manifest.files {
+        let mismatch = |reason| PayloadError::FileMismatch {
+            path: entry.path.clone(),
+            reason,
+        };
+        let mut r = contents
+            .next()
+            .ok_or_else(|| mismatch("給的內容比清單少"))?;
+        let mut hasher = crc32fast::Hasher::new();
+        let mut n: u64 = 0;
+        loop {
+            let got = match r.read(&mut buf) {
+                Ok(0) => break,
+                Ok(got) => got,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            };
+            n += got as u64;
+            if n > entry.size {
+                return Err(mismatch("內容比清單宣告的大"));
+            }
+            hasher.update(&buf[..got]);
+            w.write_all(&buf[..got])?;
+        }
+        if n != entry.size {
+            return Err(mismatch("內容比清單宣告的小"));
+        }
+        if hasher.finalize() != entry.crc32 {
+            return Err(mismatch("CRC32 跟清單不符"));
+        }
+    }
+    if contents.next().is_some() {
+        return Err(PayloadError::ManifestInvalid("給的內容比清單多".into()));
+    }
+    Ok(())
+}

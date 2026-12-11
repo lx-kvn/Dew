@@ -1,1 +1,22 @@
-//! 負載格式（之後的任務單再填內容）。
+//! 負載格式 v1（ADR-0008）：寫入、從 exe 找出來、讀出檔案內容。
+//!
+//! 負載接在空殼程式本體後面，起點是 exe 最後一個區段的結尾（ADR-0001）。
+//! 讀的是外來的檔案，所以任何輸入都只能得到錯誤或正確的資料，不能讓程式崩潰或吃光記憶體。
+
+mod error;
+mod format;
+mod manifest;
+mod pe;
+mod read;
+mod write;
+
+pub use error::PayloadError;
+pub use format::{Codec, HEADER_LEN, MAGIC, MAX_MANIFEST_LEN, VERSION};
+pub use manifest::{FileEntry, MAX_COMPONENT_LEN, MAX_PATH_LEN, Manifest};
+pub use read::{EntryReader, FileReader, NextFile, Payload, open};
+pub use write::{WriteOptions, write_payload, write_payload_with};
+
+pub type Result<T> = std::result::Result<T, PayloadError>;
+
+#[cfg(test)]
+mod tests;
