@@ -1,6 +1,6 @@
 # 007：登錄表操作——建機碼、寫值、記下舊值
 
-- 狀態：待做
+- 狀態：完成（見 git log 中「feat(ops): 登錄表操作」那筆）
 - 危險區：**是**
 - 建議模型：Sonnet
 - 審查：Opus
@@ -79,3 +79,14 @@ pub fn delete_key_if_empty(key: &str) -> Result<Outcome>;  // RegDeleteKeyExW，
 - **不要碰 `TestEnv` 測試機碼以外的任何登錄表**，連讀都不要（測試裡）。
 - 不要用 `RegDeleteTreeW`（除了 001 的測試清理）。
 - 不要在這裡決定要寫哪些值（那是 009）。
+
+## 做完的紀錄
+
+Sonnet 實作，Opus 審過 diff、跑過三個檢查。
+
+- `RegistryWriter::new(&mut JournalWriter)`、`ensure_key`、`set_string`、`set_dword`，都回 `io::Result`。值的名稱 `""`（預設值）可以用。
+- `ensure_key`：缺的層（由淺到深）**一次記成一批**，再一層一層建。單子寫「一層一層記」，結果一樣、少幾次寫進硬碟。
+- `set_*` 不會自己建機碼，機碼不存在回 `NotFound`、什麼都不記。
+- 機碼路徑、值名稱的寫法不對（空層、開頭結尾 `\`、NUL）回 `InvalidInput`。
+- 故意失敗跟 006 同一套（動作前、動作後各一輪），每一輪回滾後把整棵測試機碼讀出來跟開始前比對，完全一樣。
+- 測試 8 個。

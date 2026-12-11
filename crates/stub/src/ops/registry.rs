@@ -1,7 +1,7 @@
 //! 登錄表操作（ADR-0002、ADR-0006）：根固定是 HKCU，機碼一律是相對 HKCU 的路徑。
 //!
-//! 這裡先放 005 還原要用的低階函式（`restore_value`、`delete_key_if_empty`）和讀值；
-//! 寫入那一半（先記再做的 `RegistryWriter`）是 007。
+//! 這裡有 005 還原要用的低階函式（`restore_value`、`delete_key_if_empty`）和讀值，
+//! 以及先記再做的寫入（`RegistryWriter`，007）。
 //! 開機碼一律加 `KEY_WOW64_64KEY`，之後出 32 位元版也不會跑到 WOW6432Node 去。
 
 use std::io;
@@ -10,14 +10,18 @@ use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY,
-    REG_SAM_FLAGS, REG_VALUE_TYPE, RegCloseKey, RegDeleteKeyExW, RegDeleteValueW, RegOpenKeyExW,
-    RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, KEY_WRITE,
+    REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
+    RegCreateKeyExW, RegDeleteKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryInfoKeyW,
+    RegQueryValueExW, RegSetValueExW,
 };
 use windows::core::HSTRING;
 
-use crate::journal::RegValue;
+use crate::journal::{JournalWriter, Op, RegRoot, RegValue};
 use crate::undo::{Outcome, Why};
+
+#[cfg(test)]
+mod tests;
 
 /// 開著的機碼，離開範圍時關掉。
 pub(crate) struct Key(HKEY);
@@ -188,4 +192,183 @@ pub fn delete_key_if_empty(key: &str) -> io::Result<Outcome> {
     } else {
         Err(win_err(err))
     }
+}
+
+/// 先記再做的登錄表寫入。出錯直接回傳，不自己回滾；回滾是呼叫的人用 005 的 `undo` 做的。
+pub struct RegistryWriter<'a> {
+    journal: &'a mut JournalWriter,
+    #[cfg(test)]
+    fail: Option<tests::Fail>,
+    #[cfg(test)]
+    actions: usize,
+}
+
+fn invalid(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, msg.to_string())
+}
+
+/// 機碼路徑要是相對、不含空的層、不含 NUL。
+fn check_key(key: &str) -> io::Result<()> {
+    if key.is_empty() || key.contains('\0') || key.split('\\').any(str::is_empty) {
+        return Err(invalid(
+            "機碼路徑要是不以 \\ 開頭或結尾、沒有空層的相對路徑",
+        ));
+    }
+    Ok(())
+}
+
+impl<'a> RegistryWriter<'a> {
+    pub fn new(journal: &'a mut JournalWriter) -> Self {
+        RegistryWriter {
+            journal,
+            #[cfg(test)]
+            fail: None,
+            #[cfg(test)]
+            actions: 0,
+        }
+    }
+
+    /// 機碼不存在才建。缺的層從最上面那層開始，全部先記（由淺到深），再一層一層建。
+    pub fn ensure_key(&mut self, key: &str) -> io::Result<()> {
+        check_key(key)?;
+        let parts: Vec<&str> = key.split('\\').collect();
+        // 前面的層存在才有可能存在更深的層，所以找到第一個不存在的就夠了。
+        let mut first_missing = parts.len();
+        let mut prefix = String::new();
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                prefix.push('\\');
+            }
+            prefix.push_str(part);
+            if !key_exists(&prefix)? {
+                first_missing = i;
+                break;
+            }
+        }
+        if first_missing == parts.len() {
+            return Ok(());
+        }
+        let paths: Vec<String> = (first_missing..parts.len())
+            .map(|i| parts[..=i].join("\\"))
+            .collect();
+
+        // 先記。
+        let ops: Vec<Op> = paths
+            .iter()
+            .map(|p| Op::RegCreateKey {
+                root: RegRoot::Hkcu,
+                key: p.clone(),
+            })
+            .collect();
+        self.journal.record(&ops)?;
+
+        // 再做。
+        for p in &paths {
+            #[cfg(test)]
+            if self.inject(false) {
+                return Err(io::Error::other("測試用的故意失敗"));
+            }
+            create_key(p)?;
+            #[cfg(test)]
+            if self.inject(true) {
+                return Err(io::Error::other("測試用的故意失敗"));
+            }
+        }
+        Ok(())
+    }
+
+    /// 寫字串值（`REG_SZ`）。機碼要已經存在。名稱 `""` 是預設值。
+    pub fn set_string(&mut self, key: &str, name: &str, value: &str) -> io::Result<()> {
+        let mut data = Vec::with_capacity((value.len() + 1) * 2);
+        for u in value.encode_utf16().chain(std::iter::once(0)) {
+            data.extend_from_slice(&u.to_le_bytes());
+        }
+        self.set_value(key, name, REG_SZ, data)
+    }
+
+    /// 寫 `REG_DWORD`。機碼要已經存在。
+    pub fn set_dword(&mut self, key: &str, name: &str, value: u32) -> io::Result<()> {
+        self.set_value(key, name, REG_DWORD, value.to_le_bytes().to_vec())
+    }
+
+    fn set_value(
+        &mut self,
+        key: &str,
+        name: &str,
+        kind: REG_VALUE_TYPE,
+        data: Vec<u8>,
+    ) -> io::Result<()> {
+        check_key(key)?;
+        if name.contains('\0') {
+            return Err(invalid("值的名稱不能含 NUL"));
+        }
+        let Some(k) = open(key, KEY_QUERY_VALUE | KEY_SET_VALUE)? else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("機碼不存在：{key}"),
+            ));
+        };
+        // 舊值要在寫之前讀，而且要先記起來。
+        let prev = read_value_in(&k, name)?;
+        self.journal.record(&[Op::RegSetValue {
+            root: RegRoot::Hkcu,
+            key: key.to_string(),
+            name: name.to_string(),
+            prev,
+        }])?;
+
+        #[cfg(test)]
+        if self.inject(false) {
+            return Err(io::Error::other("測試用的故意失敗"));
+        }
+        let hname = HSTRING::from(name);
+        // SAFETY: k 是開著的機碼；資料是我們自己的切片。
+        let err = unsafe { RegSetValueExW(k.raw(), &hname, None, kind, Some(&data)) };
+        if err != ERROR_SUCCESS {
+            return Err(win_err(err));
+        }
+        #[cfg(test)]
+        if self.inject(true) {
+            return Err(io::Error::other("測試用的故意失敗"));
+        }
+        Ok(())
+    }
+
+    /// 測試用的故意失敗：第 `at` 個有副作用的動作。`midway` 為 false 是動作之前（日誌已記、事情沒做），
+    /// 為 true 是動作做完之後。只有 `midway` 為 false 時才算一個新動作。
+    #[cfg(test)]
+    fn inject(&mut self, midway: bool) -> bool {
+        if !midway {
+            self.actions += 1;
+        }
+        let Some(f) = self.fail else {
+            return false;
+        };
+        self.actions - 1 == f.at && midway == f.midway
+    }
+}
+
+/// 建一個機碼（上層已經存在）。
+fn create_key(key: &str) -> io::Result<()> {
+    let name = HSTRING::from(key);
+    let mut h = HKEY::default();
+    // SAFETY: h 是我們自己的輸出變數，成功後立刻包成 Key 關掉。
+    let err = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &name,
+            None,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE | KEY_WOW64_64KEY,
+            None,
+            &mut h,
+            None,
+        )
+    };
+    if err != ERROR_SUCCESS {
+        return Err(win_err(err));
+    }
+    drop(Key(h));
+    Ok(())
 }

@@ -14,7 +14,7 @@
 | [004](004-allowed-roots.md) | 允許的根檢查 | 是 | Opus | — | 完成 |
 | [005](005-undo-engine.md) | 倒著還原（回滾和解除安裝共用） | 是 | Opus | — | 完成 |
 | [006](006-file-ops.md) | 檔案操作：建資料夾、寫檔案、CRC 驗證 | 是 | Sonnet | Opus | 完成 |
-| [007](007-registry-ops.md) | 登錄表操作：建機碼、寫值、記下舊值 | 是 | Sonnet | Opus | 待做 |
+| [007](007-registry-ops.md) | 登錄表操作：建機碼、寫值、記下舊值 | 是 | Sonnet | Opus | 完成 |
 | [008](008-shortcut.md) | 開始功能表捷徑 | 否 | Sonnet | Opus 看一眼 | 待做 |
 | [009](009-install-flow.md) | 串成完整安裝流程＋故意失敗的測試 | 是 | Sonnet | Opus | 待做 |
 
