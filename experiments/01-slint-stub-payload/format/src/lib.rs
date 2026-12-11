@@ -77,6 +77,12 @@ impl Header {
 
 /// 讀 PE 檔頭，算出最後一個區段在檔案裡的結尾，也就是負載起點。
 pub fn overlay_start(exe: &[u8]) -> Option<usize> {
+    overlay_start_in(exe, exe.len())
+}
+
+/// 同 [`overlay_start`]，但 `head` 只需要是檔案開頭（含區段表）那一段，`file_len` 是整個檔案的長度。
+pub fn overlay_start_in(head: &[u8], file_len: usize) -> Option<usize> {
+    let exe = head;
     let u16_at = |i: usize| Some(u16::from_le_bytes(exe.get(i..i + 2)?.try_into().ok()?));
     let u32_at = |i: usize| Some(u32::from_le_bytes(exe.get(i..i + 4)?.try_into().ok()?));
     if exe.get(..2)? != b"MZ" {
@@ -97,7 +103,7 @@ pub fn overlay_start(exe: &[u8]) -> Option<usize> {
         let raw_ptr = u32_at(s + 20)? as usize;
         end = end.max(raw_ptr.checked_add(raw_size)?);
     }
-    (end <= exe.len()).then_some(end)
+    (end <= file_len).then_some(end)
 }
 
 /// 把解壓後的資料拆成一個一個檔案，交給 `f` 處理。
