@@ -6,11 +6,11 @@
 
 把任何 Windows 應用程式打包成 macOS DMG 風格、拖曳就能安裝的安裝檔。是舊專案 `mac-style-windows-installer`（Python 版）的 Rust 重寫，目標是拿掉網頁介面、跑得更快、體積更小。
 
-- **名稱是 Dew**（2026-12-12 定案，GitHub 上沒有同類工具撞名）。資料夾名 `DragSetup` 是舊的暫定名，還沒改。程式碼裡會出現在使用者電腦上的名字一律從 `product.rs` 的常數拿，不要到處寫死。
+- **名稱是 Dew**（2026-12-12 定案，GitHub 上沒有同類工具撞名）。程式碼裡會出現在使用者電腦上的名字一律從 `product.rs` 的常數拿，不要到處寫死。
 - 技術：Rust + `windows` crate。安裝檔的畫面不用介面框架，自己用 Win32 + Direct2D + DirectWrite 畫，預設用 CPU 畫（ADR-0005）。打包工具用什麼還沒決定。
 - 本機 Rust 是 1.93，`Cargo.toml` 寫 `rust-version = "1.93"`（edition 2024）。不要擅自更新使用者電腦上的 Rust。
 - 介面走 Apple 風格。Claude Code 做介面、動畫前先載入 `apple-design` skill。
-- 畫 App 圖示一律用使用者給的 Apple 圓角範本（Affinity 檔）：`DragSetup_專案\素材\App Icon 範本\`。`App Icon 範本.af` 是滿版的，`App Icon 完整範本.af` 含陰影跟留白。
+- 畫 App 圖示一律用使用者給的 Apple 圓角範本（Affinity 檔）：`Dew_專案\素材\App Icon 範本\`。`App Icon 範本.af` 是滿版的，`App Icon 完整範本.af` 含陰影跟留白。
 
 ## 文件地圖
 
@@ -97,7 +97,7 @@ cargo test --locked
 
 - commit 前這三個都要過。
 - 不要為了讓檢查過關而加 `#[allow(...)]`；真的需要的話，旁邊寫為什麼。
-- 編譯產物放在 repo 外面：正式程式設 `CARGO_TARGET_DIR=DragSetup_專案/編譯產物/cargo-target`，實驗用 `.../編譯產物/cargo-target-exp`。
+- 編譯產物放在 repo 外面：正式程式設 `CARGO_TARGET_DIR=Dew_專案/編譯產物/cargo-target`，實驗用 `.../編譯產物/cargo-target-exp`。
 
 ## 實測守則
 
@@ -149,11 +149,11 @@ cargo test --locked
 
 ## 資料夾
 
-上一層 `DragSetup_專案` 放不進 Git 的東西，**照用途收進子資料夾，不要直接散在這一層**：
+上一層 `Dew_專案` 放不進 Git 的東西，**照用途收進子資料夾，不要直接散在這一層**：
 
 | 資料夾 | 放什麼 |
 |---|---|
-| `DragSetup\` | 專案本體（Git 追蹤） |
+| `Dew\` | 專案本體（Git 追蹤） |
 | `素材\` | 設計素材，例如 `App Icon 範本\` |
 | `編譯產物\` | Cargo 的編譯輸出（`cargo-target`、`cargo-target-exp`） |
 | `實驗\測試資料\` | 實驗用的負載（例如 Haze 0.2.0、舊專案原始碼），多個實驗共用 |

@@ -108,7 +108,7 @@ impl TestEnv { pub fn new() -> TestEnv; }
 ## 要跑的指令
 
 ```bash
-export CARGO_TARGET_DIR="DragSetup_專案/編譯產物/cargo-target"
+export CARGO_TARGET_DIR="Dew_專案/編譯產物/cargo-target"
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
