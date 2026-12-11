@@ -16,7 +16,7 @@
 | [006](006-file-ops.md) | 檔案操作：建資料夾、寫檔案、CRC 驗證 | 是 | Sonnet | Opus | 完成 |
 | [007](007-registry-ops.md) | 登錄表操作：建機碼、寫值、記下舊值 | 是 | Sonnet | Opus | 完成 |
 | [008](008-shortcut.md) | 開始功能表捷徑 | 否 | Sonnet | Opus 看一眼 | 完成 |
-| [009](009-install-flow.md) | 串成完整安裝流程＋故意失敗的測試 | 是 | Sonnet | Opus | 待做 |
+| [009](009-install-flow.md) | 串成完整安裝流程＋故意失敗的測試 | 是 | Sonnet | Opus | 完成 |
 
 「Opus 看一眼」＝不是危險區，但它是後面每張單的地基，做完由 Opus 快速看過結構。
 

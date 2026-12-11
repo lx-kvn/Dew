@@ -1,0 +1,767 @@
+//! 全部在 TestEnv 的暫存資料夾和測試機碼底下，不碰真的開始功能表、登錄表。
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+use windows::Win32::System::Registry::{
+    KEY_ENUMERATE_SUB_KEYS, KEY_READ, RegEnumKeyExW, RegEnumValueW,
+};
+use windows::core::PWSTR;
+
+use super::*;
+use crate::env::testing::{TestEnv, fake_exe, manifest_for, write_installer};
+use crate::ops::registry::{open, read_value_in};
+
+const APP_ID: &str = "0123456789abcdef0123456789abcdef";
+const STUB_LEN: usize = 0x400;
+/// 全部的停靠點（`after_commit` 另外測，因為那時安裝已經完成）。
+const POINTS: [&str; 7] = [
+    "after_pending",
+    "after_dir",
+    "after_begin",
+    "after_files",
+    "after_uninstall_exe",
+    "after_registry",
+    "before_commit",
+];
+
+struct Setup {
+    t: TestEnv,
+    exe: PathBuf,
+    dir: PathBuf,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+impl Setup {
+    fn new() -> Setup {
+        let t = TestEnv::new();
+        // 正式環境裡這兩個資料夾一定存在。
+        fs::create_dir_all(&t.env.start_menu_dir).unwrap();
+        fs::create_dir_all(&t.env.programs_dir).unwrap();
+        let files: Vec<(String, Vec<u8>)> = [
+            ("app.exe", "MZ-fake-main"),
+            ("a.txt", "第一個檔案"),
+            ("sub/b.txt", "bbb bbb bbb"),
+            ("sub/deep/c.dat", "cccccccccccccccccc"),
+            ("d/e.txt", "最後一個"),
+        ]
+        .iter()
+        .map(|(p, d)| (p.to_string(), d.as_bytes().to_vec()))
+        .collect();
+        let refs: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(p, d)| (p.as_str(), d.as_slice()))
+            .collect();
+        let manifest = manifest_for(&refs);
+        let contents: Vec<&[u8]> = files.iter().map(|(_, d)| d.as_slice()).collect();
+        let exe = t.root.join("setup.exe");
+        write_installer(&exe, &fake_exe(), &manifest, &contents, payload::Codec::Xz);
+        Setup {
+            dir: t.env.programs_dir.join("Foo"),
+            exe,
+            t,
+            files,
+        }
+    }
+
+    fn go(&self, hooks: &Hooks) -> Result<InstallReport, InstallError> {
+        install_with(&self.t.env, &self.exe, &self.dir, hooks, &mut |_| {})
+    }
+
+    fn plain(&self) -> Result<InstallReport, InstallError> {
+        install(&self.t.env, &self.exe, &self.dir)
+    }
+
+    fn marker(&self) -> bool {
+        pending::exists(&self.t.env, APP_ID)
+    }
+
+    fn key(&self) -> String {
+        format!(r"{}\{APP_ID}", self.t.env.uninstall_key_parent)
+    }
+}
+
+type RegTree = BTreeMap<String, BTreeMap<String, (u32, String)>>;
+
+/// 環境的樣子：資料夾裡的東西（不含本程式自己的資料夾）和整棵測試機碼。
+/// 值裡面的暫存根目錄換成 `<ROOT>`，讓不同環境可以比。
+#[derive(Debug, PartialEq, Eq)]
+struct Look {
+    fs: BTreeMap<String, Option<(u64, u32)>>,
+    reg: RegTree,
+}
+
+fn look(s: &Setup) -> Look {
+    let mut fs_map = BTreeMap::new();
+    walk(&s.t.root, &s.t.root, &mut fs_map);
+    let mut reg = RegTree::new();
+    reg_tree(&s.t.reg_root, &s.t.reg_root, &s.t.root, &mut reg);
+    Look { fs: fs_map, reg }
+}
+
+fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Option<(u64, u32)>>) {
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+        if rel == "Data" {
+            continue; // 本程式自己的資料夾（未完成標記），另外檢查
+        }
+        if p.is_dir() {
+            out.insert(rel, None);
+            walk(root, &p, out);
+        } else {
+            let data = fs::read(&p).unwrap();
+            // 日誌（時間、run 識別碼、install_dir_created）和捷徑（內含路徑）每次內容不一樣，
+            // 只比有沒有這個檔案。
+            let volatile = rel.ends_with(journal::FILE_NAME) || rel.ends_with(".lnk");
+            let sig = if volatile {
+                (0, 0)
+            } else {
+                (data.len() as u64, crc32fast::hash(&data))
+            };
+            out.insert(rel, Some(sig));
+        }
+    }
+}
+
+fn reg_tree(key: &str, base: &str, root: &Path, out: &mut RegTree) {
+    let k = open(key, KEY_READ | KEY_ENUMERATE_SUB_KEYS)
+        .unwrap()
+        .expect("測試機碼不見了");
+    let mut values = BTreeMap::new();
+    let mut i = 0u32;
+    loop {
+        let mut buf = vec![0u16; 16384];
+        let mut len = buf.len() as u32;
+        // SAFETY: buf 有 len 個 u16，函式只寫這麼多並回報實際長度。
+        let err = unsafe {
+            RegEnumValueW(
+                k.raw(),
+                i,
+                Some(PWSTR(buf.as_mut_ptr())),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if err == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        assert_eq!(err, ERROR_SUCCESS, "列舉值失敗");
+        let name = String::from_utf16(&buf[..len as usize]).unwrap();
+        let v = read_value_in(&k, &name).unwrap().unwrap();
+        let shown = if v.kind == 1 {
+            let units: Vec<u16> = v
+                .data
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|&u| u != 0)
+                .collect();
+            String::from_utf16_lossy(&units).replace(&root.display().to_string(), "<ROOT>")
+        } else {
+            format!("{:02x?}", v.data)
+        };
+        values.insert(name, (v.kind, shown));
+        i += 1;
+    }
+    out.insert(key[base.len()..].to_string(), values);
+
+    let mut subs = Vec::new();
+    let mut i = 0u32;
+    loop {
+        let mut buf = vec![0u16; 256];
+        let mut len = buf.len() as u32;
+        // SAFETY: buf 有 len 個 u16，函式只寫這麼多並回報實際長度。
+        let err = unsafe {
+            RegEnumKeyExW(
+                k.raw(),
+                i,
+                Some(PWSTR(buf.as_mut_ptr())),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if err == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        assert_eq!(err, ERROR_SUCCESS, "列舉機碼失敗");
+        subs.push(String::from_utf16(&buf[..len as usize]).unwrap());
+        i += 1;
+    }
+    drop(k);
+    for sub in subs {
+        reg_tree(&format!(r"{key}\{sub}"), base, root, out);
+    }
+}
+
+fn reg_string(key: &str, name: &str) -> Option<String> {
+    let v = registry::read_value(key, name).unwrap()?;
+    assert_eq!(v.kind, 1, "{name} 應該是 REG_SZ");
+    let units: Vec<u16> = v
+        .data
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    Some(String::from_utf16_lossy(&units))
+}
+
+fn reg_dword(key: &str, name: &str) -> Option<u32> {
+    let v = registry::read_value(key, name).unwrap()?;
+    assert_eq!(v.kind, 4, "{name} 應該是 REG_DWORD");
+    Some(u32::from_le_bytes(v.data.try_into().unwrap()))
+}
+
+/// 裝好之後該有的東西都在，而且標記不在、日誌最後一行是 run_commit。
+fn assert_installed(s: &Setup, report: &InstallReport) {
+    for (p, d) in &s.files {
+        let mut path = s.dir.clone();
+        path.extend(p.split('/'));
+        assert_eq!(&fs::read(&path).unwrap(), d, "{p}");
+    }
+    let un = fs::read(s.dir.join(UNINSTALL_EXE)).unwrap();
+    let stub = fs::read(&s.exe).unwrap();
+    assert_eq!(un.len(), STUB_LEN);
+    assert_eq!(un[..], stub[..STUB_LEN]);
+
+    let key = s.key();
+    assert_eq!(reg_string(&key, "DisplayName").unwrap(), "測試程式");
+    assert_eq!(reg_string(&key, "DisplayVersion").unwrap(), "1.2.3");
+    assert_eq!(reg_string(&key, "Publisher").unwrap(), "Dew 測試");
+    assert_eq!(
+        reg_string(&key, "InstallLocation").unwrap(),
+        s.dir.display().to_string()
+    );
+    assert_eq!(
+        reg_string(&key, "DisplayIcon").unwrap(),
+        s.dir.join("app.exe").display().to_string()
+    );
+    let uninstall = format!("\"{}\"", s.dir.join(UNINSTALL_EXE).display());
+    assert_eq!(reg_string(&key, "UninstallString").unwrap(), uninstall);
+    assert_eq!(
+        reg_string(&key, "QuietUninstallString").unwrap(),
+        format!("{uninstall} /quiet")
+    );
+    let total: usize = s.files.iter().map(|(_, d)| d.len()).sum::<usize>() + STUB_LEN;
+    assert_eq!(
+        reg_dword(&key, "EstimatedSize").unwrap() as usize,
+        total.div_ceil(1024)
+    );
+    assert_eq!(reg_dword(&key, "NoModify"), Some(1));
+    assert_eq!(reg_dword(&key, "NoRepair"), Some(1));
+
+    assert!(report.shortcut.is_file());
+    assert!(report.shortcut.starts_with(&s.t.env.start_menu_dir));
+    assert!(!s.marker(), "未完成標記應該已經刪掉");
+
+    let text = fs::read_to_string(s.dir.join(journal::FILE_NAME)).unwrap();
+    let last = text.lines().last().unwrap();
+    assert!(last.contains(r#""op":"run_commit""#), "{last}");
+    let runs = journal::read(&s.dir.join(journal::FILE_NAME)).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert!(runs[0].committed);
+}
+
+/// 日誌檔不存在、標記不在、環境跟 `before` 一模一樣。
+fn assert_untouched(s: &Setup, before: &Look, what: &str) {
+    assert!(!s.marker(), "{what}：標記還在");
+    assert_eq!(&look(s), before, "{what}：環境跟安裝前不一樣");
+}
+
+#[test]
+fn 正常安裝() {
+    let s = Setup::new();
+    let before = look(&s);
+    let mut lines = Vec::new();
+    let report =
+        install_logged(&s.t.env, &s.exe, &s.dir, &mut |l| lines.push(l.to_string())).unwrap();
+    assert_installed(&s, &report);
+    assert_eq!(report.files, 5);
+    assert!(report.previous_cleanup.is_none());
+    assert!(report.warnings.is_empty());
+    assert!(lines.len() >= 8, "{lines:?}");
+    assert_ne!(look(&s), before);
+    // 日誌第一個 run 記著安裝目錄是這次建的。
+    let runs = journal::read(&s.dir.join(journal::FILE_NAME)).unwrap();
+    assert!(runs[0].begin.install_dir_created);
+}
+
+#[test]
+fn 空資料夾也可以裝() {
+    let s = Setup::new();
+    fs::create_dir_all(&s.dir).unwrap();
+    let report = s.plain().unwrap();
+    assert_installed(&s, &report);
+    let runs = journal::read(&s.dir.join(journal::FILE_NAME)).unwrap();
+    assert!(!runs[0].begin.install_dir_created);
+}
+
+#[test]
+fn 裝完再裝一次會擋下來_什麼都沒動() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    let before = look(&s);
+    let err = s.plain().unwrap_err();
+    assert!(
+        matches!(&err, InstallError::AlreadyInstalled { version: Some(v) } if v == "1.2.3"),
+        "{err:?}"
+    );
+    assert_eq!(look(&s), before);
+    assert!(!s.marker());
+    // 換一個資料夾也一樣擋（看的是 App ID）。
+    let other = s.t.env.programs_dir.join("Other");
+    let err = install(&s.t.env, &s.exe, &other).unwrap_err();
+    assert!(matches!(err, InstallError::AlreadyInstalled { .. }));
+    assert!(!other.exists());
+    assert_eq!(look(&s), before);
+}
+
+/// 兩種起點：安裝目錄不存在、安裝目錄原本是空的。
+fn starts() -> [bool; 2] {
+    [false, true]
+}
+
+#[test]
+fn 第n次記日誌失敗_每一步都還原乾淨() {
+    for pre_dir in starts() {
+        let mut n = 0;
+        loop {
+            let s = Setup::new();
+            if pre_dir {
+                fs::create_dir_all(&s.dir).unwrap();
+            }
+            let before = look(&s);
+            let hooks = Hooks {
+                fail_record_at: Some(n),
+                batch_files: Some(2),
+                ..Hooks::default()
+            };
+            match s.go(&hooks) {
+                Ok(report) => {
+                    assert_installed(&s, &report);
+                    break;
+                }
+                Err(InstallError::RolledBack { cause, report }) => {
+                    assert!(report.is_clean(), "n={n}");
+                    assert!(cause.to_string().contains("記日誌"), "n={n}：{cause}");
+                    assert_untouched(&s, &before, &format!("n={n} pre_dir={pre_dir}"));
+                }
+                Err(e) => panic!("n={n}：不該是這個錯誤：{e:?}"),
+            }
+            n += 1;
+        }
+        // 檔案 3 批（5 個檔案、每批 2 個）＋ uninstall.exe ＋ 登錄表 ≥ 11 ＋ 捷徑，至少 15 次。
+        assert!(n >= 15, "只跑了 {n} 個失敗點，pre_dir={pre_dir}");
+        println!("pre_dir={pre_dir}：record 失敗點 N 實際跑了 0..{n}");
+    }
+}
+
+#[test]
+fn 每個停靠點失敗_都還原乾淨() {
+    for pre_dir in starts() {
+        for point in POINTS {
+            let s = Setup::new();
+            if pre_dir {
+                fs::create_dir_all(&s.dir).unwrap();
+            }
+            let before = look(&s);
+            let hooks = Hooks {
+                fail_point: Some(point),
+                ..Hooks::default()
+            };
+            match s.go(&hooks) {
+                Err(InstallError::RolledBack { report, .. }) => assert!(report.is_clean()),
+                other => panic!("{point}：{other:?}"),
+            }
+            assert_untouched(&s, &before, point);
+        }
+    }
+}
+
+/// 當機之後再裝一次：收拾上次的、這次正常裝好，結果跟一次正常安裝一模一樣。
+fn recover_and_compare(s: &Setup, baseline: &Look, what: &str) {
+    let report = s.plain().unwrap_or_else(|e| panic!("{what}：{e:?}"));
+    assert!(report.previous_cleanup.is_some(), "{what}：沒有收拾上次的");
+    assert_installed(s, &report);
+    assert_eq!(&look(s), baseline, "{what}：跟正常安裝的結果不一樣");
+}
+
+fn baseline(pre_dir: bool) -> Look {
+    let b = Setup::new();
+    if pre_dir {
+        fs::create_dir_all(&b.dir).unwrap();
+    }
+    b.plain().unwrap();
+    look(&b)
+}
+
+#[test]
+fn 第n次記日誌時當機_再裝一次收拾乾淨() {
+    for pre_dir in starts() {
+        let base = baseline(pre_dir);
+        let mut n = 0;
+        loop {
+            let s = Setup::new();
+            if pre_dir {
+                fs::create_dir_all(&s.dir).unwrap();
+            }
+            let hooks = Hooks {
+                fail_record_at: Some(n),
+                crash: true,
+                batch_files: Some(2),
+                ..Hooks::default()
+            };
+            match s.go(&hooks) {
+                Ok(_) => break,
+                Err(InstallError::Step { .. }) => {}
+                Err(e) => panic!("n={n}：當機模擬不該有別的錯誤：{e:?}"),
+            }
+            // 當機：標記、日誌、做到一半的東西都還在。
+            assert!(s.marker(), "n={n}：標記不見了");
+            recover_and_compare(&s, &base, &format!("n={n} pre_dir={pre_dir}"));
+            n += 1;
+        }
+        assert!(n >= 15, "只跑了 {n} 個失敗點");
+        println!("pre_dir={pre_dir}：當機模擬 N 實際跑了 0..{n}");
+    }
+}
+
+#[test]
+fn 每個停靠點當機_再裝一次收拾乾淨() {
+    for pre_dir in starts() {
+        let base = baseline(pre_dir);
+        for point in POINTS {
+            let s = Setup::new();
+            if pre_dir {
+                fs::create_dir_all(&s.dir).unwrap();
+            }
+            let hooks = Hooks {
+                fail_point: Some(point),
+                crash: true,
+                ..Hooks::default()
+            };
+            assert!(matches!(s.go(&hooks), Err(InstallError::Step { .. })));
+            assert!(s.marker(), "{point}：標記不見了");
+            recover_and_compare(&s, &base, point);
+        }
+    }
+}
+
+#[test]
+fn 寫完標記就當機_標記在日誌不在_下次直接刪標記() {
+    let s = Setup::new();
+    let hooks = Hooks {
+        fail_point: Some("after_pending"),
+        crash: true,
+        ..Hooks::default()
+    };
+    assert!(s.go(&hooks).is_err());
+    assert!(s.marker());
+    assert!(!s.dir.exists());
+    let report = s.plain().unwrap();
+    // 只刪標記：還原報告是空的。
+    assert!(report.previous_cleanup.unwrap().items.is_empty());
+    assert_installed(&s, &InstallReport { ..report_stub(&s) });
+}
+
+/// 重新組一個只有 shortcut 位置的報告給 `assert_installed` 用。
+fn report_stub(s: &Setup) -> InstallReport {
+    InstallReport {
+        install_dir: s.dir.clone(),
+        main_exe: s.dir.join("app.exe"),
+        shortcut: s.t.env.start_menu_dir.join("測試程式.lnk"),
+        files: 0,
+        bytes: 0,
+        previous_cleanup: None,
+        warnings: Vec::new(),
+    }
+}
+
+#[test]
+fn 建完資料夾就當機_留下空資料夾_下次還是裝得起來() {
+    let s = Setup::new();
+    let hooks = Hooks {
+        fail_point: Some("after_dir"),
+        crash: true,
+        ..Hooks::default()
+    };
+    assert!(s.go(&hooks).is_err());
+    assert!(s.marker() && s.dir.is_dir());
+    assert!(!s.dir.join(journal::FILE_NAME).exists());
+    let report = s.plain().unwrap();
+    assert_installed(&s, &report);
+}
+
+#[test]
+fn commit_之後才失敗_不回滾_只是警告() {
+    let s = Setup::new();
+    let hooks = Hooks {
+        fail_point: Some("after_commit"),
+        ..Hooks::default()
+    };
+    let report = s.go(&hooks).unwrap();
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(s.marker(), "刪標記沒做到，標記應該還在");
+    assert!(s.dir.join("app.exe").is_file());
+    // 下次開：標記指的 run 其實已經 commit → 只刪標記，然後因為已經裝了而擋下。
+    let before = look(&s);
+    let err = s.plain().unwrap_err();
+    assert!(
+        matches!(err, InstallError::AlreadyInstalled { .. }),
+        "{err:?}"
+    );
+    assert!(!s.marker());
+    assert_eq!(look(&s), before);
+}
+
+#[test]
+fn commit_之後當機_下次只刪標記() {
+    let s = Setup::new();
+    let hooks = Hooks {
+        fail_point: Some("after_commit"),
+        crash: true,
+        ..Hooks::default()
+    };
+    assert!(s.go(&hooks).is_err());
+    assert!(s.marker());
+    let before = look(&s);
+    let err = s.plain().unwrap_err();
+    assert!(matches!(err, InstallError::AlreadyInstalled { .. }));
+    assert!(!s.marker());
+    assert_eq!(look(&s), before);
+}
+
+#[test]
+fn 標記壞掉_回傳錯誤_不動任何東西() {
+    for content in [
+        "這不是 JSON".as_bytes().to_vec(),
+        br#"{"schema":2,"run":null,"scope":"user","install_dir":"C:\\x","journal":"C:\\x\\j"}"#
+            .to_vec(),
+        br#"{"schema":1}"#.to_vec(),
+        Vec::new(),
+    ] {
+        let s = Setup::new();
+        let before = look(&s);
+        let path = pending::marker_path(&s.t.env, APP_ID).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &content).unwrap();
+        let err = s.plain().unwrap_err();
+        assert!(matches!(err, InstallError::PendingCorrupt(_)), "{err:?}");
+        assert_eq!(fs::read(&path).unwrap(), content, "標記不該被動");
+        assert_eq!(look(&s), before);
+    }
+}
+
+#[test]
+fn 標記的日誌路徑跟安裝資料夾對不起來_不動() {
+    let s = Setup::new();
+    let before = look(&s);
+    let other = s.t.root.join("elsewhere.jsonl");
+    let marker = Marker {
+        schema: pending::SCHEMA,
+        run: None,
+        scope: RunScope::User,
+        install_dir: s.dir.clone(),
+        journal: other,
+    };
+    pending::write(&s.t.env, APP_ID, &marker).unwrap();
+    let err = s.plain().unwrap_err();
+    assert!(matches!(err, InstallError::PendingCorrupt(_)), "{err:?}");
+    assert!(s.marker());
+    assert_eq!(look(&s), before);
+}
+
+#[test]
+fn 標記指到不被允許的位置_不動() {
+    let s = Setup::new();
+    let before = look(&s);
+    let bad = PathBuf::from(r"C:\Windows");
+    let marker = Marker {
+        schema: pending::SCHEMA,
+        run: None,
+        scope: RunScope::User,
+        install_dir: bad.clone(),
+        journal: bad.join(journal::FILE_NAME),
+    };
+    pending::write(&s.t.env, APP_ID, &marker).unwrap();
+    let err = s.plain().unwrap_err();
+    assert!(matches!(err, InstallError::Roots(_)), "{err:?}");
+    assert!(s.marker());
+    assert_eq!(look(&s), before);
+}
+
+#[test]
+fn 安裝資料夾已經有別的檔案_擋下來_檔案沒被動() {
+    let s = Setup::new();
+    fs::create_dir_all(&s.dir).unwrap();
+    fs::write(s.dir.join("mine.txt"), "別人的").unwrap();
+    let before = look(&s);
+    let err = s.plain().unwrap_err();
+    assert!(matches!(err, InstallError::DirNotEmpty { .. }), "{err:?}");
+    assert_eq!(
+        fs::read_to_string(s.dir.join("mine.txt")).unwrap(),
+        "別人的"
+    );
+    assert_untouched(&s, &before, "DirNotEmpty");
+
+    // 安裝目錄是個檔案也一樣擋。
+    let s2 = Setup::new();
+    fs::write(&s2.dir, "我是檔案").unwrap();
+    let err = s2.plain().unwrap_err();
+    assert!(matches!(err, InstallError::DirNotEmpty { .. }), "{err:?}");
+    assert_eq!(fs::read_to_string(&s2.dir).unwrap(), "我是檔案");
+}
+
+#[test]
+fn 上層資料夾不存在_不幫忙建() {
+    let s = Setup::new();
+    let deep = s.t.root.join("no-such").join("Foo");
+    let before = look(&s);
+    let err = install(&s.t.env, &s.exe, &deep).unwrap_err();
+    assert!(matches!(err, InstallError::RolledBack { .. }), "{err:?}");
+    assert!(!s.t.root.join("no-such").exists());
+    assert_untouched(&s, &before, "上層不存在");
+}
+
+#[test]
+fn 捷徑已經有同名檔案_安裝失敗還原_別人的捷徑留著() {
+    let s = Setup::new();
+    let lnk = s.t.env.start_menu_dir.join("測試程式.lnk");
+    fs::write(&lnk, "別人的捷徑").unwrap();
+    let before = look(&s);
+    let err = s.plain().unwrap_err();
+    assert!(matches!(err, InstallError::RolledBack { .. }), "{err:?}");
+    assert_eq!(fs::read_to_string(&lnk).unwrap(), "別人的捷徑");
+    assert_untouched(&s, &before, "捷徑衝突");
+}
+
+#[test]
+fn 不是安裝檔_回傳沒有負載() {
+    let s = Setup::new();
+    let plain = s.t.root.join("plain.exe");
+    fs::write(&plain, fake_exe()).unwrap();
+    let before = look(&s);
+    let err = install(&s.t.env, &plain, &s.dir).unwrap_err();
+    assert!(matches!(err, InstallError::NoPayload), "{err:?}");
+    assert_eq!(look(&s), before);
+}
+
+#[test]
+fn 收拾上次的時候有東西拆不掉_標記和日誌留著_放開後下次成功() {
+    let s = Setup::new();
+    let hooks = Hooks {
+        fail_point: Some("after_registry"),
+        crash: true,
+        ..Hooks::default()
+    };
+    assert!(s.go(&hooks).is_err());
+    // 佔住 uninstall.exe：不給刪。
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(s.dir.join(UNINSTALL_EXE))
+        .unwrap();
+    let err = s.plain().unwrap_err();
+    assert!(
+        matches!(&err, InstallError::PreviousCleanupIncomplete { report } if report.problems().count() == 1),
+        "{err:?}"
+    );
+    assert!(s.marker());
+    assert!(s.dir.join(journal::FILE_NAME).is_file());
+    drop(lock);
+    let report = s.plain().unwrap();
+    assert_installed(&s, &report);
+}
+
+#[test]
+fn 回滾時有東西拆不掉_標記留著_下次再試() {
+    let s = Setup::new();
+    let before = look(&s);
+    let hooks = Hooks {
+        fail_point: Some("after_uninstall_exe"),
+        ..Hooks::default()
+    };
+    let mut lock = None;
+    let err = install_with(&s.t.env, &s.exe, &s.dir, &hooks, &mut |l| {
+        if l.contains("uninstall.exe") {
+            lock = Some(
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(s.dir.join(UNINSTALL_EXE))
+                    .unwrap(),
+            );
+        }
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&err, InstallError::RollbackIncomplete { report, .. } if report.problems().count() == 1),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("沒有拆乾淨"));
+    assert!(s.marker());
+    assert!(s.dir.join(journal::FILE_NAME).is_file());
+    drop(lock);
+    let report = s.plain().unwrap();
+    assert!(report.previous_cleanup.is_some());
+    assert_installed(&s, &report);
+    let _ = before;
+}
+
+#[test]
+fn 日誌裡有別的_run_不動() {
+    let s = Setup::new();
+    // 做出一份有兩個 run 的日誌，加上指到它的標記。
+    fs::create_dir_all(&s.dir).unwrap();
+    let jp = s.dir.join(journal::FILE_NAME);
+    for _ in 0..2 {
+        let w = JournalWriter::begin(
+            &jp,
+            RunBegin {
+                scope: RunScope::User,
+                app_id: APP_ID.into(),
+                app_version: "1".into(),
+                install_dir: s.dir.clone(),
+                install_dir_created: true,
+            },
+        )
+        .unwrap();
+        drop(w);
+    }
+    let marker = Marker {
+        schema: pending::SCHEMA,
+        run: None,
+        scope: RunScope::User,
+        install_dir: s.dir.clone(),
+        journal: jp.clone(),
+    };
+    pending::write(&s.t.env, APP_ID, &marker).unwrap();
+    let before = look(&s);
+    let err = s.plain().unwrap_err();
+    assert!(matches!(err, InstallError::PendingMismatch(_)), "{err:?}");
+    assert!(s.marker());
+    assert_eq!(look(&s), before);
+}
+
+#[test]
+fn prepare_test_env_只認測試前綴() {
+    let t = TestEnv::new();
+    assert!(prepare_test_env(&t.env, &t.reg_root).is_ok());
+    for bad in [
+        r"Software\Microsoft\Windows",
+        r"Software\DewTest\",
+        r"Software\DewTest\..\x",
+        "",
+    ] {
+        let env = Env::for_test(&t.root, bad);
+        assert!(prepare_test_env(&env, bad).is_err(), "{bad}");
+    }
+}

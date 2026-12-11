@@ -22,6 +22,12 @@ pub struct JournalWriter {
     next_seq: u64,
     /// 寫到一半失敗過：檔案尾端狀態不明，不能再接著寫。
     broken: bool,
+    /// 測試用：第 N 次（從 0 數）`record` 直接失敗，什麼都不寫。
+    #[cfg(test)]
+    pub(crate) fail_record_at: Option<usize>,
+    /// 測試用：到目前為止 `record` 被呼叫了幾次（空批次不算）。
+    #[cfg(test)]
+    pub(crate) record_calls: usize,
 }
 
 impl JournalWriter {
@@ -55,6 +61,10 @@ impl JournalWriter {
             run: random_run_id()?,
             next_seq: 0,
             broken: false,
+            #[cfg(test)]
+            fail_record_at: None,
+            #[cfg(test)]
+            record_calls: 0,
         };
         let line = w.line(serde_json::to_value(&info).map_err(invalid)?, "run_begin")?;
         w.write_durable(line.as_bytes())?;
@@ -73,6 +83,14 @@ impl JournalWriter {
     pub fn record(&mut self, batch: &[Op]) -> io::Result<()> {
         if batch.is_empty() {
             return Ok(());
+        }
+        #[cfg(test)]
+        {
+            let n = self.record_calls;
+            self.record_calls += 1;
+            if self.fail_record_at == Some(n) {
+                return Err(io::Error::other("測試用的故意失敗：記日誌"));
+            }
         }
         let mut buf = String::new();
         let seq_before = self.next_seq;
