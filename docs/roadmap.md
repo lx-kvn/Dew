@@ -28,4 +28,4 @@
 ## 還沒決定
 
 - 專案名稱
-- 工作流細節（`CLAUDE.md`／`AGENTS.md`）、OpenCode 用不同價位模型分工的方式
+- CI（等 Cargo 專案建好，照 `CLAUDE.md`「自動檢查」那三個指令加）
