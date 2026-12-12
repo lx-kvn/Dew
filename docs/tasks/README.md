@@ -30,7 +30,7 @@
 | [013](013-uninstall-core.md) | 解除安裝核心 | 是 | Opus | — | 完成 |
 | [014](014-self-delete-experiment.md) | 實驗：自我刪除怎麼做才不留垃圾 | — | Opus | — | 完成 |
 | [015](015-self-delete.md) | 解除安裝時刪掉自己 | 是 | Opus | — | 完成 |
-| [016](016-uninstall-cli.md) | 命令列接上解除安裝、裝完再拆的整合測試 | 否 | Sonnet | Opus | 待做 |
+| [016](016-uninstall-cli.md) | 命令列接上解除安裝、裝完再拆的整合測試 | 否 | Sonnet | Opus | 完成 |
 
 「Opus 看一眼」＝不是危險區，但它是後面每張單的地基，做完由 Opus 快速看過結構。
 
