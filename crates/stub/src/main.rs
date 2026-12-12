@@ -220,8 +220,8 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
         }
     };
 
-    // 清掉之前留下的暫存那份（失敗不影響後面）。
-    let swept = self_delete::sweep(&env);
+    // 清掉之前留下的暫存那份（失敗不影響後面）。自己是暫存那份的話會跳過自己。
+    let swept = self_delete::sweep(&env, &exe);
     say(&format!("清殘留：刪掉 {} 個", swept.removed.len()));
     for (p, why) in &swept.skipped {
         say(&format!("  沒刪 {}：{why}", p.display()));

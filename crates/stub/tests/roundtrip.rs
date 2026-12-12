@@ -190,6 +190,8 @@ fn 裝好再拆_全部不見_暫存資料夾可清() {
     assert!(log.contains("交給暫存那份"), "log：\n{log}");
     assert!(log.contains("完成：拆掉"), "log：\n{log}");
     assert!(!log.contains("留下這些"), "不該留東西，log：\n{log}");
+    // 暫存那份清殘留時會跳過自己，不會有「沒刪」那行。
+    assert!(!log.contains("沒刪"), "log：\n{log}");
     assert_eq!(log.lines().last().map(str::trim), Some(DONE));
 
     assert!(!f.install_dir.exists(), "安裝目錄還在");

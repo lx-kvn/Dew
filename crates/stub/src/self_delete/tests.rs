@@ -19,6 +19,8 @@ use crate::env::testing::TestEnv;
 
 const HEX_A: &str = "0123456789abcdef0123456789abcdef";
 const HEX_B: &str = "fedcba9876543210fedcba9876543210";
+/// 清殘留時「正在跑的自己」：不是暫存那份。
+const NOT_A_COPY: &str = r"C:\Users\x\Downloads\setup.exe";
 
 fn temp(t: &TestEnv) -> PathBuf {
     fs::create_dir_all(&t.env.temp_dir).unwrap();
@@ -74,7 +76,7 @@ fn 清殘留_合格的刪掉() {
     let c = copy_dir(&t, "00000000000000000000000000000000");
     fs::write(c.join("Uninstall.EXE"), b"exe").unwrap();
 
-    let rep = sweep(&t.env);
+    let rep = sweep(&t.env, Path::new(NOT_A_COPY));
     assert_eq!(rep.removed.len(), 3, "{rep:?}");
     assert!(rep.skipped.is_empty(), "{rep:?}");
     assert_eq!(fs::read_dir(&t.env.temp_dir).unwrap().count(), 0);
@@ -97,7 +99,7 @@ fn 清殘留_名字不對的不碰_連提都不提() {
         fs::write(base.join(n).join(COPY_NAME), b"exe").unwrap();
     }
     fs::write(base.join("loose.txt"), b"x").unwrap();
-    let rep = sweep(&t.env);
+    let rep = sweep(&t.env, Path::new(NOT_A_COPY));
     assert!(rep.removed.is_empty() && rep.skipped.is_empty(), "{rep:?}");
     for n in &names {
         assert!(base.join(n).join(COPY_NAME).is_file(), "{n}");
@@ -116,7 +118,7 @@ fn 清殘留_裡面有別的東西就整個不碰() {
     let c = copy_dir(&t, "11111111111111111111111111111111");
     fs::create_dir(c.join(COPY_NAME)).unwrap(); // 是資料夾
 
-    let rep = sweep(&t.env);
+    let rep = sweep(&t.env, Path::new(NOT_A_COPY));
     assert!(rep.removed.is_empty(), "{rep:?}");
     assert_eq!(rep.skipped.len(), 3, "{rep:?}");
     assert!(a.join(COPY_NAME).is_file() && a.join("other.txt").is_file());
@@ -129,7 +131,7 @@ fn 清殘留_名字像的不是資料夾_跳過() {
     let t = TestEnv::new();
     let f = temp(&t).join(format!("Dew-{HEX_A}"));
     fs::write(&f, b"x").unwrap();
-    let rep = sweep(&t.env);
+    let rep = sweep(&t.env, Path::new(NOT_A_COPY));
     assert!(rep.removed.is_empty());
     assert_eq!(rep.skipped.len(), 1, "{rep:?}");
     assert!(f.is_file());
@@ -144,7 +146,7 @@ fn 清殘留_junction_拒絕_外面的東西還在() {
     let link = temp(&t).join(format!("Dew-{HEX_A}"));
     junction(&link, &outside);
 
-    let rep = sweep(&t.env);
+    let rep = sweep(&t.env, Path::new(NOT_A_COPY));
     assert!(rep.removed.is_empty(), "{rep:?}");
     assert_eq!(rep.skipped.len(), 1, "{rep:?}");
     assert_eq!(fs::read(outside.join(COPY_NAME)).unwrap(), b"keep");
@@ -167,21 +169,40 @@ fn 清殘留_檔案被佔住_跳過_放掉之後再清就刪掉() {
             .share_mode(FILE_SHARE_READ.0)
             .open(&exe)
             .unwrap();
-        let rep = sweep(&t.env);
+        let rep = sweep(&t.env, Path::new(NOT_A_COPY));
         assert!(rep.removed.is_empty(), "{rep:?}");
         assert_eq!(rep.skipped.len(), 1, "{rep:?}");
         assert!(exe.is_file());
     }
-    let rep = sweep(&t.env);
+    let rep = sweep(&t.env, Path::new(NOT_A_COPY));
     assert_eq!(rep.removed, vec![a.clone()], "{rep:?}");
     assert!(!a.exists());
+}
+
+#[test]
+fn 清殘留_跳過正在跑的自己_別的照清() {
+    let t = TestEnv::new();
+    let me = copy_dir(&t, HEX_A);
+    fs::write(me.join(COPY_NAME), b"exe").unwrap();
+    let other = copy_dir(&t, HEX_B);
+    fs::write(other.join(COPY_NAME), b"exe").unwrap();
+
+    let rep = sweep(&t.env, &me.join(COPY_NAME));
+    assert_eq!(rep.removed, vec![other.clone()], "{rep:?}");
+    assert!(rep.skipped.is_empty(), "自己不該出現在報告裡：{rep:?}");
+    assert!(me.join(COPY_NAME).is_file());
+    assert!(!other.exists());
+
+    // 名字不是暫存那份的程式（例如安裝檔）不會跳過任何東西。
+    let rep = sweep(&t.env, Path::new(NOT_A_COPY));
+    assert_eq!(rep.removed, vec![me], "{rep:?}");
 }
 
 #[test]
 fn 清殘留_暫存資料夾不存在不算錯() {
     let t = TestEnv::new();
     assert!(!t.env.temp_dir.exists());
-    let rep = sweep(&t.env);
+    let rep = sweep(&t.env, Path::new(NOT_A_COPY));
     assert!(rep.removed.is_empty() && rep.skipped.is_empty());
 }
 

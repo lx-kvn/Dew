@@ -370,7 +370,14 @@ pub struct SweepReport {
 
 /// 清掉 `env.temp_dir` 直接底下、之前留下的暫存那份。規則見任務單 015「清殘留」，
 /// 每一條都要符合才刪；名字不像我們的，連看都不看。
-pub fn sweep(env: &Env) -> SweepReport {
+///
+/// `exe` 是正在跑的自己：如果自己就是某個暫存那份，跳過自己的資料夾（反正刪不掉，
+/// 也不用寫進報告）。只比資料夾名字：名字裡有 128 位元的隨機數，不會撞。
+pub fn sweep(env: &Env, exe: &Path) -> SweepReport {
+    let own = exe
+        .parent()
+        .and_then(Path::file_name)
+        .filter(|n| is_copy_dir_name(n));
     let mut rep = SweepReport::default();
     let rd = match fs::read_dir(&env.temp_dir) {
         Ok(rd) => rd,
@@ -382,7 +389,8 @@ pub fn sweep(env: &Env) -> SweepReport {
         }
     };
     for entry in rd.flatten() {
-        if !is_copy_dir_name(&entry.file_name()) {
+        let name = entry.file_name();
+        if !is_copy_dir_name(&name) || own.is_some_and(|o| o.eq_ignore_ascii_case(&name)) {
             continue;
         }
         let p = entry.path();
