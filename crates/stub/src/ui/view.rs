@@ -340,6 +340,9 @@ impl App {
                 format!("無法安裝「{n}」"),
                 match cause {
                     Cause::DiskFull => "磁碟空間不足。所有變更都已還原。".into(),
+                    Cause::Blocked => {
+                        "有檔案無法寫入，可能被防毒軟體或其他程式擋住。所有變更都已還原。".into()
+                    }
                     Cause::Other => "所有變更都已還原。".into(),
                 },
                 vec![],
@@ -352,6 +355,7 @@ impl App {
                 left.clone(),
                 vec![btn("關閉", Act::Done, true)],
             ),
+            Outcome::AlreadyInstalled => self.blocked_info(),
             // 取消並收乾淨時視窗直接關掉，不會走到這裡；萬一走到就當成已還原
             Outcome::Cancelled => Info::new(
                 Glyph::Cross,
@@ -1142,7 +1146,9 @@ impl App {
         let bv = d.bar_vis.x.clamp(0.0, 1.0) * a;
         if bv > 0.002 {
             let y = 306.0;
-            let s = if install {
+            let s = if self.cancelling {
+                "正在取消…".to_string()
+            } else if install {
                 format!("正在安裝「{n}」…")
             } else {
                 format!("正在解除安裝「{n}」…")
@@ -1370,12 +1376,13 @@ impl App {
                     };
                     g.rt.DrawRoundedRectangle(&ring, g.color(t.accent, a * 0.6), 2.0, None);
                 }
-                // 中文字型上下不對稱，往下補 1 px（舊專案量過偏上約 3 px）
+                // 中文字型上下不對稱，字框從按鈕頂端往下 8 才會置中。
+                // 2026-12-13 量截圖：原本的 7 讓「關閉」的字比按鈕中心高 1 DIP，使用者看得出來。
                 self.text(
                     g,
                     &b.label,
                     &self.fonts.button,
-                    rect(r.left, r.top + 7.0, r.right, r.bottom),
+                    rect(r.left, r.top + 8.0, r.right, r.bottom),
                     fg,
                     a,
                 );

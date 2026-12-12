@@ -382,6 +382,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         // Alt+F4、工作列的關閉：跟關閉鈕一樣處理（安裝中是取消並還原，不會直接把視窗關掉）
         WM_CLOSE => {
             with_app(|a| a.request_close());
+            // 安裝中會變成「正在取消…」，要重畫
+            invalidate(hwnd);
             LRESULT(0)
         }
         WM_PROGRESS => {

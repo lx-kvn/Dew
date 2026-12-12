@@ -54,7 +54,8 @@ impl Setup {
 
     pub(crate) fn with_files(files: Vec<(String, Vec<u8>)>) -> Setup {
         let t = TestEnv::new();
-        // 正式環境裡這兩個資料夾一定存在。
+        // 開始功能表資料夾正式環境裡一定在。程式資料夾不一定（新電腦可能還沒有），
+        // 這裡先建好；沒有的情況另外測（`程式資料夾還不存在也裝得起來`）。
         fs::create_dir_all(&t.env.start_menu_dir).unwrap();
         fs::create_dir_all(&t.env.programs_dir).unwrap();
         let refs: Vec<(&str, &[u8])> = files
@@ -337,6 +338,39 @@ fn 正常安裝() {
     // 日誌第一個 run 記著安裝目錄是這次建的。
     let runs = journal::read(&s.udir().join(journal::FILE_NAME)).unwrap();
     assert!(runs[0].begin.install_dir_created);
+}
+
+#[test]
+fn 程式資料夾還不存在也裝得起來() {
+    // 新電腦的 %LOCALAPPDATA%\Programs 可能還沒有（020 手動測試踩到）。
+    let s = Setup::new();
+    fs::remove_dir(&s.t.env.programs_dir).unwrap();
+    let report = s.plain().unwrap();
+    assert_installed(&s, &report);
+
+    // 失敗回滾時：安裝資料夾收掉，程式資料夾是系統資料夾，留著。
+    for point in POINTS {
+        let s = Setup::new();
+        fs::remove_dir(&s.t.env.programs_dir).unwrap();
+        let hooks = Hooks {
+            fail_point: Some(point),
+            ..Hooks::default()
+        };
+        match s.go(&hooks) {
+            Err(InstallError::RolledBack { report, .. }) => assert!(report.is_clean()),
+            other => panic!("{point}：{other:?}"),
+        }
+        assert!(!s.dir.exists(), "{point}：安裝資料夾還在");
+        assert!(!s.marker(), "{point}：標記還在");
+    }
+}
+
+#[test]
+fn 其他位置的上層不存在_照舊不幫忙建() {
+    let mut s = Setup::new();
+    s.dir = s.t.env.programs_dir.join("nope").join("Foo");
+    assert!(s.plain().is_err());
+    assert!(!s.t.env.programs_dir.join("nope").exists());
 }
 
 #[test]

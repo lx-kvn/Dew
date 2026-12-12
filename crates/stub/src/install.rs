@@ -690,9 +690,15 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     ctx.stop_point("after_pending")?;
 
     // 5. 建安裝目錄（只建最後一層）。
+    //    例外：上層剛好是系統的「使用者程式」資料夾（%LOCALAPPDATA%\Programs）時，
+    //    它在新電腦上可能還不存在（020 手動測試踩到），先把它建起來。它是系統資料夾，
+    //    別的程式也會用，所以不記日誌、回滾也不刪；其他位置的上層照舊一定要已經存在。
     match fs::symlink_metadata(ctx.install_dir) {
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if ctx.install_dir.parent() == Some(ctx.env.programs_dir.as_path()) {
+                fs::create_dir_all(&ctx.env.programs_dir).map_err(step("建程式資料夾"))?;
+            }
             fs::create_dir(ctx.install_dir).map_err(step("建安裝資料夾"))?;
             prog.created_dir = true;
             ctx.say("已建立安裝資料夾");
