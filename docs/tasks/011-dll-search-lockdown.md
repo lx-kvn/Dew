@@ -1,6 +1,6 @@
 # 011：鎖住 DLL 的載入位置
 
-- 狀態：待做
+- 狀態：完成（見 git log 中「build(stub): 鎖住 DLL 載入位置」那筆）
 - 危險區：否（不刪東西；但跟安全有關，Opus 要看）
 - 建議模型：Sonnet
 - 審查：Opus
@@ -56,3 +56,12 @@ cargo build --profile min -p stub
 - 不要下載任何工具或套件。
 - 假 DLL 不要做任何寫檔以外的事；不要放進「下載」或任何 repo 外的真實資料夾，只放 `../實驗/03-輸出/`。
 - 不要用 `#[allow(...)]`。
+
+## 做完的紀錄
+
+Sonnet 實作，Opus 看過。結果在 `experiments/03-dll-hijack/README.md`。
+
+- `build.rs` 只在 MSVC 工具鏈加 `/DEPENDENTLOADFLAG:0x800`；`main` 第一行 `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`，失敗就寫 log、結束碼 2。
+- 實驗：靜態匯入挑 `bcrypt.dll`（不在 KnownDLLs、只匯入一個函式）。改動前假 DLL 會被載入；改動後沒有。執行中載入（`propsys`、`profapi`、`cfgmgr32`）改動前也會被偷載，改動後沒有。
+- stub.exe（min）大小沒變（改動前後都是 457728 bytes，以 011 之前的程式為準）。
+- 沒驗證：兩個機制各自擋什麼（同時加的）；Windows 11 以外的系統；畫面用的 DLL（d2d1、dwrite、WindowsCodecs）等畫面做完再測一次；`SetDefaultDllDirectories` 真的失敗的路徑。

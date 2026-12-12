@@ -1,0 +1,10 @@
+[package]
+name = "fake-dll"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# 檔名改成要假冒的 DLL 名稱：用環境變數無法改，所以編完後由實驗腳本複製並改名。
+crate-type = ["cdylib"]

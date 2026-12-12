@@ -15,6 +15,10 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+use windows::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
+
 use stub::env::Env;
 use stub::install::{self, InstallError, TEST_REG_PREFIX};
 
@@ -76,6 +80,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
 }
 
 fn main() -> ExitCode {
+    // 第一件事：之後才載入的 DLL 一律只從 System32 找（匯入表裡的 DLL 由連結參數
+    // /DEPENDENTLOADFLAG 負責，見 build.rs）。擋不住就不要繼續跑。
+    // SAFETY: 沒有指標參數，只改這個行程之後載 DLL 的搜尋範圍。
+    let lockdown = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+
     let argv: Vec<String> = std::env::args().skip(1).collect();
     // 參數錯的時候也要想辦法留下紀錄：先單獨找 --log。
     let early_log = argv
@@ -90,6 +99,10 @@ fn main() -> ExitCode {
             let _ = f.flush();
         }
     };
+    if let Err(e) = lockdown {
+        say(&format!("無法鎖定 DLL 載入位置，不繼續執行：{e}"));
+        return ExitCode::from(2);
+    }
 
     let args = match parse(&argv) {
         Ok(a) => a,

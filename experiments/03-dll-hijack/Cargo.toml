@@ -1,0 +1,12 @@
+[workspace]
+members = ["imports", "fake-dll"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.93"
+publish = false
+
+[profile.release]
+opt-level = "z"
+panic = "abort"
