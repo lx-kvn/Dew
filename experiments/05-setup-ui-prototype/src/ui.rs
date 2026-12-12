@@ -85,6 +85,8 @@ pub struct Drag {
     tgt: Spring,
     /// 原位殘影的透明度
     ghost: Spring,
+    /// 拿起來多高（0 = 放在原位，1 = 拿在手上），決定底下影子的深淺和距離
+    lift: Spring,
     bar_vis: Spring,
     bar: Spring,
     /// 安裝路徑（滑到資料夾上、或拖曳中才出現）
@@ -108,6 +110,7 @@ impl Drag {
             scale: Spring::new(1.0, 0.2, 1.0),
             tgt: Spring::new(1.0, 0.25, 1.0),
             ghost: Spring::new(0.0, 0.2, 1.0),
+            lift: Spring::new(0.0, 0.2, 1.0),
             bar_vis: Spring::new(0.0, 0.25, 1.0),
             bar: Spring::new(0.0, 0.25, 1.0),
             path: Spring::new(0.0, 0.2, 1.0),
@@ -448,6 +451,7 @@ impl App {
         d.scale.x = PICKUP;
         d.tgt.x = HOVER;
         d.ghost.x = 0.16;
+        d.lift.x = 1.0;
         d.path.x = 1.0;
         d.hovering = true;
         self.page = Page::Drag(d);
@@ -489,6 +493,7 @@ impl App {
                     || !d.path.at_rest(0.002)
                     || !d.tgt.at_rest(0.002)
                     || !d.ghost.at_rest(0.002)
+                    || !d.lift.at_rest(0.002)
                     || !d.scale.at_rest(0.002)
             }
             Page::Info(i) => !i.box_h.at_rest(0.3) || !i.scroll.at_rest(0.3),
@@ -529,6 +534,7 @@ impl App {
                 d.tgt.run(dt, 0.002, instant);
                 d.path.run(dt, 0.002, instant);
                 d.ghost.run(dt, 0.002, instant);
+                d.lift.run(dt, 0.002, instant);
                 d.scale.run(dt, 0.002, instant);
                 d.bar_vis.run(dt, 0.002, instant);
                 d.bar.run(dt, 0.002, instant);
@@ -621,6 +627,8 @@ impl App {
         d.scale.target = ABSORB;
         d.scale.response = 0.3;
         d.ghost.target = 0.16;
+        // 放進去就是放下了，影子跟著收；圖示本身也在淡出
+        d.lift.target = 0.0;
         d.path.target = 0.0;
         self.start_work = Some((mode, fail, ms));
         self.last_tick = Instant::now();
@@ -687,6 +695,7 @@ impl App {
             d.scale.target = PICKUP;
             d.scale.response = 0.2;
             d.ghost.target = 0.16;
+            d.lift.target = 1.0;
             d.path.target = 1.0;
             d.x.v = 0.0;
             d.y.v = 0.0;
@@ -769,6 +778,7 @@ impl App {
                     s.damping = 0.72;
                 }
                 d.scale.target = 1.0;
+                d.lift.target = 0.0;
                 d.tgt.target = 1.0;
                 d.path.target = 0.0;
                 d.hovering = false;
@@ -1031,6 +1041,36 @@ impl App {
         }
     }
 
+    /// 拿起來的圖示底下的影子：兩層照圖示形狀模糊的黑影，越拿高越往下、越散開。
+    /// 光從正上方來（跟圖示本身的陰影一致），所以只往下偏、不往旁邊偏。
+    fn drag_shadow(&self, g: &Gfx, lift: f32, cx: f32, cy: f32, s: f32, alpha: f32) {
+        let lift = lift.clamp(0.0, 1.0);
+        if lift < 0.002 {
+            return;
+        }
+        // 深色背景上黑影看不太出來，加深一點
+        let k = if self.dark { 1.6 } else { 1.0 };
+        for (sh, dy, grow, op) in [
+            (&g.shadow_far, 9.0, 0.03, 0.20),
+            (&g.shadow_near, 2.5, 0.0, 0.16),
+        ] {
+            let Some(sh) = sh else { continue };
+            let sz = (ICON + sh.pad * 2.0) * s * (1.0 + grow * lift);
+            let (x, y) = (cx, cy + dy * lift);
+            let r = rect(x - sz / 2.0, y - sz / 2.0, x + sz / 2.0, y + sz / 2.0);
+            // SAFETY: 一般 Direct2D 呼叫
+            unsafe {
+                g.rt.DrawBitmap(
+                    &sh.bmp,
+                    Some(&r),
+                    (op * k * lift * alpha).min(1.0),
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+        }
+    }
+
     /// 原位殘影：只留形狀的剪影（舊專案的做法），讓人知道「這裡原本有東西」。
     fn silhouette(
         &self,
@@ -1150,6 +1190,7 @@ impl App {
         let ia = d.icon_alpha() * a;
         if ia > 0.002 {
             let (px, py) = d.pos();
+            self.drag_shadow(g, d.lift.x, px, py, d.scale.x, ia);
             self.icon(g, g.app.as_ref(), px, py, d.scale.x, ia);
         }
     }
