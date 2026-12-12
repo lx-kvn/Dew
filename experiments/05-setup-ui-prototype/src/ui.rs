@@ -18,8 +18,6 @@ const HOME: (f32, f32) = (170.0, 196.0);
 const TARGET: (f32, f32) = (430.0, 196.0);
 /// 關閉放右上角：Windows 的使用者習慣在那裡找關閉（熟悉感優先於照搬 macOS）
 const CLOSE: (f32, f32) = (W - 28.0, 28.0);
-/// 放手時用速度推算「會落在哪」（Apple 的捲動減速公式，減速率 0.998），往資料夾甩也算數
-const PROJECT_S: f32 = 0.998 / (1.0 - 0.998) / 1000.0;
 /// 命中判定往外撐幾 px（舊專案的值）。
 const HIT_TOLERANCE: f32 = 25.0;
 /// 靠近目的地時被拉過去（舊專案的值）。
@@ -335,7 +333,7 @@ impl App {
             (Mode::Install, Fail::None) => Info::new(
                 Glyph::Check,
                 format!("已安裝「{n}」"),
-                "可從「開始」功能表開啟。".into(),
+                String::new(),
                 vec![],
                 vec![
                     btn("關閉", Act::Done, false),
@@ -359,7 +357,7 @@ impl App {
             (Mode::Uninstall, Fail::None) if self.kept => Info::new(
                 Glyph::Check,
                 format!("已解除安裝「{n}」"),
-                "下列檔案修改過，因此保留：".into(),
+                "下列檔案在安裝後有變更，為避免遺失資料而保留：".into(),
                 lines(&[
                     "config\\settings.json",
                     "config\\keymap.json",
@@ -757,12 +755,9 @@ impl App {
                     v = ((l.1 - f.1) / dt, (l.2 - f.2) / dt);
                 }
             }
-            let (px, py) = d.pos();
-            let landing = (px + v.0 * PROJECT_S, py + v.1 * PROJECT_S);
-            let reach = ICON + HIT_TOLERANCE;
-            let thrown =
-                (landing.0 - TARGET.0).abs() < reach && (landing.1 - TARGET.1).abs() < reach;
-            if (d.hovering || thrown) && !cancelled {
+            // 只看放手時有沒有在目的地上，不用速度推算落點：安裝會真的改動電腦，
+            // 不該因為手一抖甩過去就觸發（舊專案 ADR-0002 決定三）
+            if d.hovering && !cancelled {
                 absorb = Some(v);
             } else {
                 // 彈回原位，手上的速度交給彈簧（拖曳和動畫之間沒有接縫）
