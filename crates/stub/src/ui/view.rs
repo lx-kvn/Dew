@@ -1030,29 +1030,32 @@ impl App {
         }
     }
 
-    /// 拿起來的圖示底下的影子：兩層照圖示形狀模糊的黑影，越拿高越往下、越散開。
+    /// 圖示底下的影子：兩層照圖示形狀模糊的黑影。`lift`＝0 是平常放著的樣子，
+    /// 1 是拿在手上；越拿高越往下、越散開、越深，中間連續變化。
     /// 光從正上方來（跟圖示本身的陰影一致），所以只往下偏、不往旁邊偏。
-    fn drag_shadow(&self, g: &Gfx, lift: f32, cx: f32, cy: f32, s: f32, alpha: f32) {
-        let lift = lift.clamp(0.0, 1.0);
-        if lift < 0.002 {
-            return;
-        }
+    fn icon_shadow(
+        &self,
+        g: &Gfx,
+        sh: &IconShadows,
+        lift: f32,
+        (cx, cy): (f32, f32),
+        s: f32,
+        alpha: f32,
+    ) {
         // 深色背景上黑影看不太出來，加深一點
         let k = if self.dark { 1.6 } else { 1.0 };
-        for (sh, dy, grow, op) in [
-            (&g.shadow_far, 9.0, 0.03, 0.20),
-            (&g.shadow_near, 2.5, 0.0, 0.16),
-        ] {
+        let [far, near] = shadow_layers(lift);
+        for (sh, (dy, grow, op)) in [(&sh.far, far), (&sh.near, near)] {
             let Some(sh) = sh else { continue };
-            let sz = (ICON + sh.pad * 2.0) * s * (1.0 + grow * lift);
-            let (x, y) = (cx, cy + dy * lift);
+            let sz = (ICON + sh.pad * 2.0) * s * (1.0 + grow);
+            let (x, y) = (cx, cy + dy);
             let r = rect(x - sz / 2.0, y - sz / 2.0, x + sz / 2.0, y + sz / 2.0);
             // SAFETY: 一般 Direct2D 呼叫
             unsafe {
                 g.rt.DrawBitmap(
                     &sh.bmp,
                     Some(&r),
-                    (op * k * lift * alpha).min(1.0),
+                    (op * k * alpha).min(1.0),
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     None,
                 );
@@ -1102,6 +1105,9 @@ impl App {
         } else {
             g.trash.as_ref()
         };
+        if install {
+            self.icon_shadow(g, &g.folder_shadow, 0.0, TARGET, d.tgt.x, a);
+        }
         self.icon(g, tb, TARGET.0, TARGET.1, d.tgt.x, a);
         let ly = TARGET.1 + ICON / 2.0 + 12.0;
         let col = |cx: f32, y: f32, h: f32| rect(cx - 80.0, y, cx + 80.0, y + h);
@@ -1181,7 +1187,7 @@ impl App {
         let ia = d.icon_alpha() * a;
         if ia > 0.002 {
             let (px, py) = d.pos();
-            self.drag_shadow(g, d.lift.x, px, py, d.scale.x, ia);
+            self.icon_shadow(g, &g.app_shadow, d.lift.x, (px, py), d.scale.x, ia);
             self.icon(g, g.app.as_ref(), px, py, d.scale.x, ia);
         }
     }
@@ -1465,5 +1471,37 @@ fn rubber(v: f32, lo: f32, hi: f32, dim: f32) -> f32 {
         hi + band(v - hi)
     } else {
         v
+    }
+}
+
+/// 影子兩層（遠、近）在拿起程度 `lift` 時的（往下偏 DIP、放大比例、不透明度）。
+/// 平常（0）到拿在手上（1）線性內插，所以拿起來的那一刻不會跳。
+fn shadow_layers(lift: f32) -> [(f32, f32, f32); 2] {
+    let l = lift.clamp(0.0, 1.0);
+    let mix = |a: f32, b: f32| a + (b - a) * l;
+    [
+        (mix(2.0, 9.0), mix(0.0, 0.03), mix(0.10, 0.20)),
+        (mix(1.0, 2.5), 0.0, mix(0.12, 0.16)),
+    ]
+}
+
+#[cfg(test)]
+mod shadow_tests {
+    use super::shadow_layers;
+
+    #[test]
+    fn 影子兩端是平常和拿起的數值() {
+        assert_eq!(shadow_layers(0.0), [(2.0, 0.0, 0.10), (1.0, 0.0, 0.12)]);
+        assert_eq!(shadow_layers(1.0), [(9.0, 0.03, 0.20), (2.5, 0.0, 0.16)]);
+    }
+
+    #[test]
+    fn 剛拿起來時影子沒有跳() {
+        let (a, b) = (shadow_layers(0.0), shadow_layers(0.01));
+        for (x, y) in a.iter().zip(b.iter()) {
+            assert!((x.0 - y.0).abs() < 0.1, "偏移跳了");
+            assert!((x.1 - y.1).abs() < 0.001, "放大跳了");
+            assert!((x.2 - y.2).abs() < 0.002, "不透明度跳了");
+        }
     }
 }

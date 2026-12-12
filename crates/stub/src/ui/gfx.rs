@@ -325,7 +325,7 @@ fn to_d2d(
 const SHADOW_NEAR_BLUR: f32 = 2.5;
 const SHADOW_FAR_BLUR: f32 = 9.0;
 
-/// 拖曳時墊在圖示底下的影子：照圖示的形狀（透明度）模糊，畫成黑色。
+/// 墊在圖示底下的影子：照圖示的形狀（透明度）模糊，畫成黑色。
 /// 畫布沒有模糊特效（用的是最基本的那種），所以開視窗時在 CPU 上先模糊好一次。
 pub struct Shadow {
     pub bmp: ID2D1Bitmap,
@@ -442,9 +442,31 @@ pub struct Gfx {
     pub folder: Option<ID2D1Bitmap>,
     pub trash: Option<ID2D1Bitmap>,
     pub trash_full: Option<ID2D1Bitmap>,
-    /// 拖曳影子分兩層：貼近的一層小而深、遠的一層大而淡（像真的東西被拿起來）
-    pub shadow_near: Option<Shadow>,
-    pub shadow_far: Option<Shadow>,
+    /// App 圖示和資料夾各自的影子（照各自的形狀算）
+    pub app_shadow: IconShadows,
+    pub folder_shadow: IconShadows,
+}
+
+/// 一個圖示的影子分兩層：貼近的一層小而深、遠的一層大而淡（像真的東西放在桌上或被拿起來）
+pub struct IconShadows {
+    pub near: Option<Shadow>,
+    pub far: Option<Shadow>,
+}
+
+impl IconShadows {
+    fn new(
+        wic: &IWICImagingFactory,
+        rt: &ID2D1RenderTarget,
+        src: Option<&IWICBitmap>,
+        px: u32,
+        dpi: f32,
+    ) -> Self {
+        let sh = |sigma: f32| src.and_then(|s| shadow(wic, rt, s, px, dpi, sigma).ok());
+        Self {
+            near: sh(SHADOW_NEAR_BLUR),
+            far: sh(SHADOW_FAR_BLUR),
+        }
+    }
 }
 
 impl Gfx {
@@ -476,15 +498,9 @@ impl Gfx {
             let px = (icon_dip * dpi / 96.0).round() as u32;
             let mk =
                 |s: &Option<IWICBitmap>| s.as_ref().and_then(|s| to_d2d(wic, &rt, s, px, dpi).ok());
-            let sh = |sigma: f32| {
-                icons
-                    .app
-                    .as_ref()
-                    .and_then(|s| shadow(wic, &rt, s, px, dpi, sigma).ok())
-            };
             Ok(Self {
-                shadow_near: sh(SHADOW_NEAR_BLUR),
-                shadow_far: sh(SHADOW_FAR_BLUR),
+                app_shadow: IconShadows::new(wic, &rt, icons.app.as_ref(), px, dpi),
+                folder_shadow: IconShadows::new(wic, &rt, icons.folder.as_ref(), px, dpi),
                 app: mk(&icons.app),
                 folder: mk(&icons.folder),
                 trash: mk(&icons.trash),

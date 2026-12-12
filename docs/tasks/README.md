@@ -43,7 +43,7 @@
 | [019](019-ui-into-stub.md) | 把實驗 05 的畫面搬進正式專案 | 否 | Sonnet | Opus 看一眼 | 完成 |
 | [020](020-install-with-ui.md) | 安裝身分接上畫面 | 否 | Sonnet | Opus | 完成 |
 | [021](021-uninstall-with-ui.md) | 解除安裝身分接上畫面 | 是 | Opus | — | 待做 |
-| [023](023-resting-icon-shadow.md) | 圖示平常也有影子，由程式畫 | 否 | Sonnet | Opus 看截圖 | 待做 |
+| [023](023-resting-icon-shadow.md) | 圖示平常也有影子，由程式畫 | 否 | Sonnet | Opus 看截圖 | 完成 |
 | [022](022-m1-acceptance.md) | M1 驗收：正式環境裝拆一次、量體積和開啟時間 | 否 | Opus | — | 待做 |
 
 「Opus 看一眼」＝不是危險區，但它是後面每張單的地基，做完由 Opus 快速看過結構。
