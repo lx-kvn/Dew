@@ -102,22 +102,22 @@ function paper(px, py, R, soft) {
   const edge = [];
   for (let i = 0; i < N; i++) {
     const t = (i / N) * Math.PI * 2 + (rnd() - 0.5) * 0.12;
-    let rr = 1 + 0.07 * Math.sin(2 * t + rot) + (rnd() - 0.5) * 0.16;
-    if (rnd() < 0.18) rr *= 1.12;          // 尖角
-    else if (rnd() < 0.15) rr *= 0.86;     // 凹進去
+    let rr = 1 + 0.06 * Math.sin(2 * t + rot) + (rnd() - 0.5) * 0.07;
+    if (rnd() < 0.08) rr *= 1.06;          // 尖角
+    else if (rnd() < 0.08) rr *= 0.93;     // 凹進去
     const x = R * rr * Math.cos(t), y = R * rr * Math.sin(t) * sy;
     const c = Math.cos(rot * 0.3), sn = Math.sin(rot * 0.3);
     edge.push([px + x * c - y * sn, py + x * sn + y * c]);
   }
   const roll = rnd();
-  const tint = roll < 0.1 ? [250, 238, 196] : roll < 0.18 ? [222, 233, 250] : [247, 248, 250];
+  const tint = roll < 0.06 ? [250, 243, 220] : roll < 0.13 ? [232, 239, 250] : [247, 248, 250];
   const shade = v => tint.map(c => Math.max(0, Math.min(255, Math.round(c * v / 240))));
   // 桶口上的紙團底下有一團柔和的影子（往正下），落在後面的紙上，前後才分得出來
   if (!soft) blur([add(ell(px, py + R * 0.3, R * 0.95, R * sy * 0.8), solid(60, 66, 78, 60))], 16);
   add(edge, solid(...shade(228)));
   // 摺痕：4～6 條隨機方向的線，通過紙團中間附近
   let pieces = [edge];
-  const K = 4 + Math.floor(rnd() * 3);
+  const K = 2 + Math.floor(rnd() * 2);
   for (let k = 0; k < K; k++) {
     const a = rnd() * Math.PI, ox = px + (rnd() - 0.5) * R * 0.9, oy = py + (rnd() - 0.5) * R * 0.7;
     const nx = Math.cos(a), ny = Math.sin(a), next = [];
@@ -131,11 +131,11 @@ function paper(px, py, R, soft) {
   for (const pc of pieces) {
     let mx = 0, my = 0; for (const q of pc) { mx += q[0]; my += q[1]; } mx /= pc.length; my /= pc.length;
     const tiltUp = -(my - py) / R;                       // 上半部比較朝上
-    const v = Math.max(196, Math.min(253, 230 + tiltUp * 12 + (rnd() - 0.5) * 30));
-    facets.push(add(pc, solid(...shade(v)), soft ? null : RGBA8(165, 170, 180, 60), soft ? 0 : 1));
+    const v = Math.max(218, Math.min(252, 238 + tiltUp * 8 + (rnd() - 0.5) * 14));
+    facets.push(add(pc, solid(...shade(v))));
   }
-  if (!soft) blur(facets, 1.1);
-  add(edge, grad([[0, [255, 255, 255, 36]], [0.45, [255, 255, 255, 0]], [1, [70, 78, 92, 64]]], vGrad(py - R * sy, py + R * sy, px)));
+  if (!soft) blur(facets, 3.5);
+  add(edge, grad([[0, [255, 255, 255, 50]], [0.5, [255, 255, 255, 0]], [1, [70, 78, 92, 48]]], vGrad(py - R * sy, py + R * sy, px)));
 }
 
 // 1. 地上的影子
@@ -173,13 +173,13 @@ if (FULL) {
   for (let j = 0; j < rows; j++) {
     const fy = lerp(-0.75, 0.85, j / (rows - 1));              // 桶口橢圓裡的前後位置
     const halfW = rxI * Math.sqrt(1 - fy * fy) - 40;
-    const n = Math.max(2, Math.round((halfW * 2) / 92));
+    const n = Math.max(2, Math.round((halfW * 2) / 110));
     for (let k = 0; k < n; k++) {
       const fx = n === 1 ? 0 : lerp(-1, 1, k / (n - 1));
       const x = cx + fx * halfW + (rnd() - 0.5) * 40;
       const d = Math.min(1, Math.hypot(fx * halfW / rxI, fy));
       const base = cyT + fy * ryI;
-      heap.push({ x, y: base - 16 - 26 * (1 - d * d) + (rnd() - 0.5) * 16, key: base + (rnd() - 0.5) * 8, r: lerp(50, 70, rnd()) });
+      heap.push({ x, y: base - 16 - 26 * (1 - d * d) + (rnd() - 0.5) * 16, key: base + (rnd() - 0.5) * 8, r: lerp(60, 74, rnd()) });
     }
   }
   // 上面一層
