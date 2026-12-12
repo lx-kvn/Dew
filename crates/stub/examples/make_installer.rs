@@ -86,6 +86,7 @@ fn run() -> Result<(), String> {
         folder_name: folder,
         main_exe: a[6].clone(),
         files: entries,
+        icon_png: None,
     };
 
     let mut f = File::create(out).map_err(|e| err("建立輸出檔失敗", &e))?;
