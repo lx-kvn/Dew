@@ -85,22 +85,23 @@ function innerShadow(node, r, off, op, blend) {
 
 // ---- 幾何：轉出來的桶子，一圈一圈的圓疊起來 ----
 // 2026-12-13 使用者覺得跟 App 圖示並排太瘦（寬高比 0.73），照 macOS 的垃圾桶改胖：
-// 寬 ×1.15、整體 ×1.1；桶身上半段幾乎直、越往下越收；底部圓角大很多（約桶口寬的兩成）。
+// 寬 ×1.15、整體 ×1.1；桶身是直線往下收；底部圓角大很多（約桶口寬的兩成）。
 const cx = 512, cyT = 150, rxT = 381, ryT = 80, LIP = 7;
 // 桶口的環：左右寬 RIM、前後厚 RIM_Y。照透視算前後只剩 5 px，縮到圖示大小就看不到，
 // 所以前後故意加厚；前後兩邊一樣厚。
 const rxO = rxT + LIP, ryO = ryT + 4, RIM = 24, RIM_Y = 12;
 const rxI = rxO - RIM, ryI = ryO - RIM_Y;
 const ringFill = () => grad([[0, [252, 252, 253]], [0.5, [228, 231, 235]], [1, [252, 252, 253]]], vGrad(cyT - ryO, cyT + ryO, cx));   // 桶口
-// 桶子的側面輪廓（半徑對深度）：桶身從桶口 rxT 收到 rxB（約 0.8 倍），用 P 次方，上半段幾乎直、
-// 越往下收得越快；接著是半徑 CR 的大圓角，收到底面（半徑 rxF）。
+// 桶子的側面輪廓（半徑對深度）：桶身從桶口最外緣 rxO 直線收到 rxB（約 0.8 倍），接著是半徑 CR 的
+// 大圓角，收到底面（半徑 rxF）。桶身要從 rxO 接下去：從 rxT 開始的話，桶口外緣往內彎，
+// 桶身會在桶口左右兩端底下露出一角（第一次改胖時踩到）。桶身不要做成弧線，會看起來鼓鼓的。
 // 斜上方看，每一圈都是 ry = r × E 的橢圓；整個桶子的外形就是這些橢圓疊起來的外框。
 const E = ryT / rxT;
-const rxB = 305, HW = 630, P = 1.5, CR = 150;   // HW 再長，地上的影子會被畫布下緣切掉
+const rxB = 305, HW = 630, CR = 150;   // HW 再長，地上的影子會被畫布下緣切掉
 const cyB = cyT + HW, ryB = rxB * E;                  // 桶身直的部分到這裡為止
 const rxF = rxB - CR, ryF = rxF * E, cyF = cyB;       // 底面：中心在 cyF + CR（地面高度）
 const BOTTOM = cyF + CR + ryF;                        // 最低點
-const wallR = h => rxT - (rxT - rxB) * Math.pow(Math.min(1, Math.max(0, h / HW)), P);
+const wallR = h => lerp(rxO, rxB, Math.min(1, Math.max(0, h / HW)));
 const xAt = (y, side) => cx + side * wallR(y - cyT);
 // 外框：每一圈橢圓取點，做凸包，留桶口中線以下那段（從左到右）
 const OUTLINE = (() => {
@@ -114,7 +115,7 @@ const OUTLINE = (() => {
   const lower = [];
   for (const p of pts) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) >= 0) lower.pop(); lower.push(p); }
   const out = lower.filter(p => p[1] >= cyT - 0.5);
-  out[0] = [cx - rxT, cyT]; out[out.length - 1] = [cx + rxT, cyT];
+  out[0] = [cx - rxO, cyT]; out[out.length - 1] = [cx + rxO, cyT];
   return out;
 })();
 function bottomEdge(n = 120, lift = 0) {               // 從左到右，照長度平均取 n + 1 點
@@ -207,8 +208,11 @@ function paper(px, py, R, soft) {
     // [往下偏移, 左右半徑, 前後半徑, 不透明度, 模糊]
     [3, rxF + 24, ryF + 8, 40, 10],      // 接觸：貼著底面那一圈，最深、最窄
     [6, rxF + 56, ryF + 17, 30, 18],    // 圓角底下被擋住的光
-    [12, rxB + 16, ryB + 8, 18, 30],    // 往外散開
-    [30, rxB + 40, ryB + 20, 12, 55],   // 最外面很淡的一層，往前多延伸一點
+    [12, rxF + 88, ryF + 26, 18, 30],    // 往外散開
+    [30, rxF + 112, ryF + 38, 12, 55],   // 最外面很淡的一層，往前多延伸一點
+    // 四層都照貼地的底面（rxF）算，不照桶身（rxB）：圓角加大後底面變小，照 rxB 算的外兩層
+    // 會比貼地的地方寬一大圈，在圓角兩側往上冒出灰色的一團（2026-12-13 使用者指出）。
+    // 數值等於改胖前使用者看過說可以的那組（當時 rxF = 152）。
   ];
   for (const [dy, rx, ry, a, b] of layers) blur([add(ell(cx, floorY + dy, rx, ry), solid(20, 25, 35, a))], b);
 }
@@ -267,7 +271,12 @@ if (FULL) {
     const base = cyT + fy * ryI;
     heap.push({ x: cx + fx * rxI, y: base - 36 - 10 * rnd(), key: base + 10, r: lerp(52, 62, rnd()) * HS });
   }
-  for (const h of heap) h.y = Math.max(h.y, h.r * 1.2 + 6);   // 紙團的尖角會超出 r 一點，整團要留在畫布裡
+  for (const h of heap) {
+    h.y = Math.max(h.y, h.r * 1.2 + 6);   // 紙團的尖角會超出 r 一點，整團要留在畫布裡
+    // 整團留在桶口內圈裡：凸出去不像話，也會蓋住後半圈桶口的兩端，前半圈捲邊就斷在那裡、接不起來
+    const lim = rxI - 24 - h.r * 1.2;
+    h.x = Math.min(cx + lim, Math.max(cx - lim, h.x));
+  }
   heap.sort((a, b) => a.key - b.key);
   track = [];
   for (const h of heap) paper(h.x, h.y, h.r, false);
