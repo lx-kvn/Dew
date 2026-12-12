@@ -82,10 +82,25 @@ const rxI = rxO - RIM, ryI = ryO - RIM_Y;
 const ringFill = () => grad([[0, [252, 252, 253]], [0.5, [228, 231, 235]], [1, [252, 252, 253]]], vGrad(cyT - ryO, cyT + ryO, cx));   // 桶口
 const cyB = 912, rxB = 224, ryB = 54;             // 桶底（約上緣 0.75 倍）
 const xAt = (y, side) => cx + side * lerp(rxT, rxB, (y - cyT) / (cyB - cyT));
+// 桶底的大圓角：真的桶子底部是一圈半徑 CR 的圓角。從斜上方看，底部輪廓就是
+// 「縮小的底面橢圓」往外推 CR 的距離，左右兩角變成半徑約 CR 的圓弧，最低點不變。
+const CR = 72;
+const rxF = rxB - CR, ryF = ryB * (rxF / rxB), cyF = cyB + ryB - ryF - CR;
+function bottomEdge(n = 120, lift = 0) {               // 從左到右
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const t = Math.PI - (i / n) * Math.PI;
+    const ex = rxF * Math.cos(t), ey = ryF * Math.sin(t);
+    const nx = ryF * Math.cos(t), ny = rxF * Math.sin(t), nl = Math.hypot(nx, ny);
+    pts.push([cx + ex + CR * nx / nl, cyF + ey + CR * ny / nl - lift]);
+  }
+  return pts;
+}
 
 // 一團紙：輪廓不規則（有尖角、有凹進去），再用幾條隨機方向的摺痕把它切成大小不一的面，
 // 像紙揉過再攤開的樣子；摺痕是交錯的，不是從中心放射。
 // 光從正上方來：每一面隨機傾斜，朝上的亮、朝下的暗；最後蓋一層上亮下暗的漸層做出體積。
+const INKS = [[60, 95, 160], [170, 75, 70], [70, 125, 100], [70, 76, 88], [70, 76, 88], [190, 140, 70], [120, 85, 150]];
 function clipHalf(poly, ax, ay, nx, ny, keep) {
   const side = q => ((q[0] - ax) * nx + (q[1] - ay) * ny) * keep;
   const out = [];
@@ -111,6 +126,7 @@ function paper(px, py, R, soft) {
   }
   const roll = rnd();
   const tint = roll < 0.06 ? [250, 243, 220] : roll < 0.13 ? [232, 239, 250] : [247, 248, 250];
+  const printed = rnd() < 0.4;
   const shade = v => tint.map(c => Math.max(0, Math.min(255, Math.round(c * v / 240))));
   // 桶口上的紙團底下有一團柔和的影子（往正下），落在後面的紙上，前後才分得出來
   if (!soft) blur([add(ell(px, py + R * 0.3, R * 0.95, R * sy * 0.8), solid(60, 66, 78, 60))], 16);
@@ -132,7 +148,13 @@ function paper(px, py, R, soft) {
     let mx = 0, my = 0; for (const q of pc) { mx += q[0]; my += q[1]; } mx /= pc.length; my /= pc.length;
     const tiltUp = -(my - py) / R;                       // 上半部比較朝上
     const v = Math.max(206, Math.min(252, 234 + tiltUp * 10 + (rnd() - 0.5) * 22));
-    facets.push(add(pc, solid(...shade(v)), soft ? null : RGBA8(170, 175, 185, 40), soft ? 0 : 1));
+    let col = shade(v);
+    // 印過東西的紙：少數幾面帶一點顏色（照片、色塊、深色的字）
+    if (printed && rnd() < 0.3) {
+      const ink = INKS[Math.floor(rnd() * INKS.length)], m = lerp(0.18, 0.42, rnd()) * (v / 240);
+      col = col.map((c, i) => Math.round(lerp(c, ink[i], m)));
+    }
+    facets.push(add(pc, solid(...col), soft ? null : RGBA8(170, 175, 185, 40), soft ? 0 : 1));
   }
   if (!soft) blur(facets, 2);
   add(edge, grad([[0, [255, 255, 255, 44]], [0.5, [255, 255, 255, 0]], [1, [70, 78, 92, soft ? 95 : 56]]], vGrad(py - R * sy, py + R * sy, px)));
@@ -156,15 +178,17 @@ blur([add(back, solid(105, 112, 124, 80))], 30);
 if (FULL) {
   // 桶身裡的紙：格子狀排滿再錯開一點，整批一起模糊（隔著霧面）
   collect = [];
-  let row = 0;
-  for (let y = cyT + 80; y < cyB - 20; y += 56, row++) {
-    const l = xAt(y, -1) + 78, r = xAt(y, 1) - 78;
-    const step = (r - l) / Math.max(1, Math.round((r - l) / 88));
-    for (let x = l + (row % 2) * step * 0.5; x <= r + 1; x += step) {
-      paper(x + (rnd() - 0.5) * 18, y + (rnd() - 0.5) * 16, lerp(50, 60, rnd()), true);
-    }
+  // 桶身裡的紙：在桶身範圍裡隨機撒點，彼此保持一點距離（不排格子，看起來才不會重複），
+  // 大小不一、隨機前後
+  const spots = [];
+  for (let tries = 0; tries < 4000 && spots.length < 60; tries++) {
+    const y = lerp(cyT + 70, cyF + 30, rnd());
+    const l = xAt(y, -1) + 70, r = xAt(y, 1) - 70;
+    const x = lerp(l, r, rnd()), rr = lerp(42, 66, rnd());
+    if (spots.every(q => Math.hypot(q.x - x, (q.y - y) * 1.15) > (q.r + rr) * 0.62)) spots.push({ x, y, r: rr });
   }
-  blur(collect, 4); collect = null;
+  for (const q of spots) paper(q.x, q.y, q.r, true);
+  blur(collect, 6); collect = null;
 
   // 桶口堆出來的紙：在桶口的橢圓裡排成一排一排（後面先畫），中間堆高，
   // 再在上面補一層，看起來是堆成小山，不會空出一大塊
@@ -193,14 +217,14 @@ if (FULL) {
 }
 
 // 4. 霧面桶身（只有前面那一面：上緣是桶口橢圓的下半圈）
-const body = [...ell(cx, cyT, rxO, ryO, 0, Math.PI), ...ell(cx, cyB, rxB, ryB, Math.PI, 0)];
+const body = [...ell(cx, cyT, rxO, ryO, 0, Math.PI), ...bottomEdge()];
 add(body, grad([[0, [192, 198, 206, 242]], [0.12, [224, 228, 233, 232]], [0.36, [250, 251, 252, 205]],
                 [0.62, [240, 242, 245, 205]], [0.88, [212, 216, 223, 232]], [1, [188, 194, 202, 242]]], hGrad(cx - rxT, cx + rxT, cyT)));
 // 縱向明暗：桶口下方被捲邊擋到一點光，底部稍暗
 add(body, grad([[0, [60, 66, 78, 69]], [0.14, [60, 66, 78, 0]], [0.75, [60, 66, 78, 0]], [0.93, [60, 66, 78, 26]], [1, [60, 66, 78, 10]]], vGrad(cyT, cyB + ryB, cx)));
 
 // 桶底的亮邊：底部往內收的圓角會接到光，讓邊緣跟地上的影子分開
-const base = [...ell(cx, cyB, rxB, ryB, 0, Math.PI), ...ell(cx, cyB - 9, rxB - 2, ryB, Math.PI, 0)];
+const base = [...bottomEdge(120, 0).reverse(), ...bottomEdge(120, 9).map(([x, y]) => [cx + (x - cx) * 0.985, y])];
 blur([add(base, grad([[0, [255, 255, 255, 0]], [0.5, [255, 255, 255, 190]], [1, [255, 255, 255, 0]]], hGrad(cx - rxB, cx + rxB, cyB)))], 1.5);
 
 // 5. 前緣捲邊（外圈下半 → 內圈下半）
