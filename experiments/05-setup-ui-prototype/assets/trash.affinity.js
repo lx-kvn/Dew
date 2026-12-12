@@ -2,6 +2,7 @@
 // 先設 globalThis.DEW_FULL = true／false 再 require 這支檔案，會新開一份 1024 px、sRGB 的文件，
 // 畫完後在桌面的 Dew-icons-tmp 資料夾存成 trash_full／trash_empty 的 .png（512 px）和 .af。
 // globalThis.DEW_MULTIPLY 可以給一個「色彩增值」的混合模式（從 Affinity 裡現有的效果拿），沒給就用一般混合。
+// 陰影的數值有照使用者在 Affinity 裡手調過的結果（大半徑、低透明度）。
 const FULL = globalThis.DEW_FULL === true;
 const { Document, NewDocumentOptions, FileExportOptions, FileExportArea } = require('/document.js');
 const { AddChildNodesCommandBuilder, DocumentCommand } = require('/commands.js');
@@ -74,9 +75,10 @@ function innerShadow(node, r, off, op, blend) {
 
 // ---- 幾何：上寬下窄的圓筒，底部是跟桶口同方向的橢圓弧 ----
 const cx = 512, cyT = 196, rxT = 300, ryT = 64, LIP = 7;
-// 桶口的環：外圈和內圈等比例（同一個圓往內縮 RIM，透視後前後一樣薄、左右比較寬）
-const rxO = rxT + LIP, ryO = ryT + 4, RIM = 24;
-const rxI = rxO - RIM, ryI = ryO * (rxI / rxO);
+// 桶口的環：左右寬 RIM、前後厚 RIM_Y。照透視算前後只剩 5 px，縮到圖示大小就看不到，
+// 所以前後故意加厚；前後兩邊一樣厚。
+const rxO = rxT + LIP, ryO = ryT + 4, RIM = 24, RIM_Y = 12;
+const rxI = rxO - RIM, ryI = ryO - RIM_Y;
 const ringFill = () => grad([[0, [252, 252, 253]], [0.5, [228, 231, 235]], [1, [252, 252, 253]]], vGrad(cyT - ryO, cyT + ryO, cx));   // 桶口
 const cyB = 912, rxB = 224, ryB = 54;             // 桶底（約上緣 0.75 倍）
 const xAt = (y, side) => cx + side * lerp(rxT, rxB, (y - cyT) / (cyB - cyT));
@@ -119,9 +121,9 @@ const sh = add(ell(cx, cyB + 14, 240, 34), solid(20, 25, 35, 110)); blur([sh], 4
 // 整圈的環（後半圈露在外面；前半圈最後會再用同樣的漸層蓋一次，兩邊接起來沒有縫）
 add([ell(cx, cyT, rxO, ryO), ell(cx, cyT, rxI, ryI).reverse()], ringFill());
 const inside = add(ell(cx, cyT, rxI, ryI),
-  grad([[0, [186, 190, 197]], [0.45, [206, 209, 214]], [1, [220, 223, 227]]], vGrad(cyT - ryI, cyT + ryI, cx)));
-// 後緣往下擋住光，在後壁上方留一條柔和的影子
-innerShadow(inside, 26, 20, 0.35, globalThis.DEW_MULTIPLY);
+  grad([[0, [198, 203, 211, 242]], [0.45, [216, 219, 224, 230]], [1, [226, 230, 235, 230]]], vGrad(cyT - ryI, cyT + ryI, cx)));
+// 後緣往下擋住光，在後壁上方留一條影子；半徑要大、淡一點，不然看起來很硬
+innerShadow(inside, 50, 20, 0.15, globalThis.DEW_MULTIPLY);
 // 後壁隔著霧面透出來的影子
 const back = [...ell(cx, cyT + 40, rxI - 20, ryI - 16, 0, Math.PI), ...ell(cx, cyB - 40, rxB - 40, ryB - 14, Math.PI, 0)];
 blur([add(back, solid(105, 112, 124, 80))], 30);
@@ -152,7 +154,7 @@ const body = [...ell(cx, cyT, rxO, ryO, 0, Math.PI), ...ell(cx, cyB, rxB, ryB, M
 add(body, grad([[0, [192, 198, 206, 242]], [0.12, [224, 228, 233, 232]], [0.36, [250, 251, 252, 205]],
                 [0.62, [240, 242, 245, 205]], [0.88, [212, 216, 223, 232]], [1, [188, 194, 202, 242]]], hGrad(cx - rxT, cx + rxT, cyT)));
 // 縱向明暗：桶口下方被捲邊擋到一點光，底部稍暗
-add(body, grad([[0, [60, 66, 78, 46]], [0.14, [60, 66, 78, 0]], [0.75, [60, 66, 78, 0]], [1, [60, 66, 78, 34]]], vGrad(cyT, cyB + ryB, cx)));
+add(body, grad([[0, [60, 66, 78, 69]], [0.14, [60, 66, 78, 0]], [0.75, [60, 66, 78, 0]], [1, [60, 66, 78, 44]]], vGrad(cyT, cyB + ryB, cx)));
 
 // 5. 前緣捲邊（外圈下半 → 內圈下半）
 // 前半圈和後半圈同一個漸層、同一組橢圓，接在一起看不出分界
