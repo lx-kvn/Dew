@@ -6,15 +6,17 @@
 //! 3. 檢查安裝目錄。
 //! 4. 寫未完成標記。
 //! 5. 建安裝目錄（不存在的話）。
-//! 6. 開始日誌。
-//! 7. 寫所有檔案。
-//! 8. 寫 uninstall.exe。
-//! 9. 寫登錄表的解除安裝資訊。
-//! 10. 建開始功能表捷徑。
-//! 11. commit。
-//! 12. 刪未完成標記（最後一步）。
+//! 6. 建解除安裝資料夾（ADR-0009）。
+//! 7. 開始日誌（放在解除安裝資料夾裡）。
+//! 8. 寫所有檔案。
+//! 9. 寫 uninstall.exe（放在解除安裝資料夾裡）。
+//! 10. 寫登錄表的解除安裝資訊。
+//! 11. 建開始功能表捷徑。
+//! 12. commit。
+//! 13. 刪未完成標記（最後一步）。
 //!
-//! 除了未完成標記和安裝目錄（它們在日誌之前，ADR-0007），所有有副作用的動作都先記日誌再做。
+//! 除了未完成標記、安裝目錄、解除安裝資料夾（它們在日誌之前，ADR-0007、ADR-0009），
+//! 所有有副作用的動作都先記日誌再做。
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -33,8 +35,10 @@ use crate::ops::files::FileInstaller;
 use crate::ops::registry::{self, RegistryWriter};
 use crate::ops::shortcut::create_shortcut;
 use crate::pending::{self, Marker, PendingError};
-use crate::roots::{AllowedRoots, Reject};
-use crate::undo::{Mode, Report, remove_install_dir_if_ours, undo};
+use crate::roots::{AllowedRoots, Reject, uninstall_dir};
+use crate::undo::{
+    Mode, Outcome, Report, remove_install_dir_if_ours, remove_uninstall_dir_if_empty, undo,
+};
 
 #[cfg(test)]
 mod tests;
@@ -42,7 +46,7 @@ mod tests;
 /// 手動測試用的機碼一定要在這個前綴底下。
 pub const TEST_REG_PREFIX: &str = r"Software\DewTest\";
 
-/// uninstall.exe 的檔名（放在安裝目錄最上層）。
+/// uninstall.exe 的檔名（放在解除安裝資料夾裡，ADR-0009）。
 pub const UNINSTALL_EXE: &str = "uninstall.exe";
 
 /// 裝好了。
@@ -229,8 +233,12 @@ impl Ctx<'_> {
         self.payload.manifest()
     }
 
+    fn uninstall_dir(&self) -> PathBuf {
+        uninstall_dir(self.env, &self.manifest().app_id)
+    }
+
     fn journal_path(&self) -> PathBuf {
-        self.install_dir.join(journal::FILE_NAME)
+        self.uninstall_dir().join(journal::FILE_NAME)
     }
 
     fn say(&mut self, msg: &str) {
@@ -277,9 +285,21 @@ fn install_with(
 
     // 2. 已經裝過就擋。
     let roots = AllowedRoots::for_run(env, install_dir, &app_id).map_err(InstallError::Roots)?;
+    // 解除安裝資訊機碼在，或解除安裝資料夾裡有日誌，都算裝過（ADR-0009 第 7 點）。
     let uninstall_key = roots.uninstall_key();
-    if registry::key_exists(&uninstall_key).map_err(step("檢查是否已經安裝"))? {
-        let version = installed_version(&uninstall_key);
+    let journal_path = uninstall_dir(env, &app_id).join(journal::FILE_NAME);
+    let key_there = registry::key_exists(&uninstall_key).map_err(step("檢查是否已經安裝"))?;
+    let journal_there = match fs::symlink_metadata(&journal_path) {
+        Ok(_) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(step("檢查是否已經安裝")(e)),
+    };
+    if key_there || journal_there {
+        let version = if key_there {
+            installed_version(&uninstall_key)
+        } else {
+            None
+        };
         log("這個程式已經安裝了，什麼都不做");
         return Err(InstallError::AlreadyInstalled { version });
     }
@@ -304,6 +324,10 @@ fn install_with(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(step("檢查安裝資料夾")(e)),
     }
+    // 解除安裝資料夾（ADR-0009）也在動手之前先查一次：被換成 junction 之類的就什麼都不做。
+    roots
+        .check_is_uninstall_dir(&uninstall_dir(env, &app_id))
+        .map_err(InstallError::Roots)?;
     log("安裝資料夾檢查通過");
 
     let mut ctx = Ctx {
@@ -318,7 +342,7 @@ fn install_with(
     let mut prog = Progress::default();
     match run_steps(&mut ctx, &mut prog) {
         Ok(done) => {
-            // 12. 最後一步：刪未完成標記。裝已經完成了，這步失敗只算警告。
+            // 13. 最後一步：刪未完成標記。裝已經完成了，這步失敗只算警告。
             let mut warnings = Vec::new();
             let r = point(hooks, "after_commit")
                 .and_then(|()| pending::remove(env, &app_id).map_err(step("刪未完成標記")));
@@ -378,9 +402,9 @@ fn marker_for(ctx: &Ctx, run: Option<String>) -> Marker {
     }
 }
 
-/// 步驟 4～11。失敗就直接回傳錯誤，寫日誌的 writer 隨函式結束關掉；回滾由呼叫的人做。
+/// 步驟 4～12。失敗就直接回傳錯誤，寫日誌的 writer 隨函式結束關掉；回滾由呼叫的人做。
 ///
-/// 測試停靠點：`after_pending`、`after_dir`、`after_begin`、`after_files`、
+/// 測試停靠點：`after_pending`、`after_dir`、`after_uninstall_dir`、`after_begin`、`after_files`、
 /// `after_uninstall_exe`、`after_registry`、`before_commit`（commit 之後還有 `after_commit`）。
 fn run_steps(ctx: &mut Ctx, prog: &mut Progress) -> Result<Done, InstallError> {
     let hooks = ctx.hooks;
@@ -404,7 +428,38 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Progress) -> Result<Done, InstallError> {
     }
     point(hooks, "after_dir")?;
 
-    // 6. 開始日誌，並把 run 識別碼補進標記。
+    // 6. 解除安裝資料夾：上層是本程式自己的資料夾（create_dir_all、不記日誌），
+    //    `<App ID>` 這層也在日誌之前建，所以不記日誌；回滾時空了才刪。
+    let udir = ctx.uninstall_dir();
+    let parent = udir
+        .parent()
+        .ok_or_else(|| step_msg("建解除安裝資料夾", "沒有上層"))?;
+    fs::create_dir_all(parent).map_err(step("建解除安裝資料夾"))?;
+    ctx.roots
+        .check_is_uninstall_dir(&udir)
+        .map_err(InstallError::Roots)?;
+    match fs::create_dir(&udir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            // 原本就在：必須是空的資料夾（第 2 步已經確認沒有日誌）。
+            let empty = fs::symlink_metadata(&udir).is_ok_and(|m| m.is_dir())
+                && fs::read_dir(&udir)
+                    .map_err(step("建解除安裝資料夾"))?
+                    .next()
+                    .is_none();
+            if !empty {
+                return Err(step_msg(
+                    "建解除安裝資料夾",
+                    format!("已經存在而且不是空的：{}", udir.display()),
+                ));
+            }
+        }
+        Err(e) => return Err(step("建解除安裝資料夾")(e)),
+    }
+    ctx.say("已建立解除安裝資料夾");
+    point(hooks, "after_uninstall_dir")?;
+
+    // 7. 開始日誌，並把 run 識別碼補進標記。
     let mut w = JournalWriter::begin(&ctx.journal_path(), begin_info(ctx, prog))
         .map_err(step("開始日誌"))?;
     #[cfg(test)]
@@ -420,7 +475,7 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Progress) -> Result<Done, InstallError> {
     ctx.say("日誌已開始");
     point(hooks, "after_begin")?;
 
-    // 7. 檔案。
+    // 8. 檔案。
     {
         let installer = FileInstaller::new(&mut w, ctx.install_dir.to_path_buf());
         #[cfg(test)]
@@ -438,14 +493,14 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Progress) -> Result<Done, InstallError> {
     }
     point(hooks, "after_files")?;
 
-    // 8. uninstall.exe。
-    let uninstall_exe = ctx.install_dir.join(UNINSTALL_EXE);
+    // 9. uninstall.exe。
+    let uninstall_exe = udir.join(UNINSTALL_EXE);
     let stub_len = ctx.payload.stub_len();
     write_uninstall_exe(&mut w, ctx.exe, stub_len, &uninstall_exe)?;
     ctx.say("已寫入 uninstall.exe");
     point(hooks, "after_uninstall_exe")?;
 
-    // 9. 登錄表。
+    // 10. 登錄表。
     let main_exe = relative_path(ctx.install_dir, &manifest.main_exe);
     let key = ctx.roots.uninstall_key();
     let total = manifest.total_size().unwrap_or(0).saturating_add(stub_len);
@@ -479,7 +534,7 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Progress) -> Result<Done, InstallError> {
     ctx.say("已寫入登錄表的解除安裝資訊");
     point(hooks, "after_registry")?;
 
-    // 10. 捷徑。開始功能表資料夾正式環境一定存在，測試環境不一定，這個資料夾不記日誌。
+    // 11. 捷徑。開始功能表資料夾正式環境一定存在，測試環境不一定，這個資料夾不記日誌。
     fs::create_dir_all(&ctx.env.start_menu_dir).map_err(step("建開始功能表資料夾"))?;
     let shortcut = create_shortcut(
         &mut w,
@@ -491,7 +546,7 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Progress) -> Result<Done, InstallError> {
     ctx.say("已建立開始功能表捷徑");
     point(hooks, "before_commit")?;
 
-    // 11. commit。
+    // 12. commit。
     w.commit().map_err(step("寫入完成記號"))?;
     ctx.say("日誌已 commit");
     Ok(Done { main_exe, shortcut })
@@ -564,7 +619,8 @@ fn copy_prefix(src: &mut File, len: u64, out: &mut dyn Write) -> io::Result<u32>
     Ok(hasher.finalize())
 }
 
-/// 失敗後回滾：讀回日誌、倒著還原、刪日誌、刪安裝目錄（如果是我們建的）、刪標記。
+/// 失敗後回滾：讀回日誌、倒著還原、刪日誌、刪安裝目錄（如果是我們建的）、
+/// 刪解除安裝資料夾（空了的話）、刪標記。
 /// 有任何一項沒拆乾淨就不刪標記，讓下次開安裝檔再試一次。
 fn roll_back(ctx: &mut Ctx, prog: &Progress, cause: InstallError) -> InstallError {
     let journal_path = ctx.journal_path();
@@ -596,7 +652,7 @@ fn roll_back(ctx: &mut Ctx, prog: &Progress, cause: InstallError) -> InstallErro
     }
 
     if journal_path.exists() {
-        if let Err(r) = ctx.roots.check_in_install_dir(&journal_path) {
+        if let Err(r) = ctx.roots.check_in_uninstall_dir(&journal_path) {
             return incomplete(cause, report, Some(format!("日誌位置不被允許：{r}")));
         }
         if let Err(e) = fs::remove_file(&journal_path) {
@@ -607,6 +663,9 @@ fn roll_back(ctx: &mut Ctx, prog: &Progress, cause: InstallError) -> InstallErro
     if dir.is_problem() {
         return incomplete(cause, report, Some(format!("安裝資料夾：{dir}")));
     }
+    if let Err(note) = drop_uninstall_dir(ctx.roots) {
+        return incomplete(cause, report, Some(note));
+    }
     if let Err(e) = pending::remove(ctx.env, &app_id) {
         return incomplete(cause, report, Some(format!("刪未完成標記失敗：{e}")));
     }
@@ -614,6 +673,17 @@ fn roll_back(ctx: &mut Ctx, prog: &Progress, cause: InstallError) -> InstallErro
     InstallError::RolledBack {
         cause: Box::new(cause),
         report,
+    }
+}
+
+/// 解除安裝資料夾空了就刪；不在也算好。裡面還有東西就是問題（不該有我們以外的東西）。
+fn drop_uninstall_dir(roots: &AllowedRoots) -> Result<(), String> {
+    match remove_uninstall_dir_if_empty(roots) {
+        Outcome::Done | Outcome::Skipped(_) => Ok(()),
+        other => Err(format!(
+            "解除安裝資料夾 {}：{other}",
+            roots.uninstall_dir().display()
+        )),
     }
 }
 
@@ -629,16 +699,20 @@ fn cleanup_previous(
     log("發現上次沒完成的安裝，先收拾");
     let roots =
         AllowedRoots::for_run(env, &marker.install_dir, app_id).map_err(InstallError::Roots)?;
-    let journal_path = marker.install_dir.join(journal::FILE_NAME);
+    let journal_path = uninstall_dir(env, app_id).join(journal::FILE_NAME);
     if marker.journal != journal_path {
         return Err(InstallError::PendingCorrupt(PendingError::Corrupt(
-            "日誌路徑跟安裝資料夾對不起來".into(),
+            "日誌路徑不是這個程式的解除安裝資料夾".into(),
         )));
     }
     roots
-        .check_in_install_dir(&journal_path)
+        .check_in_uninstall_dir(&journal_path)
         .map_err(InstallError::Roots)?;
-    let drop_marker = || pending::remove(env, app_id).map_err(step("刪未完成標記"));
+    // 解除安裝資料夾（空了才刪）和標記，最後一起收。
+    let drop_marker = || {
+        drop_uninstall_dir(&roots).map_err(|n| step_msg("收拾上次的解除安裝資料夾", n))?;
+        pending::remove(env, app_id).map_err(step("刪未完成標記"))
+    };
 
     match fs::symlink_metadata(&journal_path) {
         Ok(_) => {}
@@ -673,7 +747,7 @@ fn cleanup_previous(
     }
     if run.committed {
         log("上次其實已經裝完，只是沒來得及刪標記，只刪標記");
-        drop_marker()?;
+        pending::remove(env, app_id).map_err(step("刪未完成標記"))?;
         return Ok(Some(Report::default()));
     }
 

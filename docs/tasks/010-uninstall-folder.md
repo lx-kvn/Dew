@@ -1,6 +1,6 @@
 # 010：uninstall.exe 和日誌搬到解除安裝資料夾
 
-- 狀態：待做
+- 狀態：完成（見 git log 中「feat(install): uninstall.exe 和日誌搬到解除安裝資料夾」那筆）
 - 危險區：**是**（允許的根、安裝流程、回滾）
 - 建議模型：Opus
 - 審查：—（Opus 自己寫）
@@ -89,3 +89,21 @@ cargo test --locked
 - 不要做解除安裝本身（013）、身分判斷（012）。
 - 不要刪 `<data_dir>` 或 `<data_dir>\Uninstall`。
 - 不要遞迴刪資料夾。
+
+## 做完的紀錄
+
+Opus 自己寫。
+
+- `roots::uninstall_dir(env, app_id)` 算位置；`AllowedRoots` 多了 `data_dir`、`uninstall_dir` 兩個欄位，`check_in_uninstall_dir`（只認直接底下的檔案）、`check_is_uninstall_dir`。重新導向點從 `data_dir` 那層開始查，所以 `Uninstall` 這層被換成 junction 也擋得到。
+- `for_run` 多擋：安裝目錄在本程式自己的資料夾底下（含解除安裝資料夾）；`data_dir` 本身太淺、在 Windows 底下、是系統資料夾。App ID 的檢查移到最前面，因為解除安裝資料夾要用它拼路徑；拼完正規化之後一定要剛好多兩層，不然當成壞的 App ID。
+- 安裝流程多一步「建解除安裝資料夾」（停靠點 `after_uninstall_dir`，故意失敗和當機測試都多跑這一點）。
+- 跟單子不一樣：**解除安裝資料夾在動手之前就先檢查一次**（第 3 步，跟安裝目錄一起）。原本只在建的時候查，被換成 junction 時會先寫了標記、建了安裝目錄才發現，回滾又因為不能碰 junction 而變成「沒拆乾淨」。現在直接擋下、什麼都不動。
+- 回滾、收拾上次的：日誌刪掉之後，解除安裝資料夾空了才刪；不空算問題（標記留著）。`<data_dir>\Uninstall` 這層不刪。
+- 已經 commit、只是沒刪標記的那種情況，只刪標記，不碰解除安裝資料夾（裡面是裝好的東西）。
+- `pending.rs` 不用改：標記裡本來就存日誌的絕對路徑，改的是 `install.rs` 拼出來的值和收拾時的比對。
+- 測試：`install` 26 個（多 4 個：安裝目錄只有程式本身、日誌在但機碼不在也算裝過、標記指到舊位置、解除安裝資料夾是 junction）、`roots` 11 個（多 3 個）。全部 stub 94＋2 個、payload 30 個。
+- 測試的環境快照原本整個跳過 `Data`，改成只跳過 `Data\Dew\pending`，解除安裝資料夾有沒有收乾淨也比得到。
+
+### 手動測試（2026-12-12）
+
+Haze 0.2.0 裝進測試環境（機碼 `Software\DewTest\m010`）：安裝目錄只剩 `Haze.exe`、`LICENSE.txt`；`uninstall.exe` 和日誌在 `Data\Dew\Uninstall\<App ID>\`；`UninstallString` 指到那裡。測完已刪掉測試機碼和測試資料夾。

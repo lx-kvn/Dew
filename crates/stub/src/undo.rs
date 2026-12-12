@@ -163,6 +163,16 @@ fn undo_one(op: &Op, mode: Mode, roots: &AllowedRoots) -> Outcome {
     }
 }
 
+/// 日誌檔刪掉之後呼叫（ADR-0009）：解除安裝資料夾空了才刪，只刪這一層。
+/// 不在 → `Skipped(NotFound)`；不空 → `Kept(NotEmpty)`（裡面不該有別的東西，呼叫的人要當成問題）。
+pub fn remove_uninstall_dir_if_empty(roots: &AllowedRoots) -> Outcome {
+    let dir = roots.uninstall_dir();
+    if let Err(r) = roots.check_is_uninstall_dir(&dir) {
+        return Outcome::Refused(r);
+    }
+    remove(&dir, Kind::Dir)
+}
+
 /// 日誌檔刪掉之後呼叫：`run_begin` 說這個目錄是這次建的，而且現在是空的，才刪。
 pub fn remove_install_dir_if_ours(begin: &RunBegin, roots: &AllowedRoots) -> Outcome {
     if !begin.install_dir_created {

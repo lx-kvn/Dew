@@ -118,6 +118,19 @@ pub struct AllowedRoots {
     shortcut_dir: Comps,
     /// `uninstall_key_parent\<App ID>`，一個元件一個。
     reg_key: Vec<String>,
+    /// 本程式自己的資料夾（`data_dir`）。重新導向點從這層開始查。
+    data_dir: Comps,
+    /// 解除安裝資料夾 `<data_dir>\Uninstall\<App ID>`（ADR-0009）：只允許它直接底下的檔案。
+    uninstall_dir: Comps,
+}
+
+/// 解除安裝資料夾的上層名稱（在 `data_dir` 底下）。
+pub const UNINSTALL_DIR_NAME: &str = "Uninstall";
+
+/// 解除安裝資料夾：`<data_dir>\Uninstall\<App ID>`（ADR-0009），放 uninstall.exe 和日誌。
+/// 這裡不檢查 App ID；要動裡面的東西前一律先過 `AllowedRoots`。
+pub fn uninstall_dir(env: &Env, app_id: &str) -> PathBuf {
+    env.data_dir.join(UNINSTALL_DIR_NAME).join(app_id)
 }
 
 const BACKSLASH: u16 = b'\\' as u16;
@@ -345,8 +358,30 @@ impl AllowedRoots {
                 target: p.display().to_string(),
             })
         };
+        // App ID：要能當機碼名稱，也要能當資料夾名稱（解除安裝資料夾）。
+        let bad_app_id = app_id.is_empty()
+            || app_id == "."
+            || app_id == ".."
+            || app_id.contains(['\\', '/', '\0'])
+            || app_id.trim() != app_id;
+        if bad_app_id {
+            return Err(Reject {
+                rule: Rule::BadAppId,
+                target: app_id.to_string(),
+            });
+        }
+
         let install = norm(install_dir)?;
         let shortcut = norm(&env.start_menu_dir)?;
+        let data = norm(&env.data_dir)?;
+        let uninstall = norm(&uninstall_dir(env, app_id))?;
+        // App ID 經過正規化後必須還是剛好多兩層（Uninstall、App ID），不然就是寫法有問題。
+        if uninstall.len() != data.len() + 2 || !starts_with(&uninstall, &data) {
+            return Err(Reject {
+                rule: Rule::BadAppId,
+                target: app_id.to_string(),
+            });
+        }
 
         // 系統資料夾（拿不到的就略過），加上這個環境自己的幾個資料夾。
         let windows = known(&FOLDERID_Windows);
@@ -382,6 +417,26 @@ impl AllowedRoots {
         if starts_with(&install, &shortcut) || starts_with(&shortcut, &install) {
             return Err(forbid("開始功能表程式集", &install));
         }
+        // 也不能在本程式自己的資料夾底下（含解除安裝資料夾）；它的上層上面已經擋了。
+        if starts_with(&install, &data) {
+            return Err(forbid("本程式自己的資料夾", &install));
+        }
+
+        // 本程式自己的資料夾：不在 Windows 底下、不是系統資料夾本身、至少兩層。
+        if data.len() < 3 {
+            return Err(Reject {
+                rule: Rule::TooShallow,
+                target: display(&data),
+            });
+        }
+        if windows.as_ref().is_some_and(|w| starts_with(&data, w)) {
+            return Err(forbid("Windows 資料夾", &data));
+        }
+        for (dir, what) in &system {
+            if *what != "本程式自己的資料夾" && same(dir, &data) {
+                return Err(forbid(what, &data));
+            }
+        }
 
         // 捷徑資料夾：不在 Windows 底下、不是系統資料夾本身、不是磁碟機根目錄附近。
         if shortcut.len() < 3 {
@@ -400,17 +455,6 @@ impl AllowedRoots {
         }
 
         // 登錄表：uninstall_key_parent\<App ID>。
-        let bad_app_id = app_id.is_empty()
-            || app_id == "."
-            || app_id == ".."
-            || app_id.contains(['\\', '/', '\0'])
-            || app_id.trim() != app_id;
-        if bad_app_id {
-            return Err(Reject {
-                rule: Rule::BadAppId,
-                target: app_id.to_string(),
-            });
-        }
         let mut reg_key = split_key(&env.uninstall_key_parent).ok_or_else(|| Reject {
             rule: Rule::BadKey,
             target: env.uninstall_key_parent.clone(),
@@ -421,12 +465,53 @@ impl AllowedRoots {
             install_dir: install,
             shortcut_dir: shortcut,
             reg_key,
+            data_dir: data,
+            uninstall_dir: uninstall,
         })
     }
 
     /// 正規化後的安裝目錄。
     pub fn install_dir(&self) -> PathBuf {
         PathBuf::from(std::ffi::OsString::from_wide(&join(&self.install_dir)))
+    }
+
+    /// 正規化後的解除安裝資料夾。
+    pub fn uninstall_dir(&self) -> PathBuf {
+        PathBuf::from(std::ffi::OsString::from_wide(&join(&self.uninstall_dir)))
+    }
+
+    /// 解除安裝資料夾**直接底下**的檔案（uninstall.exe、日誌）：
+    /// 從本程式自己的資料夾往下每一層都不能是重新導向點。
+    pub fn check_in_uninstall_dir(&self, p: &Path) -> Result<(), Reject> {
+        let reject = |rule| Reject {
+            rule,
+            target: p.display().to_string(),
+        };
+        let c = normalize(p).map_err(reject)?;
+        if !starts_with(&c, &self.uninstall_dir) {
+            return Err(reject(Rule::OutsideRoots));
+        }
+        if c.len() == self.uninstall_dir.len() {
+            return Err(reject(Rule::IsRoot));
+        }
+        if c.len() != self.uninstall_dir.len() + 1 {
+            return Err(reject(Rule::OutsideRoots));
+        }
+        check_no_reparse(self.data_dir.len(), &c).map_err(reject)
+    }
+
+    /// 解除安裝資料夾本身能不能動（建它、空了刪它）：正規化後就是它，
+    /// 而且從本程式自己的資料夾往下都不是重新導向點。
+    pub fn check_is_uninstall_dir(&self, p: &Path) -> Result<(), Reject> {
+        let reject = |rule| Reject {
+            rule,
+            target: p.display().to_string(),
+        };
+        let c = normalize(p).map_err(reject)?;
+        if !same(&c, &self.uninstall_dir) {
+            return Err(reject(Rule::OutsideRoots));
+        }
+        check_no_reparse(self.data_dir.len(), &c).map_err(reject)
     }
 
     /// 本程式自己的解除安裝機碼（相對 HKCU）。
@@ -510,13 +595,25 @@ impl AllowedRoots {
 
     /// 依動作種類檢查，005 每一項還原前都呼叫這個：
     ///
-    /// - `create_file`、`create_dir`：只能在安裝目錄底下。
+    /// - `create_file`：安裝目錄底下，或解除安裝資料夾**直接底下**（uninstall.exe）。
+    /// - `create_dir`：只能在安裝目錄底下。
     /// - `create_shortcut`：只能是捷徑資料夾底下**直接一層**的 `.lnk`，
     ///   這樣改過的日誌最多也只能刪到開始功能表裡的捷徑。
     /// - 登錄表：`check_key`。
     pub fn check_op(&self, op: &Op) -> Result<(), Reject> {
         match op {
-            Op::CreateFile { path, .. } | Op::CreateDir { path } => self.check_in_install_dir(path),
+            Op::CreateFile { path, .. } => {
+                // 看起來在解除安裝資料夾裡就照那邊的規則（比較嚴），不然照安裝目錄。
+                let in_uninstall = normalize(path)
+                    .map(|c| starts_with(&c, &self.uninstall_dir))
+                    .unwrap_or(false);
+                if in_uninstall {
+                    self.check_in_uninstall_dir(path)
+                } else {
+                    self.check_in_install_dir(path)
+                }
+            }
+            Op::CreateDir { path } => self.check_in_install_dir(path),
             Op::CreateShortcut { path } => {
                 let c = self.check_under(path, &[&self.shortcut_dir])?;
                 let name = c.last().map(|n| String::from_utf16_lossy(n));

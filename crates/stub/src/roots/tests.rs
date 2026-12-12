@@ -449,3 +449,116 @@ fn 長路徑也查得到重新導向點() {
         Rule::ReparsePoint
     );
 }
+
+#[test]
+fn 解除安裝資料夾_只認直接底下的檔案() {
+    let r = roots();
+    let ud = format!(r"{LOCAL}\Data\Dew\Uninstall\{APP}");
+    assert_eq!(r.uninstall_dir(), PathBuf::from(&ud));
+    assert_eq!(uninstall_dir(&fake_env(), APP), PathBuf::from(&ud));
+    let file = |p: &str| Op::CreateFile {
+        path: PathBuf::from(p),
+        size: 0,
+        crc32: 0,
+    };
+
+    // 直接底下的檔案可以（大小寫不同也一樣）。
+    r.check_op(&file(&format!(r"{ud}\uninstall.exe"))).unwrap();
+    r.check_op(&file(&format!(
+        r"{LOCAL}\DATA\dew\UNINSTALL\{APP}\uninstall.exe"
+    )))
+    .unwrap();
+    r.check_in_uninstall_dir(Path::new(&format!(r"{ud}\uninstall-journal.jsonl")))
+        .unwrap();
+    r.check_is_uninstall_dir(Path::new(&ud)).unwrap();
+
+    let cases: &[(Op, Rule)] = &[
+        // 子資料夾裡的檔案
+        (file(&format!(r"{ud}\sub\a.exe")), Rule::OutsideRoots),
+        // 解除安裝資料夾本身
+        (file(&ud), Rule::IsRoot),
+        // 上層、本程式自己的資料夾裡別的東西、別的程式的解除安裝資料夾
+        (
+            file(&format!(r"{LOCAL}\Data\Dew\Uninstall\x.exe")),
+            Rule::OutsideRoots,
+        ),
+        (
+            file(&format!(r"{LOCAL}\Data\Dew\pending\{APP}.json")),
+            Rule::OutsideRoots,
+        ),
+        (
+            file(&format!(
+                r"{LOCAL}\Data\Dew\Uninstall\other.app\uninstall.exe"
+            )),
+            Rule::OutsideRoots,
+        ),
+        // 資料夾一律不行
+        (
+            Op::CreateDir {
+                path: PathBuf::from(format!(r"{ud}\sub")),
+            },
+            Rule::OutsideRoots,
+        ),
+        // 捷徑不行
+        (
+            Op::CreateShortcut {
+                path: PathBuf::from(format!(r"{ud}\Foo.lnk")),
+            },
+            Rule::OutsideRoots,
+        ),
+    ];
+    for (op, want) in cases {
+        assert_eq!(&rule_of(r.check_op(op)), want, "{op:?}");
+    }
+    // 安裝目錄的檢查不放行解除安裝資料夾。
+    assert_eq!(
+        rule_of(r.check_in_install_dir(Path::new(&format!(r"{ud}\uninstall.exe")))),
+        Rule::OutsideRoots
+    );
+    assert_eq!(
+        rule_of(r.check_is_uninstall_dir(Path::new(&format!(r"{LOCAL}\Data\Dew\Uninstall")))),
+        Rule::OutsideRoots
+    );
+}
+
+#[test]
+fn 安裝目錄不能在本程式自己的資料夾裡() {
+    let env = fake_env();
+    for dir in [
+        format!(r"{LOCAL}\Data\Dew\Uninstall\{APP}"),
+        format!(r"{LOCAL}\Data\Dew\Uninstall\{APP}\Foo"),
+        format!(r"{LOCAL}\Data\Dew\Foo"),
+        format!(r"{LOCAL}\Data\Dew"),
+        format!(r"{LOCAL}\Data"),
+    ] {
+        let err = AllowedRoots::for_run(&env, Path::new(&dir), APP).unwrap_err();
+        assert!(matches!(err.rule, Rule::ForbiddenRoot(_)), "{dir}：{err:?}");
+    }
+}
+
+#[test]
+fn 解除安裝資料夾被換成_junction_擋() {
+    let t = TestEnv::new();
+    let ud = uninstall_dir(&t.env, APP);
+    fs::create_dir_all(ud.parent().unwrap()).unwrap();
+    let elsewhere = t.root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    junction(&ud, &elsewhere);
+    let r = AllowedRoots::for_run(&t.env, &t.env.programs_dir.join("Foo"), APP).unwrap();
+    assert_eq!(rule_of(r.check_is_uninstall_dir(&ud)), Rule::ReparsePoint);
+    assert_eq!(
+        rule_of(r.check_in_uninstall_dir(&ud.join("uninstall.exe"))),
+        Rule::ReparsePoint
+    );
+    fs::remove_dir(&ud).unwrap();
+
+    // 上層 Uninstall 是 junction 也一樣擋。
+    let parent = ud.parent().unwrap().to_path_buf();
+    fs::remove_dir(&parent).unwrap();
+    junction(&parent, &elsewhere);
+    assert_eq!(
+        rule_of(r.check_in_uninstall_dir(&ud.join("uninstall.exe"))),
+        Rule::ReparsePoint
+    );
+    fs::remove_dir(&parent).unwrap();
+}
