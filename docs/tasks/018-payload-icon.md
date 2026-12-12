@@ -1,6 +1,6 @@
 # 018：清單裡放程式圖示
 
-- 狀態：進行中（負載那半完成，make_installer 的 --icon 還沒做）
+- 狀態：完成（負載那半 e7fafc1，make_installer 見本單最後一個 commit）
 - 危險區：是（讀的是外來檔案裡的資料，壞資料只能得到錯誤或預設圖示）
 - 建議模型：Opus
 - 審查：—（Opus 自己寫）
@@ -57,3 +57,11 @@ cargo test --locked
 - 不要做圓角（G3 連續曲率圓角）、縮放、裁切。那是打包工具的事（路線圖「之後」），空殼只負責把 PNG 畫出來。
 - 不要升負載格式版本號。
 - 不要碰畫面。
+
+## 結果（2026-12-13）
+
+- 清單多了可以省略的 `icon_png`（`Manifest.icon_png: Option<Vec<u8>>`）。base64 照 `journal/b64.rs` 同一套嚴格規則，放在 `manifest.rs` 裡，沒有加套件。檢查放在 `Manifest::validate`，所以讀和寫走同一套：字串才行（`null`、數字、陣列都算壞資料）、≤ 1 MB、PNG 簽名。base64 字串太長的話，解碼前就先擋掉。沒有圖示的時候，JSON 裡不寫這個欄位。
+- 測試：有和沒有圖示（含剛好 1 MB）都能來回；舊格式的清單手寫 JSON 讀得懂；九種壞資料讀取失敗；四種寫入拒絕而且沒寫出任何東西；有圖示的負載逐 byte 破壞，只會得到錯誤或正確的資料，讀得出來的圖示一定符合規則。
+- `make_installer`：`--icon <PNG>` 原封不動放進去。沒給就用 `SHDefExtractIconW` 從主程式挖 256 px 的圖示，再用 WIC 轉成 PNG。用到的 `windows` 功能在 019 都已經加了，`Cargo.toml` 沒改。現在會先檢查清單再建輸出檔，不合格不會留下寫一半的 exe。
+- 手動：Haze 0.2.0 不給 `--icon` → 清單裡有 256×256、帶透明的 PNG（20 KB），解出來就是 Haze 的圖示；`--icon` 給 PNG → 放進去的跟原檔一模一樣；給文字檔 → 擋下來，不建輸出檔。
+- 超出「要改的檔案」的地方：`crates/stub/src/env.rs` 裡測試用的清單補了一行 `icon_png: None`（清單多一個欄位就非補不可），`crates/payload/src/lib.rs` 多匯出 `MAX_ICON_LEN`、`PNG_SIGNATURE`。

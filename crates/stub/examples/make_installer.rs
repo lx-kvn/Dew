@@ -1,18 +1,87 @@
 //! 做安裝檔的小工具（手動測試用，不是正式的打包工具）。
 //!
 //! ```text
-//! make_installer <空殼 exe> <來源資料夾> <輸出 exe> <app_id> <app_name> <版本> <主程式相對路徑>
+//! make_installer [--icon <PNG 檔>] <空殼 exe> <來源資料夾> <輸出 exe> <app_id> <app_name> <版本> <主程式相對路徑>
 //! ```
 //!
 //! 把來源資料夾整個（遞迴、依路徑排序）打進負載，接在空殼 exe 後面。
 //! `app_id` 要是 32 個小寫十六進位字元；主程式相對路徑用 `/` 分隔。
 //! 安裝資料夾名取來源資料夾的名字（不是 ASCII 就用 `App`）。
+//!
+//! 程式圖示（任務單 018）：有給 `--icon` 就直接放那張 PNG；沒給就從主程式挖 256 px 的圖示
+//! 轉成 PNG，挖不到就不放（畫面會用一般的程式圖示）。轉 PNG 的程式只在這裡，空殼本體沒有。
 
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use payload::{FileEntry, Manifest};
+use windows::Win32::Foundation::S_OK;
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
+    IWICImagingFactory, WICBitmapEncoderNoCache,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    STREAM_SEEK_END, STREAM_SEEK_SET,
+};
+use windows::Win32::UI::Shell::{SHCreateMemStream, SHDefExtractIconW};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
+use windows::core::HSTRING;
+
+/// 從 exe 挖第一個圖示（256 px，exe 裡沒有那麼大的會被放大），用 WIC 轉成 PNG。
+/// 挖不到回傳 `Ok(None)`；挖到了但轉不成 PNG 是錯誤。
+fn icon_from_exe(exe: &Path) -> windows::core::Result<Option<Vec<u8>>> {
+    // SAFETY: 這支小工具只有一條執行緒，開頭初始化一次 COM；重複初始化會回 S_FALSE，不影響。
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    // SAFETY: 標準的 WIC 工廠建立方式，回傳的介面由 windows crate 管理參考計數。
+    let wic: IWICImagingFactory =
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
+
+    let path = HSTRING::from(exe.as_os_str());
+    let mut large = HICON::default();
+    // SAFETY: path 是以 0 結尾的字串、活到函式結束；large 是本函式的輸出變數，用完就 DestroyIcon。
+    let bitmap = unsafe {
+        let hr = SHDefExtractIconW(&path, 0, 0, Some(&mut large), None, 256);
+        if hr != S_OK || large.is_invalid() {
+            return Ok(None);
+        }
+        let bmp = wic.CreateBitmapFromHICON(large);
+        let _ = DestroyIcon(large);
+        bmp?
+    };
+
+    // SAFETY: 全部是 WIC／COM 介面呼叫，參數都是本函式擁有、活到呼叫結束的變數；
+    // 讀回 stream 時 buf 的長度就是傳給 Read 的長度。
+    unsafe {
+        let stream = SHCreateMemStream(None).ok_or_else(windows::core::Error::from_thread)?;
+        let enc = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        enc.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        enc.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+        let frame = frame.ok_or_else(windows::core::Error::empty)?;
+        frame.Initialize(None)?;
+        let (mut w, mut h) = (0, 0);
+        bitmap.GetSize(&mut w, &mut h)?;
+        frame.SetSize(w, h)?;
+        let mut format = GUID_WICPixelFormat32bppBGRA;
+        frame.SetPixelFormat(&mut format)?;
+        frame.WriteSource(&bitmap, std::ptr::null())?;
+        frame.Commit()?;
+        enc.Commit()?;
+
+        let mut len = 0u64;
+        stream.Seek(0, STREAM_SEEK_END, Some(&mut len))?;
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut buf = vec![0u8; len as usize];
+        let mut got = 0u32;
+        stream
+            .Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut got))
+            .ok()?;
+        buf.truncate(got as usize);
+        Ok(Some(buf))
+    }
+}
 
 fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> io::Result<()> {
     for e in fs::read_dir(dir)? {
@@ -53,9 +122,18 @@ impl io::Write for HasherWriter<'_> {
 }
 
 fn run() -> Result<(), String> {
-    let a: Vec<String> = std::env::args().skip(1).collect();
+    let mut a: Vec<String> = std::env::args().skip(1).collect();
+    let icon_arg = match a.iter().position(|x| x == "--icon") {
+        Some(i) if i + 1 < a.len() => {
+            let p = a.remove(i + 1);
+            a.remove(i);
+            Some(PathBuf::from(p))
+        }
+        Some(_) => return Err("--icon 後面要接 PNG 檔".into()),
+        None => None,
+    };
     if a.len() != 7 {
-        return Err("用法：make_installer <空殼 exe> <來源資料夾> <輸出 exe> <app_id> <app_name> <版本> <主程式相對路徑>".into());
+        return Err("用法：make_installer [--icon <PNG 檔>] <空殼 exe> <來源資料夾> <輸出 exe> <app_id> <app_name> <版本> <主程式相對路徑>".into());
     }
     let (stub, src, out) = (Path::new(&a[0]), Path::new(&a[1]), Path::new(&a[2]));
     let err = |what: &str, e: &dyn std::fmt::Display| format!("{what}：{e}");
@@ -78,6 +156,21 @@ fn run() -> Result<(), String> {
         .map(|n| n.to_string_lossy().into_owned())
         .filter(|n| n.is_ascii())
         .unwrap_or_else(|| "App".into());
+    let icon_png = match &icon_arg {
+        Some(p) => Some(fs::read(p).map_err(|e| err("讀 --icon 的圖失敗", &e))?),
+        None => {
+            let mut main = src.to_path_buf();
+            main.extend(a[6].split('/'));
+            let png = icon_from_exe(&main).map_err(|e| err("從主程式挖圖示失敗", &e))?;
+            if png.is_none() {
+                println!("主程式裡挖不到圖示，不放");
+            }
+            png
+        }
+    };
+    if let Some(png) = &icon_png {
+        println!("圖示：PNG {} bytes", png.len());
+    }
     let manifest = Manifest {
         app_id: a[3].clone(),
         app_name: a[4].clone(),
@@ -86,9 +179,11 @@ fn run() -> Result<(), String> {
         folder_name: folder,
         main_exe: a[6].clone(),
         files: entries,
-        icon_png: None,
+        icon_png,
     };
 
+    // 先檢查清單（含圖示），不合格就不建輸出檔，免得留下寫一半的 exe。
+    manifest.validate().map_err(|e| e.to_string())?;
     let mut f = File::create(out).map_err(|e| err("建立輸出檔失敗", &e))?;
     let stub_bytes = fs::read(stub).map_err(|e| err("讀空殼失敗", &e))?;
     io::Write::write_all(&mut f, &stub_bytes).map_err(|e| err("寫空殼失敗", &e))?;
