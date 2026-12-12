@@ -30,6 +30,11 @@ const BOX_W: f32 = 400.0;
 const LINE_H: f32 = 18.0;
 const BOX_PAD: f32 = 10.0;
 const BOX_MAX_LINES: f32 = 5.0;
+/// 結果符號彈出：從 POP_FROM 倍開始，damping < 1 讓它過頭一點（最大到 1.04 倍）再回來。
+/// 這是剛丟進去的東西「有了結果」，算是接續使用者的動作，所以給一點彈性；換頁本身還是淡入。
+const POP_FROM: f32 = 0.5;
+const POP_RESPONSE: f32 = 0.38;
+const POP_DAMPING: f32 = 0.62;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -171,6 +176,8 @@ pub struct Info {
     buttons: Vec<Btn>,
     box_h: Spring,
     scroll: Spring,
+    /// 結果符號（打勾、叉叉…）的大小：做完時從小彈出來，稍微過頭再回到原大小
+    pop: Spring,
 }
 
 impl Info {
@@ -189,6 +196,7 @@ impl Info {
             buttons,
             box_h: Spring::new(0.0, 0.3, 1.0),
             scroll: Spring::new(0.0, 0.2, 1.0),
+            pop: Spring::new(1.0, POP_RESPONSE, POP_DAMPING),
         };
         i.box_h.target = i.box_target();
         i.box_h.settle();
@@ -496,7 +504,9 @@ impl App {
                     || !d.lift.at_rest(0.002)
                     || !d.scale.at_rest(0.002)
             }
-            Page::Info(i) => !i.box_h.at_rest(0.3) || !i.scroll.at_rest(0.3),
+            Page::Info(i) => {
+                !i.box_h.at_rest(0.3) || !i.scroll.at_rest(0.3) || !i.pop.at_rest(0.002)
+            }
         }
     }
 
@@ -529,6 +539,7 @@ impl App {
             Page::Info(i) => {
                 i.box_h.run(dt, 0.3, instant);
                 i.scroll.run(dt, 0.3, instant);
+                i.pop.run(dt, 0.002, instant);
             }
             Page::Drag(d) => {
                 d.tgt.run(dt, 0.002, instant);
@@ -586,7 +597,11 @@ impl App {
             }
         }
         if let Some((m, f)) = finish {
-            let info = self.info_for(m, f);
+            let mut info = self.info_for(m, f);
+            // 減少動態時不縮放，只留換頁的淡入
+            if !self.reduced {
+                info.pop.x = POP_FROM;
+            }
             self.go_to(Page::Info(info));
         }
     }
@@ -1204,8 +1219,12 @@ impl App {
             Glyph::Bang => t.orange,
             Glyph::Info => t.accent,
         };
-        // SAFETY: 一般 Direct2D 呼叫
+        let ps = i.pop.x.max(0.0);
+        let mut old = Matrix3x2::identity();
+        // SAFETY: 一般 Direct2D 呼叫；符號畫完把轉換改回來
         unsafe {
+            g.rt.GetTransform(&mut old);
+            g.rt.SetTransform(&(Matrix3x2::scale_around(ps, ps, Vector2 { X: cx, Y: cy }) * old));
             g.rt.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: Vector2 { X: cx, Y: cy },
@@ -1251,6 +1270,7 @@ impl App {
                     g.rt.DrawLine(p(0.0, -2.0), p(0.0, 8.0), w, 2.5, &g.round);
                 }
             }
+            g.rt.SetTransform(&old);
         }
         self.text(
             g,
