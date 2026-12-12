@@ -83,26 +83,49 @@ function innerShadow(node, r, off, op, blend) {
   doc.executeCommand(DocumentCommand.createSetInnerShadowLayerEffect(Selection.create(doc, node), e));
 }
 
-// ---- 幾何：上寬下窄的圓筒，底部是跟桶口同方向的橢圓弧 ----
-const cx = 512, cyT = 196, rxT = 300, ryT = 64, LIP = 7;
+// ---- 幾何：轉出來的桶子，一圈一圈的圓疊起來 ----
+// 2026-12-13 使用者覺得跟 App 圖示並排太瘦（寬高比 0.73），照 macOS 的垃圾桶改胖：
+// 寬 ×1.15、整體 ×1.1；桶身上半段幾乎直、越往下越收；底部圓角大很多（約桶口寬的兩成）。
+const cx = 512, cyT = 150, rxT = 381, ryT = 80, LIP = 7;
 // 桶口的環：左右寬 RIM、前後厚 RIM_Y。照透視算前後只剩 5 px，縮到圖示大小就看不到，
 // 所以前後故意加厚；前後兩邊一樣厚。
 const rxO = rxT + LIP, ryO = ryT + 4, RIM = 24, RIM_Y = 12;
 const rxI = rxO - RIM, ryI = ryO - RIM_Y;
 const ringFill = () => grad([[0, [252, 252, 253]], [0.5, [228, 231, 235]], [1, [252, 252, 253]]], vGrad(cyT - ryO, cyT + ryO, cx));   // 桶口
-const cyB = 912, rxB = 224, ryB = 54;             // 桶底（約上緣 0.75 倍）
-const xAt = (y, side) => cx + side * lerp(rxT, rxB, (y - cyT) / (cyB - cyT));
-// 桶底的大圓角：真的桶子底部是一圈半徑 CR 的圓角。從斜上方看，底部輪廓就是
-// 「縮小的底面橢圓」往外推 CR 的距離，左右兩角變成半徑約 CR 的圓弧，最低點不變。
-const CR = 72;
-const rxF = rxB - CR, ryF = ryB * (rxF / rxB), cyF = cyB + ryB - ryF - CR;
-function bottomEdge(n = 120, lift = 0) {               // 從左到右
+// 桶子的側面輪廓（半徑對深度）：桶身從桶口 rxT 收到 rxB（約 0.8 倍），用 P 次方，上半段幾乎直、
+// 越往下收得越快；接著是半徑 CR 的大圓角，收到底面（半徑 rxF）。
+// 斜上方看，每一圈都是 ry = r × E 的橢圓；整個桶子的外形就是這些橢圓疊起來的外框。
+const E = ryT / rxT;
+const rxB = 305, HW = 630, P = 1.5, CR = 150;   // HW 再長，地上的影子會被畫布下緣切掉
+const cyB = cyT + HW, ryB = rxB * E;                  // 桶身直的部分到這裡為止
+const rxF = rxB - CR, ryF = rxF * E, cyF = cyB;       // 底面：中心在 cyF + CR（地面高度）
+const BOTTOM = cyF + CR + ryF;                        // 最低點
+const wallR = h => rxT - (rxT - rxB) * Math.pow(Math.min(1, Math.max(0, h / HW)), P);
+const xAt = (y, side) => cx + side * wallR(y - cyT);
+// 外框：每一圈橢圓取點，做凸包，留桶口中線以下那段（從左到右）
+const OUTLINE = (() => {
   const pts = [];
+  const ring = (h, r) => { for (let i = 0; i < 240; i++) { const t = (i / 240) * Math.PI * 2; pts.push([cx + r * Math.cos(t), cyT + h + r * E * Math.sin(t)]); } };
+  for (let i = 0; i <= 160; i++) { const h = (i / 160) * HW; ring(h, wallR(h)); }
+  for (let i = 1; i <= 90; i++) { const a = (i / 90) * Math.PI / 2; ring(HW + CR * Math.sin(a), rxB - CR + CR * Math.cos(a)); }
+  pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  // 下半個凸包（y 往下為正，所以「下面」是 y 大的那邊）
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [];
+  for (const p of pts) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) >= 0) lower.pop(); lower.push(p); }
+  const out = lower.filter(p => p[1] >= cyT - 0.5);
+  out[0] = [cx - rxT, cyT]; out[out.length - 1] = [cx + rxT, cyT];
+  return out;
+})();
+function bottomEdge(n = 120, lift = 0) {               // 從左到右，照長度平均取 n + 1 點
+  const L = [0];
+  for (let i = 1; i < OUTLINE.length; i++) L.push(L[i - 1] + Math.hypot(OUTLINE[i][0] - OUTLINE[i - 1][0], OUTLINE[i][1] - OUTLINE[i - 1][1]));
+  const pts = []; let j = 0;
   for (let i = 0; i <= n; i++) {
-    const t = Math.PI - (i / n) * Math.PI;
-    const ex = rxF * Math.cos(t), ey = ryF * Math.sin(t);
-    const nx = ryF * Math.cos(t), ny = rxF * Math.sin(t), nl = Math.hypot(nx, ny);
-    pts.push([cx + ex + CR * nx / nl, cyF + ey + CR * ny / nl - lift]);
+    const s = (i / n) * L[L.length - 1];
+    while (j < L.length - 2 && L[j + 1] < s) j++;
+    const t = (s - L[j]) / Math.max(1e-6, L[j + 1] - L[j]);
+    pts.push([lerp(OUTLINE[j][0], OUTLINE[j + 1][0], t), lerp(OUTLINE[j][1], OUTLINE[j + 1][1], t) - lift]);
   }
   return pts;
 }
@@ -198,20 +221,22 @@ const inside = add(ell(cx, cyT, rxI, ryI),
 // 後緣往下擋住光，在後壁上方留一條影子；半徑要大、淡一點，不然看起來很硬
 innerShadow(inside, 50, 20, 0.15, globalThis.DEW_MULTIPLY);
 // 後壁隔著霧面透出來的影子
-const back = [...ell(cx, cyT + 40, rxI - 20, ryI - 16, 0, Math.PI), ...ell(cx, cyB - 40, rxB - 40, ryB - 14, Math.PI, 0)];
+const back = [...ell(cx, cyT + 40, rxI - 20, ryI - 16, 0, Math.PI), ...ell(cx, cyF + CR - 60, rxF + 60, ryF, Math.PI, 0)];   // 下緣跟著桶底的圓角往下，不然桶身中間會透出一條橫線
 blur([add(back, solid(105, 112, 124, 80))], 30);
 
 // 3. 滿的：桶身裡面塞滿紙（隔著霧面會模糊看到）
 if (FULL) {
+  // 桶子變大，紙團跟著放大，縮成圖示時看起來一樣一團一團；桶口那堆（HS）放大少一點，才不會頂出畫布
+  const PS = 1.15, HS = 1.08;
   // 桶身裡的紙：格子狀排滿再錯開一點，整批一起模糊（隔著霧面）
   collect = [];
   // 桶身裡的紙：在桶身範圍裡隨機撒點，彼此保持一點距離（不排格子，看起來才不會重複），
   // 大小不一、隨機前後
   const spots = [];
-  for (let tries = 0; tries < 4000 && spots.length < 60; tries++) {
+  for (let tries = 0; tries < 4000 && spots.length < 80; tries++) {
     const y = lerp(cyT + 70, cyF + 30, rnd());
-    const l = xAt(y, -1) + 70, r = xAt(y, 1) - 70;
-    const x = lerp(l, r, rnd()), rr = lerp(42, 66, rnd());
+    const l = xAt(y, -1) + 70 * PS + 10, r = xAt(y, 1) - 70 * PS - 10;
+    const x = lerp(l, r, rnd()), rr = lerp(42, 66, rnd()) * PS;
     if (spots.every(q => Math.hypot(q.x - x, (q.y - y) * 1.15) > (q.r + rr) * 0.62)) spots.push({ x, y, r: rr });
   }
   track = [];
@@ -225,23 +250,24 @@ if (FULL) {
   const heap = [];
   const rows = 4;
   for (let j = 0; j < rows; j++) {
-    const fy = lerp(-0.75, 0.85, j / (rows - 1));              // 桶口橢圓裡的前後位置
+    const fy = lerp(-0.55, 0.85, j / (rows - 1));   // 後排不要太後面，不然會頂出畫布              // 桶口橢圓裡的前後位置
     const halfW = rxI * Math.sqrt(1 - fy * fy) - 40;
-    const n = Math.max(2, Math.round((halfW * 2) / 100));
+    const n = Math.max(2, Math.round((halfW * 2) / (100 * HS)));
     for (let k = 0; k < n; k++) {
       const fx = n === 1 ? 0 : lerp(-1, 1, k / (n - 1));
       const x = cx + fx * halfW + (rnd() - 0.5) * 40;
       const d = Math.min(1, Math.hypot(fx * halfW / rxI, fy));
       const base = cyT + fy * ryI;
-      heap.push({ x, y: base - 16 - 26 * (1 - d * d) + (rnd() - 0.5) * 16, key: base + (rnd() - 0.5) * 8, r: lerp(55, 72, rnd()) });
+      heap.push({ x, y: base - 16 - 26 * (1 - d * d) + (rnd() - 0.5) * 16, key: base + (rnd() - 0.5) * 8, r: lerp(55, 72, rnd()) * HS });
     }
   }
   // 上面一層
   for (let k = 0; k < 3; k++) {
     const fx = lerp(-0.4, 0.4, k / 2) + (rnd() - 0.5) * 0.15, fy = (rnd() - 0.5) * 0.5;
     const base = cyT + fy * ryI;
-    heap.push({ x: cx + fx * rxI, y: base - 54 - 10 * rnd(), key: base + 10, r: lerp(52, 62, rnd()) });
+    heap.push({ x: cx + fx * rxI, y: base - 36 - 10 * rnd(), key: base + 10, r: lerp(52, 62, rnd()) * HS });
   }
+  for (const h of heap) h.y = Math.max(h.y, h.r * 1.2 + 6);   // 紙團的尖角會超出 r 一點，整團要留在畫布裡
   heap.sort((a, b) => a.key - b.key);
   track = [];
   for (const h of heap) paper(h.x, h.y, h.r, false);
@@ -254,7 +280,7 @@ const body = [...ell(cx, cyT, rxO, ryO, 0, Math.PI), ...bottomEdge()];
 add(body, grad([[0, [192, 198, 206, 242]], [0.12, [224, 228, 233, 232]], [0.36, [250, 251, 252, 205]],
                 [0.62, [240, 242, 245, 205]], [0.88, [212, 216, 223, 232]], [1, [188, 194, 202, 242]]], hGrad(cx - rxT, cx + rxT, cyT)));
 // 縱向明暗：桶口下方被捲邊擋到一點光，底部稍暗
-add(body, grad([[0, [60, 66, 78, 69]], [0.14, [60, 66, 78, 0]], [0.75, [60, 66, 78, 0]], [0.93, [60, 66, 78, 26]], [1, [60, 66, 78, 10]]], vGrad(cyT, cyB + ryB, cx)));
+add(body, grad([[0, [60, 66, 78, 69]], [0.14, [60, 66, 78, 0]], [0.75, [60, 66, 78, 0]], [0.93, [60, 66, 78, 26]], [1, [60, 66, 78, 10]]], vGrad(cyT, BOTTOM, cx)));
 
 // 桶底的亮邊：底部往內收的圓角會接到光，讓邊緣跟地上的影子分開
 const base = [...bottomEdge(120, 0).reverse(), ...bottomEdge(120, 9).map(([x, y]) => [cx + (x - cx) * 0.985, y])];
