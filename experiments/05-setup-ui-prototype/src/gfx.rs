@@ -111,7 +111,6 @@ pub struct Fonts {
     pub msg: IDWriteTextFormat,
     pub button: IDWriteTextFormat,
     pub list: IDWriteTextFormat,
-    pub link: IDWriteTextFormat,
     pub toast: IDWriteTextFormat,
     /// 實際用到的字型（給 README 記錄）。
     pub family: String,
@@ -198,7 +197,6 @@ impl Fonts {
             msg: format(dw, text, 13.0, n, Align::Center, true, Some((21.0, 16.0)))?,
             button: format(dw, text, 13.0, n, Align::Center, false, None)?,
             list: format(dw, text, 12.0, n, Align::Leading, false, None)?,
-            link: format(dw, text, 12.0, n, Align::Center, false, None)?,
             toast: format(dw, text, 12.0, n, Align::Center, false, None)?,
             family: text.to_string(),
         })

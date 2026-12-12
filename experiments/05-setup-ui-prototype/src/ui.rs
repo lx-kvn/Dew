@@ -14,9 +14,12 @@ use crate::spring::Spring;
 pub const W: f32 = 600.0;
 pub const H: f32 = 420.0;
 pub const ICON: f32 = 90.0;
-const HOME: (f32, f32) = (170.0, 190.0);
-const TARGET: (f32, f32) = (430.0, 190.0);
-const CLOSE: (f32, f32) = (28.0, 28.0);
+const HOME: (f32, f32) = (170.0, 196.0);
+const TARGET: (f32, f32) = (430.0, 196.0);
+/// 關閉放右上角：Windows 的使用者習慣在那裡找關閉（熟悉感優先於照搬 macOS）
+const CLOSE: (f32, f32) = (W - 28.0, 28.0);
+/// 放手時用速度推算「會落在哪」（Apple 的捲動減速公式，減速率 0.998），往資料夾甩也算數
+const PROJECT_S: f32 = 0.998 / (1.0 - 0.998) / 1000.0;
 /// 命中判定往外撐幾 px（舊專案的值）。
 const HIT_TOLERANCE: f32 = 25.0;
 /// 靠近目的地時被拉過去（舊專案的值）。
@@ -59,7 +62,8 @@ pub enum Hit {
     Close,
     AppIcon,
     Button(usize),
-    Link,
+    /// 拖曳頁的目的地（滑上去會顯示安裝路徑）
+    Target,
     Box,
 }
 
@@ -85,6 +89,8 @@ pub struct Drag {
     ghost: Spring,
     bar_vis: Spring,
     bar: Spring,
+    /// 安裝路徑（滑到資料夾上、或拖曳中才出現）
+    path: Spring,
     grab: (f32, f32),
     samples: Vec<(Instant, f32, f32)>,
     hovering: bool,
@@ -106,6 +112,7 @@ impl Drag {
             ghost: Spring::new(0.0, 0.2, 1.0),
             bar_vis: Spring::new(0.0, 0.25, 1.0),
             bar: Spring::new(0.0, 0.25, 1.0),
+            path: Spring::new(0.0, 0.2, 1.0),
             grab: (0.0, 0.0),
             samples: Vec::new(),
             hovering: false,
@@ -160,9 +167,6 @@ pub struct Info {
     title: String,
     msg: String,
     lines: Vec<String>,
-    /// false：清單要按「詳細資訊」才打開
-    box_always: bool,
-    open: bool,
     buttons: Vec<Btn>,
     box_h: Spring,
     scroll: Spring,
@@ -174,7 +178,6 @@ impl Info {
         title: String,
         msg: String,
         lines: Vec<String>,
-        box_always: bool,
         buttons: Vec<Btn>,
     ) -> Self {
         let mut i = Self {
@@ -182,8 +185,6 @@ impl Info {
             title,
             msg,
             lines,
-            box_always,
-            open: false,
             buttons,
             box_h: Spring::new(0.0, 0.3, 1.0),
             scroll: Spring::new(0.0, 0.2, 1.0),
@@ -198,15 +199,11 @@ impl Info {
     }
 
     fn box_target(&self) -> f32 {
-        if self.lines.is_empty() || !(self.box_always || self.open) {
+        if self.lines.is_empty() {
             0.0
         } else {
             self.content_h().min(BOX_MAX_LINES * LINE_H + BOX_PAD * 2.0)
         }
-    }
-
-    fn has_link(&self) -> bool {
-        !self.box_always && !self.lines.is_empty()
     }
 
     fn max_scroll(&self) -> f32 {
@@ -226,7 +223,6 @@ struct InfoLayout {
     msg_h: f32,
     box_r: Option<D2D_RECT_F>,
     buttons: Vec<D2D_RECT_F>,
-    link: Option<D2D_RECT_F>,
 }
 
 fn btn(label: &str, act: Act, primary: bool) -> Btn {
@@ -259,6 +255,8 @@ pub struct App {
     pub work_ms: u32,
     pub hover: Hit,
     pub pressed: Option<Hit>,
+    /// 用 Tab 移到的按鈕；用滑鼠就清掉（焦點框只在用鍵盤時出現）
+    focus: Option<usize>,
     pub tracking: bool,
     toast: Option<(String, Instant)>,
     toast_a: Spring,
@@ -295,6 +293,7 @@ impl App {
             work_ms: 1500,
             hover: Hit::None,
             pressed: None,
+            focus: None,
             tracking: false,
             toast: None,
             toast_a: Spring::new(0.0, 0.2, 1.0),
@@ -319,6 +318,7 @@ impl App {
         self.fade.target = 1.0;
         self.hover = Hit::None;
         self.pressed = None;
+        self.focus = None;
     }
 
     pub fn show_toast(&mut self, s: &str) {
@@ -328,42 +328,39 @@ impl App {
 
     fn info_for(&self, mode: Mode, fail: Fail) -> Info {
         let n = &self.s.name;
+        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // 文字原則：標題只講結果，內文只放能幫上忙的資訊；按鈕用動詞；
+        // 用詞跟 Windows 繁中一致（開啟、關閉、解除安裝、檔案總管），程式名稱用「」。
         match (mode, fail) {
             (Mode::Install, Fail::None) => Info::new(
                 Glyph::Check,
-                format!("{n} 裝好了"),
-                "之後可以從開始功能表打開它。".into(),
+                format!("已安裝「{n}」"),
+                "可從「開始」功能表開啟。".into(),
                 vec![],
-                true,
                 vec![
-                    btn("完成", Act::Done, false),
-                    btn(&format!("打開 {n}"), Act::OpenApp, true),
+                    btn("關閉", Act::Done, false),
+                    btn("開啟", Act::OpenApp, true),
                 ],
             ),
             (Mode::Install, Fail::RolledBack) => Info::new(
                 Glyph::Cross,
-                "沒有裝成".into(),
-                "安裝到一半出了問題。已經全部收回來，電腦跟安裝前一樣。".into(),
-                vec!["寫入 Haze.exe 失敗：磁碟空間不足。（os error 112）".into()],
-                false,
-                vec![btn("完成", Act::Done, true)],
+                format!("無法安裝「{n}」"),
+                "磁碟空間不足。所有變更都已還原。".into(),
+                vec![],
+                vec![btn("關閉", Act::Done, true)],
             ),
             (Mode::Install, Fail::Incomplete) => Info::new(
                 Glyph::Bang,
-                "沒有裝成，也沒收乾淨".into(),
-                "下面這些刪不掉，下次打開這個安裝檔會再試一次。".into(),
-                vec![
-                    "Haze.exe（被別的程式佔用）".into(),
-                    "開始功能表的捷徑".into(),
-                ],
-                true,
-                vec![btn("完成", Act::Done, true)],
+                format!("無法安裝「{n}」"),
+                "下列項目無法移除，下次執行安裝程式時會再試一次。".into(),
+                lines(&["Haze.exe（使用中）", "「開始」功能表捷徑"]),
+                vec![btn("關閉", Act::Done, true)],
             ),
             (Mode::Uninstall, Fail::None) if self.kept => Info::new(
                 Glyph::Check,
-                format!("{n} 移除了"),
-                "下面這些是你改過的檔案，所以留著沒刪：".into(),
-                [
+                format!("已解除安裝「{n}」"),
+                "下列檔案修改過，因此保留：".into(),
+                lines(&[
                     "config\\settings.json",
                     "config\\keymap.json",
                     "logs\\2026-12-10.log",
@@ -371,31 +368,25 @@ impl App {
                     "logs\\2026-12-12.log",
                     "themes\\我的主題.toml",
                     "notes.txt",
-                ]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-                true,
+                ]),
                 vec![
-                    btn("打開資料夾", Act::OpenFolder, false),
-                    btn("完成", Act::Done, true),
+                    btn("在檔案總管中顯示", Act::OpenFolder, false),
+                    btn("關閉", Act::Done, true),
                 ],
             ),
             (Mode::Uninstall, Fail::None) => Info::new(
                 Glyph::Check,
-                format!("{n} 移除了"),
-                "檔案、捷徑和登錄資料都清掉了。".into(),
+                format!("已解除安裝「{n}」"),
+                String::new(),
                 vec![],
-                true,
-                vec![btn("完成", Act::Done, true)],
+                vec![btn("關閉", Act::Done, true)],
             ),
             (Mode::Uninstall, _) => Info::new(
                 Glyph::Bang,
-                "沒有移除乾淨".into(),
-                "下面這些刪不掉，可能還有程式在用它們。關掉之後再解除安裝一次就好。".into(),
-                vec!["Haze.exe（被別的程式佔用）".into()],
-                true,
-                vec![btn("完成", Act::Done, true)],
+                format!("無法完整解除安裝「{n}」"),
+                format!("下列檔案正在使用中。結束「{n}」後再解除安裝一次。"),
+                lines(&["Haze.exe"]),
+                vec![btn("關閉", Act::Done, true)],
             ),
         }
     }
@@ -404,20 +395,17 @@ impl App {
         let n = &self.s.name;
         Info::new(
             Glyph::Info,
-            format!("{n} 已經裝好了"),
-            format!(
-                "這台電腦已經有 {n} {}。要重新安裝的話，請先把它解除安裝。",
-                self.s.version
-            ),
+            format!("「{n}」{} 已安裝", self.s.version),
+            "若要重新安裝，請先解除安裝目前的版本。".into(),
             vec![],
-            true,
-            vec![btn("完成", Act::Done, true)],
+            vec![btn("關閉", Act::Done, true)],
         )
     }
 
     /// 數字鍵和截圖模式用：直接跳到某個畫面。
     pub fn scenario(&mut self, n: u32) {
         self.prev = None;
+        self.focus = None;
         self.fade.settle();
         self.hover = Hit::None;
         self.pressed = None;
@@ -462,6 +450,7 @@ impl App {
         d.scale.x = PICKUP;
         d.tgt.x = HOVER;
         d.ghost.x = 0.16;
+        d.path.x = 1.0;
         d.hovering = true;
         self.page = Page::Drag(d);
     }
@@ -477,13 +466,9 @@ impl App {
         self.page = Page::Drag(d);
     }
 
-    /// 截圖模式：打開詳細資訊。
-    pub fn shot_open_details(&mut self) {
-        if let Page::Info(i) = &mut self.page {
-            i.open = true;
-            i.box_h.target = i.box_target();
-            i.box_h.settle();
-        }
+    /// 截圖模式：用 Tab 把焦點移到第一個按鈕。
+    pub fn shot_focus(&mut self) {
+        self.tab();
     }
 
     // ---------- 動畫 ----------
@@ -503,6 +488,7 @@ impl App {
                     }
                 };
                 moving
+                    || !d.path.at_rest(0.002)
                     || !d.tgt.at_rest(0.002)
                     || !d.ghost.at_rest(0.002)
                     || !d.scale.at_rest(0.002)
@@ -543,6 +529,7 @@ impl App {
             }
             Page::Drag(d) => {
                 d.tgt.run(dt, 0.002, instant);
+                d.path.run(dt, 0.002, instant);
                 d.ghost.run(dt, 0.002, instant);
                 d.scale.run(dt, 0.002, instant);
                 d.bar_vis.run(dt, 0.002, instant);
@@ -636,6 +623,7 @@ impl App {
         d.scale.target = ABSORB;
         d.scale.response = 0.3;
         d.ghost.target = 0.16;
+        d.path.target = 0.0;
         self.start_work = Some((mode, fail, ms));
         self.last_tick = Instant::now();
     }
@@ -662,6 +650,12 @@ impl App {
                         return Hit::AppIcon;
                     }
                 }
+                if matches!(d.phase, Phase::Idle | Phase::Returning)
+                    && (x - TARGET.0).abs() < ICON / 2.0
+                    && (y - TARGET.1).abs() < ICON / 2.0
+                {
+                    return Hit::Target;
+                }
                 Hit::None
             }
             Page::Info(i) => {
@@ -670,11 +664,6 @@ impl App {
                     if inside(r, x, y) {
                         return Hit::Button(n);
                     }
-                }
-                if let Some(r) = &l.link
-                    && inside(r, x, y)
-                {
-                    return Hit::Link;
                 }
                 if let Some(r) = &l.box_r
                     && inside(r, x, y)
@@ -689,6 +678,7 @@ impl App {
     pub fn mouse_down(&mut self, x: f32, y: f32) -> bool {
         let h = self.hit(x, y);
         self.pressed = Some(h);
+        self.focus = None;
         if h == Hit::AppIcon
             && let Page::Drag(d) = &mut self.page
         {
@@ -699,6 +689,7 @@ impl App {
             d.scale.target = PICKUP;
             d.scale.response = 0.2;
             d.ghost.target = 0.16;
+            d.path.target = 1.0;
             d.x.v = 0.0;
             d.y.v = 0.0;
             self.last_tick = Instant::now();
@@ -710,7 +701,7 @@ impl App {
     pub fn mouse_move(&mut self, x: f32, y: f32) {
         let dragging = matches!(&self.page, Page::Drag(d) if d.phase == Phase::Dragging);
         if !dragging {
-            self.hover = self.hit(x, y);
+            self.set_hover(self.hit(x, y));
             return;
         }
         let Page::Drag(d) = &mut self.page else {
@@ -726,9 +717,20 @@ impl App {
         } else {
             0.0
         };
+        // 拖到視窗邊緣不是硬停，而是越拉越緊（橡皮筋）
         let disp = (
-            raw.0 + (TARGET.0 - raw.0) * k,
-            raw.1 + (TARGET.1 - raw.1) * k,
+            rubber(
+                raw.0 + (TARGET.0 - raw.0) * k,
+                ICON / 2.0,
+                W - ICON / 2.0,
+                W,
+            ),
+            rubber(
+                raw.1 + (TARGET.1 - raw.1) * k,
+                ICON / 2.0,
+                H - ICON / 2.0,
+                H,
+            ),
         );
         d.x.x = disp.0 - HOME.0;
         d.y.x = disp.1 - HOME.1;
@@ -755,7 +757,12 @@ impl App {
                     v = ((l.1 - f.1) / dt, (l.2 - f.2) / dt);
                 }
             }
-            if d.hovering && !cancelled {
+            let (px, py) = d.pos();
+            let landing = (px + v.0 * PROJECT_S, py + v.1 * PROJECT_S);
+            let reach = ICON + HIT_TOLERANCE;
+            let thrown =
+                (landing.0 - TARGET.0).abs() < reach && (landing.1 - TARGET.1).abs() < reach;
+            if (d.hovering || thrown) && !cancelled {
                 absorb = Some(v);
             } else {
                 // 彈回原位，手上的速度交給彈簧（拖曳和動畫之間沒有接縫）
@@ -768,6 +775,7 @@ impl App {
                 }
                 d.scale.target = 1.0;
                 d.tgt.target = 1.0;
+                d.path.target = 0.0;
                 d.hovering = false;
             }
             self.last_tick = Instant::now();
@@ -789,14 +797,6 @@ impl App {
     fn activate(&mut self, h: Hit) {
         match h {
             Hit::Close => self.quit = true,
-            Hit::Link => {
-                if let Page::Info(i) = &mut self.page {
-                    i.open = !i.open;
-                    i.box_h.target = i.box_target();
-                    i.scroll.target = 0.0;
-                    self.last_tick = Instant::now();
-                }
-            }
             Hit::Button(n) => {
                 let act = match &self.page {
                     Page::Info(i) => i.buttons.get(n).map(|b| b.act),
@@ -804,11 +804,11 @@ impl App {
                 };
                 match act {
                     Some(Act::Done) => {
-                        self.show_toast("雛形：正式版按「完成」會關掉視窗");
+                        self.show_toast("（雛形）正式版會關閉視窗");
                         self.go_to(Page::Drag(Drag::new(self.mode)));
                     }
-                    Some(Act::OpenApp) => self.show_toast("雛形：正式版這裡會打開程式並關掉視窗"),
-                    Some(Act::OpenFolder) => self.show_toast("雛形：正式版這裡會打開安裝資料夾"),
+                    Some(Act::OpenApp) => self.show_toast("（雛形）不會實際開啟"),
+                    Some(Act::OpenFolder) => self.show_toast("（雛形）不會實際開啟檔案總管"),
                     None => {}
                 }
             }
@@ -827,12 +827,12 @@ impl App {
         }
     }
 
-    /// Enter：拖曳頁等於拖進去；結果頁等於主要按鈕。
+    /// Enter：拖曳頁等於拖進去；結果頁按有焦點的按鈕，沒有就按主要按鈕。
     pub fn enter(&mut self) {
         match &self.page {
             Page::Drag(d) if d.phase == Phase::Idle => self.start_absorb((0.0, 0.0)),
             Page::Info(i) => {
-                if let Some(n) = i.buttons.iter().position(|b| b.primary) {
+                if let Some(n) = self.focus.or(i.buttons.iter().position(|b| b.primary)) {
                     self.activate(Hit::Button(n));
                 }
             }
@@ -840,27 +840,53 @@ impl App {
         }
     }
 
-    pub fn cursor_hand(&self) -> bool {
-        let dragging = matches!(&self.page, Page::Drag(d) if d.phase == Phase::Dragging);
-        dragging
-            || matches!(
-                self.hover,
-                Hit::AppIcon | Hit::Button(_) | Hit::Link | Hit::Close
-            )
+    /// 空白鍵：按有焦點的按鈕。
+    pub fn space(&mut self) {
+        if let Some(n) = self.focus {
+            self.activate(Hit::Button(n));
+        }
+    }
+
+    /// Tab：在結果頁的按鈕之間移動。
+    pub fn tab(&mut self) {
+        if self.prev.is_some() {
+            return;
+        }
+        if let Page::Info(i) = &self.page
+            && !i.buttons.is_empty()
+        {
+            self.focus = Some(self.focus.map_or(0, |n| (n + 1) % i.buttons.len()));
+        }
+    }
+
+    fn set_hover(&mut self, h: Hit) {
+        self.hover = h;
+        if let Page::Drag(d) = &mut self.page
+            && matches!(d.phase, Phase::Idle | Phase::Returning)
+        {
+            d.path.target = if h == Hit::Target { 1.0 } else { 0.0 };
+            self.last_tick = Instant::now();
+        }
+    }
+
+    pub fn mouse_leave(&mut self) {
+        self.tracking = false;
+        self.set_hover(Hit::None);
     }
 
     // ---------- 版面 ----------
 
     fn info_layout(&self, i: &Info) -> InfoLayout {
-        let (_, msg_h) = measure(&self.dw, &i.msg, &self.fonts.msg, BOX_W);
+        let msg_h = if i.msg.is_empty() {
+            -6.0
+        } else {
+            measure(&self.dw, &i.msg, &self.fonts.msg, BOX_W).1
+        };
         let title_h = 24.0;
         let bh = i.box_h.x.max(0.0);
         let mut h = 44.0 + 12.0 + title_h + 6.0 + msg_h + 20.0 + 32.0;
         if bh > 0.5 {
             h += bh + 16.0;
-        }
-        if i.has_link() {
-            h += 10.0 + 18.0;
         }
         // 視覺重心微微偏上
         let top = ((H - h) / 2.0 - 6.0).round();
@@ -891,16 +917,6 @@ impl App {
             buttons.push(rect(x, y, x + w, y + 32.0));
             x += w + gap;
         }
-        y += 32.0;
-        let link = i.has_link().then(|| {
-            let label = if i.open {
-                "隱藏詳細資訊"
-            } else {
-                "顯示詳細資訊"
-            };
-            let lw = measure(&self.dw, label, &self.fonts.link, 300.0).0 + 16.0;
-            rect((W - lw) / 2.0, y + 10.0, (W + lw) / 2.0, y + 28.0)
-        });
         InfoLayout {
             top,
             title_y,
@@ -908,7 +924,6 @@ impl App {
             msg_h,
             box_r,
             buttons,
-            link,
         }
     }
 
@@ -1066,23 +1081,22 @@ impl App {
         self.icon(g, tb, TARGET.0, TARGET.1, d.tgt.x, a);
         let ly = TARGET.1 + ICON / 2.0 + 12.0;
         let col = |cx: f32, y: f32, h: f32| rect(cx - 80.0, y, cx + 80.0, y + h);
-        let (tl, ts) = if install {
-            (
-                "安裝位置",
-                "C:\\Users\\x\\AppData\\Local\\Programs\\Haze".to_string(),
-            )
+        let tl = if install {
+            "安裝位置"
         } else {
-            ("資源回收筒", String::new())
+            "資源回收筒"
         };
         self.text(g, tl, &self.fonts.label, col(TARGET.0, ly, 20.0), t.text, a);
-        if !ts.is_empty() {
+        // 路徑平常收起來（畫面保持乾淨），滑到資料夾上或拖曳中才出現
+        let pa = d.path.x.clamp(0.0, 1.0) * a;
+        if install && pa > 0.002 {
             self.text(
                 g,
-                &ts,
+                "C:\\Users\\x\\AppData\\Local\\Programs\\Haze",
                 &self.fonts.sub,
-                col(TARGET.0, ly + 22.0, 16.0),
+                rect(TARGET.0 - 150.0, ly + 22.0, TARGET.0 + 150.0, ly + 38.0),
                 t.sub,
-                a,
+                pa,
             );
         }
 
@@ -1100,26 +1114,18 @@ impl App {
             g.rt.DrawLine(p(1.5, 7.5), p(9.0, 0.0), b, 2.0, &g.round);
         }
 
-        // 左欄：殘影、名稱、版本
+        // 左欄：殘影、名稱
         self.silhouette(g, t, g.app.as_ref(), HOME.0, HOME.1, d.ghost.x * a);
         self.text(g, n, &self.fonts.label, col(HOME.0, ly, 20.0), t.text, a);
-        self.text(
-            g,
-            &self.s.version,
-            &self.fonts.sub,
-            col(HOME.0, ly + 22.0, 16.0),
-            t.sub,
-            a,
-        );
 
         // 進度
         let bv = d.bar_vis.x.clamp(0.0, 1.0) * a;
         if bv > 0.002 {
             let y = 306.0;
             let s = if install {
-                format!("正在安裝 {n}…")
+                format!("正在安裝「{n}」…")
             } else {
-                format!("正在移除 {n}…")
+                format!("正在解除安裝「{n}」…")
             };
             self.text(
                 g,
@@ -1143,30 +1149,6 @@ impl App {
                     g.rt.FillRoundedRectangle(&rr(fill.max(4.0)), g.color(t.accent, bv));
                 }
             }
-        }
-
-        // 底下一行提示（取代舊專案的「建立桌面捷徑」勾選框）
-        let hint_a = a
-            * (1.0 - d.bar_vis.x.clamp(0.0, 1.0))
-            * if matches!(d.phase, Phase::Absorbing | Phase::Working) {
-                0.0
-            } else {
-                1.0
-            };
-        if hint_a > 0.002 {
-            let s = if install {
-                format!("把 {n} 拖進資料夾就會開始安裝")
-            } else {
-                format!("把 {n} 拖到資源回收筒就會解除安裝")
-            };
-            self.text(
-                g,
-                &s,
-                &self.fonts.sub,
-                rect(0.0, H - 40.0, W, H - 22.0),
-                t.sub,
-                hint_a,
-            );
         }
 
         // 拖著的圖示畫在最上面
@@ -1282,6 +1264,30 @@ impl App {
                     );
                     y += LINE_H;
                 }
+                // 捲動邊緣：還有內容的那一側淡出，不要把字硬切一半
+                let max = i.max_scroll();
+                if i.scroll.x > 0.5 {
+                    self.edge_fade(
+                        g,
+                        t.box_bg,
+                        a,
+                        r.left + 12.0,
+                        r.right - 12.0,
+                        r.top + 1.0,
+                        r.top + 1.0 + BOX_PAD + 8.0,
+                    );
+                }
+                if i.scroll.x < max - 0.5 {
+                    self.edge_fade(
+                        g,
+                        t.box_bg,
+                        a,
+                        r.left + 12.0,
+                        r.right - 12.0,
+                        r.bottom - 1.0,
+                        r.bottom - 1.0 - BOX_PAD - 8.0,
+                    );
+                }
                 g.rt.PopAxisAlignedClip();
                 // 捲動條：內容放不下才出現
                 let content = i.content_h();
@@ -1329,6 +1335,15 @@ impl App {
                     radiusY: 16.0,
                 };
                 g.rt.FillRoundedRectangle(&rr, g.color(fill, a));
+                // 鍵盤焦點：按鈕外面一圈強調色，跟 Windows／macOS 的焦點框一樣
+                if self.focus == Some(n) {
+                    let ring = D2D1_ROUNDED_RECT {
+                        rect: rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
+                        radiusX: 19.0,
+                        radiusY: 19.0,
+                    };
+                    g.rt.DrawRoundedRectangle(&ring, g.color(t.accent, a * 0.6), 2.0, None);
+                }
                 // 中文字型上下不對稱，往下補 1 px（舊專案量過偏上約 3 px）
                 self.text(
                     g,
@@ -1341,22 +1356,34 @@ impl App {
                 g.rt.SetTransform(&old);
             }
         }
+    }
 
-        if let Some(r) = l.link {
-            let hot = self.prev.is_none() && self.hover == Hit::Link;
-            let label = if i.open {
-                "隱藏詳細資訊"
-            } else {
-                "顯示詳細資訊"
+    /// 從 y0（實色）到 y1（透明）的漸層，蓋在清單邊緣。
+    #[allow(clippy::too_many_arguments)] // 只在清單捲動邊緣用兩次，拆成結構反而難讀
+    fn edge_fade(&self, g: &Gfx, c: D2D1_COLOR_F, a: f32, l: f32, r: f32, y0: f32, y1: f32) {
+        let stop = |position: f32, alpha: f32| D2D1_GRADIENT_STOP {
+            position,
+            color: D2D1_COLOR_F {
+                a: c.a * alpha * a,
+                ..c
+            },
+        };
+        // SAFETY: 一般 Direct2D 呼叫
+        unsafe {
+            let Ok(stops) = g.rt.CreateGradientStopCollection(
+                &[stop(0.0, 1.0), stop(1.0, 0.0)],
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) else {
+                return;
             };
-            self.text(
-                g,
-                label,
-                &self.fonts.link,
-                r,
-                if hot { t.text } else { t.sub },
-                a,
-            );
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 { X: 0.0, Y: y0 },
+                endPoint: Vector2 { X: 0.0, Y: y1 },
+            };
+            if let Ok(b) = g.rt.CreateLinearGradientBrush(&props, None, &stops) {
+                g.rt.FillRectangle(&rect(l, y0.min(y1), r, y0.max(y1)), &b);
+            }
         }
     }
 
@@ -1471,4 +1498,16 @@ impl App {
 
 fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+}
+
+/// 超出 [lo, hi] 的部分越拉越緊（Apple 的橡皮筋公式，係數 0.55）。
+fn rubber(v: f32, lo: f32, hi: f32, dim: f32) -> f32 {
+    let band = |o: f32| o * dim * 0.55 / (dim + 0.55 * o);
+    if v < lo {
+        lo - band(lo - v)
+    } else if v > hi {
+        hi + band(v - hi)
+    } else {
+        v
+    }
 }

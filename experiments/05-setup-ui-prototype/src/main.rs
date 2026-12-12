@@ -324,10 +324,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            with_app(|a| {
-                a.tracking = false;
-                a.hover = Hit::None;
-            });
+            with_app(|a| a.mouse_leave());
             invalidate(hwnd);
             LRESULT(0)
         }
@@ -375,6 +372,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             with_app(|a| match VIRTUAL_KEY(vk) {
                 VK_ESCAPE => a.quit = true,
                 VK_RETURN => a.enter(),
+                VK_TAB => a.tab(),
+                VK_SPACE => a.space(),
                 _ => {
                     if let Some(ch) = char::from_u32(vk as u32)
                         && ch.is_ascii_alphanumeric()
@@ -385,16 +384,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             });
             invalidate(hwnd);
             LRESULT(0)
-        }
-        WM_SETCURSOR if (lp.0 & 0xffff) as u32 == HTCLIENT => {
-            let hand = with_app(|a| a.cursor_hand()).unwrap_or(false);
-            // SAFETY: 系統內建游標
-            unsafe {
-                if let Ok(c) = LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }) {
-                    SetCursor(Some(c));
-                }
-            }
-            LRESULT(1)
         }
         WM_PROGRESS => {
             with_app(|a| a.work_progress(wp.0 as f32 / 1000.0));
@@ -558,9 +547,9 @@ fn main() -> Result<()> {
             work.top + (work.bottom - work.top - h) / 2,
         );
         let title = HSTRING::from(if args.uninstall {
-            "解除安裝 Haze"
+            "解除安裝「Haze」"
         } else {
-            "安裝 Haze"
+            "安裝「Haze」"
         });
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -712,9 +701,9 @@ fn shots(
             ("03-install-progress", |a| a.shot_working(Mode::Install)),
             ("04-install-done", |a| a.scenario(4)),
             ("05-install-failed", |a| a.scenario(5)),
-            ("06-install-failed-details", |a| {
-                a.scenario(5);
-                a.shot_open_details();
+            ("06-install-done-keyboard", |a| {
+                a.scenario(4);
+                a.shot_focus();
             }),
             ("07-install-incomplete", |a| a.scenario(6)),
             ("08-already-installed", |a| a.scenario(2)),
