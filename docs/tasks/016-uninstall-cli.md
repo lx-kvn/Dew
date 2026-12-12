@@ -101,4 +101,4 @@ Sonnet 實作，Opus 看過 diff、自己跑過四個指令。
 - 三種情況 `Temp` 都只剩一個 `Dew-<32 hex>\uninstall.exe`。再跑一次安裝檔（故意不給 `--install-to`，結束碼 2），開頭的清殘留都「刪掉 1 個」，`Temp` 變空的。
 - 留下的只有 `Data\Dew\Uninstall`、`Data\Dew\pending` 這兩層本程式自己的資料夾（ADR-0009，設計上不刪）和測試機碼底下預先建的 `Uninstall`。
 - 測完刪掉 `m016a`～`c` 機碼和測試資料夾，`HKCU\Software\DewTest` 底下是空的。
-- 防毒（015 要求用真正的 stub 再看一次）：等使用者看保護歷程記錄。
+- 防毒（015 要求用真正的 stub 再看一次）：使用者看了保護歷程記錄，手動測試那段時間（安裝、交棒、暫存那份拆、清殘留）沒有新紀錄。
