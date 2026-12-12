@@ -51,9 +51,19 @@ function add(pts, fill, stroke, weight) {
   doc.executeCommand(bld.createCommand(true, NodeChildType.Main));
   const node = doc.selection.nodes.first;
   if (collect) collect.push(node);
+  if (track) track.push(node);
   return node;
 }
 let collect = null;
+let track = null;   // 正在畫的這團紙的圖層，畫完會包成一個群組
+// 把幾個圖層包成群組並取名（紙團一團一個群組，方便在 Affinity 裡分開調）
+function group(nodes, name) {
+  const sel = Selection.createEmpty(doc); for (const n of nodes) sel.addNode(n);
+  doc.executeCommand(DocumentCommand.createGroupNodes(sel));
+  const g = doc.selection.nodes.first;
+  doc.executeCommand(DocumentCommand.createSetDescription(Selection.create(doc, g), name));
+  return g;
+}
 const solid = (r, g, b, a) => FillDescriptor.createSolid(RGBA8(r, g, b, a ?? 255));
 function ell(cx, cy, rx, ry, t0 = 0, t1 = Math.PI * 2, n = 160) {
   const pts = []; for (let i = 0; i <= n; i++) { const t = lerp(t0, t1, i / n); pts.push([cx + rx * Math.cos(t), cy + ry * Math.sin(t)]); } return pts;
@@ -113,6 +123,7 @@ function clipHalf(poly, ax, ay, nx, ny, keep) {
 }
 function area(poly) { let s = 0; for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; s += a[0] * b[1] - b[0] * a[1]; } return Math.abs(s / 2); }
 function paper(px, py, R, soft) {
+  const outer = track; track = [];
   const N = 26, rot = rnd() * Math.PI * 2, sy = lerp(0.74, 0.92, rnd());
   const edge = [];
   for (let i = 0; i < N; i++) {
@@ -158,13 +169,16 @@ function paper(px, py, R, soft) {
   }
   if (!soft) blur(facets, 2);
   add(edge, grad([[0, [255, 255, 255, 44]], [0.5, [255, 255, 255, 0]], [1, [70, 78, 92, soft ? 95 : 56]]], vGrad(py - R * sy, py + R * sy, px)));
+  const g = group(track, '紙團');
+  track = outer; if (track) track.push(g);
+  return g;
 }
 
 // 1. 地上的影子
 // 地上的影子：桶底是大圓角，影子也跟著收窄（不然圓角旁邊會空一塊），往前延伸一點。
 // 兩層：大而淡的一層往前擴散，貼著桶底的一層小而深一點，讓桶子「站」在地上。
-const sh = add(ell(cx, cyB + 34, rxF + CR * 0.8, ryB * 0.78), solid(20, 25, 35, 95)); blur([sh], 42);
-const shC = add(ell(cx, cyB + ryB - 20, rxF + CR * 0.55, 26), solid(20, 25, 35, 70)); blur([shC], 14);
+const sh = add(ell(cx, cyB + 36, rxF + CR * 1.05, ryB * 0.9), solid(20, 25, 35, 68)); blur([sh], 46);
+const shC = add(ell(cx, cyB + ryB - 20, rxF + CR * 0.7, 28), solid(20, 25, 35, 45)); blur([shC], 16);
 
 // 2. 桶口外圈（整圈）＋ 桶口內側
 // 整圈的環（後半圈露在外面；前半圈最後會再用同樣的漸層蓋一次，兩邊接起來沒有縫）
@@ -190,8 +204,11 @@ if (FULL) {
     const x = lerp(l, r, rnd()), rr = lerp(42, 66, rnd());
     if (spots.every(q => Math.hypot(q.x - x, (q.y - y) * 1.15) > (q.r + rr) * 0.62)) spots.push({ x, y, r: rr });
   }
+  track = [];
   for (const q of spots) paper(q.x, q.y, q.r, true);
   blur(collect, 6); collect = null;
+  const innerPapers = track; track = null;
+  group(innerPapers, '桶身裡的紙');
 
   // 桶口堆出來的紙：在桶口的橢圓裡排成一排一排（後面先畫），中間堆高，
   // 再在上面補一層，看起來是堆成小山，不會空出一大塊
@@ -216,7 +233,10 @@ if (FULL) {
     heap.push({ x: cx + fx * rxI, y: base - 54 - 10 * rnd(), key: base + 10, r: lerp(52, 62, rnd()) });
   }
   heap.sort((a, b) => a.key - b.key);
+  track = [];
   for (const h of heap) paper(h.x, h.y, h.r, false);
+  const heapPapers = track; track = null;
+  group(heapPapers, '桶口的紙團');
 }
 
 // 4. 霧面桶身（只有前面那一面：上緣是桶口橢圓的下半圈）
