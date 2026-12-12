@@ -1,7 +1,7 @@
 // 實驗 05 的資源回收筒圖示：在 Affinity 的「腳本」裡跑（Affinity MCP 的 execute_script）。
 // 先設 globalThis.DEW_FULL = true／false 再 require 這支檔案，會新開一份 1024 px、sRGB 的文件，
 // 畫完後在桌面的 Dew-icons-tmp 資料夾存成 trash_full／trash_empty 的 .png（512 px）和 .af。
-// 用 Affinity 腳本畫是因為資料夾也是 Affinity 畫的，兩個要同一個工具調。
+// globalThis.DEW_MULTIPLY 可以給一個「色彩增值」的混合模式（從 Affinity 裡現有的效果拿），沒給就用一般混合。
 const FULL = globalThis.DEW_FULL === true;
 const { Document, NewDocumentOptions, FileExportOptions, FileExportArea } = require('/document.js');
 const { AddChildNodesCommandBuilder, DocumentCommand } = require('/commands.js');
@@ -27,6 +27,15 @@ function poly(pts) {
   for (let i = 1; i < pts.length; i++) b.lineToXY(pts[i][0], pts[i][1]);
   b.close(); const p = PolyCurve.create(); p.addCurve(b.createCurve()); return p;
 }
+function polyN(list) {
+  const p = PolyCurve.create();
+  for (const pts of list) {
+    const b = CurveBuilder.create(); b.beginXY(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) b.lineToXY(pts[i][0], pts[i][1]);
+    b.close(); p.addCurve(b.createCurve());
+  }
+  return p;
+}
 function grad(stops, tr) {
   const g = Gradient.create(stops.map(([p, c]) => ({ colour: RGBA8(c[0], c[1], c[2], c[3] ?? 255), position: p })));
   return FillDescriptor.create(GradientFill.create(g, GradientFillType.Linear), false, tr, undefined, false);
@@ -34,7 +43,7 @@ function grad(stops, tr) {
 const hGrad = (x0, x1, y) => new Transform(x1 - x0, 0, x0, 0, x1 - x0, y);   // (0,0)->(1,0) maps to x0..x1
 const vGrad = (y0, y1, x) => new Transform(0, -(y1 - y0), x, y1 - y0, 0, y0); // (0,0)->(1,0) maps to y0..y1
 function add(pts, fill, stroke, weight) {
-  const def = PolyCurveNodeDefinition.create(poly(pts), fill,
+  const def = PolyCurveNodeDefinition.create(Array.isArray(pts[0][0]) ? polyN(pts) : poly(pts), fill,
     stroke ? FillDescriptor.createSolid(stroke) : FillDescriptor.createNone(),
     LineStyleDescriptor.createDefault(weight || 0), FillDescriptor.createNone());
   const bld = AddChildNodesCommandBuilder.create(); bld.addPolyCurveNode(def);
@@ -53,14 +62,22 @@ function blur(nodes, r) {
   const e = GaussianBlurLayerEffect.create(); e.enabled = true; e.radius = r; e.preserveAlpha = false;
   doc.executeCommand(DocumentCommand.createSetGaussianBlurLayerEffect(sel, e));
 }
-function innerShadow(node, r, off, op) {
+// 腳本裡的角度是弧度，π/2 才是往正下方偏移（介面上顯示 270°，兩邊的角度方向相反）。
+// 光從正上方來，全部陰影都往下。
+const DOWN = Math.PI / 2;
+function innerShadow(node, r, off, op, blend) {
   const e = InnerShadowLayerEffect.create(); e.enabled = true; e.colour = RGBA8(40, 45, 55, 255);
-  e.opacity = op; e.radius = r; e.offset = off; e.angle = 90; e.intensity = 0;
+  e.opacity = op; e.radius = r; e.offset = off; e.angle = DOWN; e.intensity = 0;
+  if (blend) e.blendMode = blend;
   doc.executeCommand(DocumentCommand.createSetInnerShadowLayerEffect(Selection.create(doc, node), e));
 }
 
 // ---- 幾何：上寬下窄的圓筒，底部是跟桶口同方向的橢圓弧 ----
-const cx = 512, cyT = 196, rxT = 300, ryT = 64, LIP = 7;   // 桶口
+const cx = 512, cyT = 196, rxT = 300, ryT = 64, LIP = 7;
+// 桶口的環：外圈和內圈等比例（同一個圓往內縮 RIM，透視後前後一樣薄、左右比較寬）
+const rxO = rxT + LIP, ryO = ryT + 4, RIM = 24;
+const rxI = rxO - RIM, ryI = ryO * (rxI / rxO);
+const ringFill = () => grad([[0, [252, 252, 253]], [0.5, [228, 231, 235]], [1, [252, 252, 253]]], vGrad(cyT - ryO, cyT + ryO, cx));   // 桶口
 const cyB = 912, rxB = 224, ryB = 54;             // 桶底（約上緣 0.75 倍）
 const xAt = (y, side) => cx + side * lerp(rxT, rxB, (y - cyT) / (cyB - cyT));
 
@@ -96,15 +113,17 @@ function paper(px, py, r) {
 }
 
 // 1. 地上的影子
-const sh = add(ell(cx, cyB + 14, 240, 34), solid(20, 25, 35, 110)); blur([sh], 22);
+const sh = add(ell(cx, cyB + 14, 240, 34), solid(20, 25, 35, 110)); blur([sh], 45);
 
 // 2. 桶口外圈（整圈）＋ 桶口內側
-add(ell(cx, cyT, rxT + LIP, ryT + 4), grad([[0, [252, 252, 253]], [1, [226, 229, 233]]], vGrad(cyT - ryT - 4, cyT + ryT + 4, cx)));
-const inside = add(ell(cx, cyT + 3, rxT - 22, ryT - 12),
-  grad([[0, [150, 156, 165]], [0.35, [196, 201, 208]], [1, [140, 146, 156]]], vGrad(cyT - ryT + 15, cyT + ryT - 9, cx)));
-innerShadow(inside, 16, 8, 0.6);
+// 整圈的環（後半圈露在外面；前半圈最後會再用同樣的漸層蓋一次，兩邊接起來沒有縫）
+add([ell(cx, cyT, rxO, ryO), ell(cx, cyT, rxI, ryI).reverse()], ringFill());
+const inside = add(ell(cx, cyT, rxI, ryI),
+  grad([[0, [186, 190, 197]], [0.45, [206, 209, 214]], [1, [220, 223, 227]]], vGrad(cyT - ryI, cyT + ryI, cx)));
+// 後緣往下擋住光，在後壁上方留一條柔和的影子
+innerShadow(inside, 26, 20, 0.35, globalThis.DEW_MULTIPLY);
 // 後壁隔著霧面透出來的影子
-const back = [...ell(cx, cyT + 40, rxT - 40, ryT - 20, 0, Math.PI), ...ell(cx, cyB - 40, rxB - 40, ryB - 14, Math.PI, 0)];
+const back = [...ell(cx, cyT + 40, rxI - 20, ryI - 16, 0, Math.PI), ...ell(cx, cyB - 40, rxB - 40, ryB - 14, Math.PI, 0)];
 blur([add(back, solid(105, 112, 124, 80))], 30);
 
 // 3. 滿的：桶身裡面塞滿紙（隔著霧面會模糊看到）
@@ -129,15 +148,16 @@ if (FULL) {
 }
 
 // 4. 霧面桶身（只有前面那一面：上緣是桶口橢圓的下半圈）
-const body = [...ell(cx, cyT, rxT + LIP - 1, ryT + 3, 0, Math.PI), ...ell(cx, cyB, rxB, ryB, Math.PI, 0)];
+const body = [...ell(cx, cyT, rxO, ryO, 0, Math.PI), ...ell(cx, cyB, rxB, ryB, Math.PI, 0)];
 add(body, grad([[0, [192, 198, 206, 242]], [0.12, [224, 228, 233, 232]], [0.36, [250, 251, 252, 205]],
                 [0.62, [240, 242, 245, 205]], [0.88, [212, 216, 223, 232]], [1, [188, 194, 202, 242]]], hGrad(cx - rxT, cx + rxT, cyT)));
 // 縱向明暗：桶口下方被捲邊擋到一點光，底部稍暗
 add(body, grad([[0, [60, 66, 78, 46]], [0.14, [60, 66, 78, 0]], [0.75, [60, 66, 78, 0]], [1, [60, 66, 78, 34]]], vGrad(cyT, cyB + ryB, cx)));
 
 // 5. 前緣捲邊（外圈下半 → 內圈下半）
-const lip = [...ell(cx, cyT, rxT + LIP, ryT + 4, 0, Math.PI), ...ell(cx, cyT + 3, rxT - 22, ryT - 12, Math.PI, 0)];
-add(lip, grad([[0, [255, 255, 255]], [0.6, [242, 244, 247]], [1, [222, 226, 231]]], vGrad(cyT, cyT + ryT + 4, cx)), RGBA8(200, 205, 212, 200), 1.2);
+// 前半圈和後半圈同一個漸層、同一組橢圓，接在一起看不出分界
+const lip = [...ell(cx, cyT, rxO, ryO, 0, Math.PI), ...ell(cx, cyT, rxI, ryI, Math.PI, 0)];
+add(lip, ringFill());
 
 const path = require('/application.js').app.userDesktopPath + '\\Dew-icons-tmp\\' + (FULL ? 'trash_full' : 'trash_empty');
 doc.export(path + '.png', FileExportOptions.createWithPresetName('PNG'), FileExportArea.createForWholeDocument(), { width: 512, height: 512 });

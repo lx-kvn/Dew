@@ -223,7 +223,6 @@ pub fn measure(dw: &IDWriteFactory, s: &str, f: &IDWriteTextFormat, max_w: f32) 
 /// 原始大小的圖示（App 256 px、其他 512 px），換 DPI 時再縮成需要的大小。
 pub struct IconSources {
     pub app: Option<IWICBitmap>,
-    /// 目前用的資料夾（`--slot` 換成有凹槽的那一版）
     pub folder: Option<IWICBitmap>,
     pub trash: Option<IWICBitmap>,
     pub trash_full: Option<IWICBitmap>,
@@ -255,7 +254,6 @@ fn stock_icon(wic: &IWICImagingFactory, id: SHSTOCKICONID) -> Option<IWICBitmap>
 
 /// 用 Affinity 畫好、匯出成 sRGB 的 PNG，直接編進 exe。
 const FOLDER_PLAIN: &[u8] = include_bytes!("../assets/folder_plain.png");
-const FOLDER_SLOT: &[u8] = include_bytes!("../assets/folder_slot.png");
 const TRASH_EMPTY: &[u8] = include_bytes!("../assets/trash_empty.png");
 const TRASH_FULL: &[u8] = include_bytes!("../assets/trash_full.png");
 
@@ -274,13 +272,13 @@ fn png(wic: &IWICImagingFactory, bytes: &'static [u8]) -> Option<IWICBitmap> {
 }
 
 impl IconSources {
-    pub fn load(wic: &IWICImagingFactory, app_icon: Option<&str>, slot: bool) -> Self {
+    pub fn load(wic: &IWICImagingFactory, app_icon: Option<&str>) -> Self {
         let app = app_icon
             .and_then(|p| icon_from_file(wic, PCWSTR(HSTRING::from(p).as_ptr()), 0))
             .or_else(|| stock_icon(wic, SIID_APPLICATION));
         Self {
             app,
-            folder: png(wic, if slot { FOLDER_SLOT } else { FOLDER_PLAIN }),
+            folder: png(wic, FOLDER_PLAIN),
             trash: png(wic, TRASH_EMPTY),
             trash_full: png(wic, TRASH_FULL),
         }
