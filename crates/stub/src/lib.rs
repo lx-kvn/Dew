@@ -9,3 +9,4 @@ pub mod product;
 pub mod role;
 pub mod roots;
 pub mod undo;
+pub mod uninstall;

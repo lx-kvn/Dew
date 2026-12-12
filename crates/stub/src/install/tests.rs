@@ -15,7 +15,7 @@ use super::*;
 use crate::env::testing::{TestEnv, fake_exe, manifest_for, write_installer};
 use crate::ops::registry::{open, read_value_in};
 
-const APP_ID: &str = "0123456789abcdef0123456789abcdef";
+pub(crate) const APP_ID: &str = "0123456789abcdef0123456789abcdef";
 const STUB_LEN: usize = 0x400;
 /// 全部的停靠點（`after_commit` 另外測，因為那時安裝已經完成）。
 const POINTS: [&str; 8] = [
@@ -29,15 +29,15 @@ const POINTS: [&str; 8] = [
     "before_commit",
 ];
 
-struct Setup {
-    t: TestEnv,
-    exe: PathBuf,
-    dir: PathBuf,
-    files: Vec<(String, Vec<u8>)>,
+pub(crate) struct Setup {
+    pub(crate) t: TestEnv,
+    pub(crate) exe: PathBuf,
+    pub(crate) dir: PathBuf,
+    pub(crate) files: Vec<(String, Vec<u8>)>,
 }
 
 impl Setup {
-    fn new() -> Setup {
+    pub(crate) fn new() -> Setup {
         let t = TestEnv::new();
         // 正式環境裡這兩個資料夾一定存在。
         fs::create_dir_all(&t.env.start_menu_dir).unwrap();
@@ -72,20 +72,20 @@ impl Setup {
         install_with(&self.t.env, &self.exe, &self.dir, hooks, &mut |_| {})
     }
 
-    fn plain(&self) -> Result<InstallReport, InstallError> {
+    pub(crate) fn plain(&self) -> Result<InstallReport, InstallError> {
         install(&self.t.env, &self.exe, &self.dir)
     }
 
-    fn marker(&self) -> bool {
+    pub(crate) fn marker(&self) -> bool {
         pending::exists(&self.t.env, APP_ID)
     }
 
     /// 解除安裝資料夾（ADR-0009）。
-    fn udir(&self) -> PathBuf {
+    pub(crate) fn udir(&self) -> PathBuf {
         uninstall_dir(&self.t.env, APP_ID)
     }
 
-    fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         format!(r"{}\{APP_ID}", self.t.env.uninstall_key_parent)
     }
 }
@@ -95,12 +95,12 @@ type RegTree = BTreeMap<String, BTreeMap<String, (u32, String)>>;
 /// 環境的樣子：資料夾裡的東西（不含本程式自己的資料夾）和整棵測試機碼。
 /// 值裡面的暫存根目錄換成 `<ROOT>`，讓不同環境可以比。
 #[derive(Debug, PartialEq, Eq)]
-struct Look {
+pub(crate) struct Look {
     fs: BTreeMap<String, Option<(u64, u32)>>,
     reg: RegTree,
 }
 
-fn look(s: &Setup) -> Look {
+pub(crate) fn look(s: &Setup) -> Look {
     let mut fs_map = BTreeMap::new();
     walk(&s.t.root, &s.t.root, &mut fs_map);
     let mut reg = RegTree::new();
@@ -234,7 +234,7 @@ fn reg_dword(key: &str, name: &str) -> Option<u32> {
 }
 
 /// 裝好之後該有的東西都在，而且標記不在、日誌最後一行是 run_commit。
-fn assert_installed(s: &Setup, report: &InstallReport) {
+pub(crate) fn assert_installed(s: &Setup, report: &InstallReport) {
     for (p, d) in &s.files {
         let mut path = s.dir.clone();
         path.extend(p.split('/'));
@@ -808,7 +808,7 @@ fn 安裝目錄只有程式本身的檔案() {
 }
 
 #[test]
-fn 解除安裝資料夾裡有日誌_機碼不在_也算裝過() {
+fn 解除安裝資料夾裡有沒_commit_的日誌_機碼不在_算裝過_不動() {
     let s = Setup::new();
     s.plain().unwrap();
     // 機碼拿掉（模擬解除安裝做到一半），日誌還在。
@@ -831,6 +831,12 @@ fn 解除安裝資料夾裡有日誌_機碼不在_也算裝過() {
         registry::delete_key_if_empty(&key).unwrap(),
         Outcome::Done
     ));
+    // 日誌拿掉最後的 run_commit：不是一次完整的安裝，不猜，不接著拆（任務單 013）。
+    let jp = s.udir().join(journal::FILE_NAME);
+    let text = fs::read_to_string(&jp).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.pop();
+    fs::write(&jp, lines.join("\n") + "\n").unwrap();
     let before = look(&s);
     let err = s.plain().unwrap_err();
     assert!(

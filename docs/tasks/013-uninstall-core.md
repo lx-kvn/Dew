@@ -1,6 +1,6 @@
 # 013：解除安裝核心
 
-- 狀態：待做
+- 狀態：完成（見 git log 中「feat(uninstall): 解除安裝核心」那筆）
 - 危險區：**是**（會刪檔案、資料夾、登錄表）
 - 建議模型：Opus
 - 審查：—（Opus 自己寫）
@@ -86,3 +86,17 @@ cargo test --locked
 - 不要刪 `kept_files`、`kept_dirs` 裡的東西，也不要做「連改過的也刪」的選項（待辦，ADR-0002）。
 - 不要做自我刪除、畫面、命令列（014～016）。
 - 不要遞迴刪資料夾。
+
+## 做完的紀錄
+
+Opus 自己寫。
+
+- `uninstall(env, journal)`：日誌要剛好一個已 commit 的 run；日誌位置用允許的根的 `check_in_uninstall_dir` 比（不分大小寫、擋重新導向點），檔名也要對。順序跟單子差一點：先用日誌裡的 App ID 建允許的根，再比日誌位置，因為比對要靠它。
+- 收尾順序：刪日誌 → 安裝目錄（我們建的、空了）→ 解除安裝資料夾（空了）。安裝目錄因為裡面還有東西沒刪，放進 `kept_dirs`。
+- 錯誤：`NoJournal`、`Journal`、`Mismatch`、`Roots` 都是什麼都沒動；`Incomplete`（帶報告）日誌留著；`Cleanup` 是項目都拆了、收尾失敗。
+- **跟單子不一樣**：安裝檔接手的條件不是「機碼不在」，是「設定裡看不到」= 機碼不在，**或機碼在但 DisplayName 已經拆掉**。倒著拆的時候 DisplayName 先拿掉、機碼最後才刪，中間停下來的話使用者在設定裡找不到它、安裝檔又說已經裝過，會卡死。測試把每個停下來的點都跑過：設定裡還看得到的點照舊 `AlreadyInstalled`，看不到的點都會接著拆完再裝。
+- 日誌沒 commit 或讀不懂：照舊當成裝過，不猜（010 的那個測試改成這種情況）。
+- 接著拆沒拆乾淨 → 新錯誤 `InstallError::PreviousUninstallIncomplete`，什麼都不裝、不寫標記。
+- 測試用的失敗點：`#[cfg(test)]` 的 `Hooks { stop_after }`，把 run 的 op 截到只剩最後 N 項再呼叫 `undo`，`undo` 本身沒改。
+- `install/tests.rs` 的 `Setup`、`look`、`assert_installed` 改成 `pub(crate)` 給這裡用。
+- 測試 10 個：正常拆、改過的檔案、自己加的檔案、整個安裝資料夾被刪掉、檔案被鎖住再重跑、跑兩次、5 種日誌不對（兩個 run、沒 commit、搬到別處、名字不對、安裝目錄改成 `C:\Windows`）、拆到一半重跑（N 從 0 到全部）、拆到一半直接跑安裝檔（同上，結果跟全新安裝比）、接著拆沒拆乾淨不裝。stub 全部 110 個。

@@ -39,9 +39,10 @@ use crate::roots::{AllowedRoots, Reject, uninstall_dir};
 use crate::undo::{
     Mode, Outcome, Report, remove_install_dir_if_ours, remove_uninstall_dir_if_empty, undo,
 };
+use crate::uninstall::{self, UninstallError};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// 手動測試用的機碼一定要在這個前綴底下。
 pub const TEST_REG_PREFIX: &str = r"Software\DewTest\";
@@ -80,6 +81,8 @@ pub enum InstallError {
     PreviousCleanupIncomplete { report: Report },
     /// 已經裝過同一個程式（M1 直接擋）。
     AlreadyInstalled { version: Option<String> },
+    /// 上次解除安裝沒做完，這次接著收也沒收乾淨：不裝。
+    PreviousUninstallIncomplete(UninstallError),
     /// 安裝目錄不被允許。
     Roots(Reject),
     /// 安裝目錄已經存在而且不是空的（或根本不是資料夾）。
@@ -119,6 +122,9 @@ impl fmt::Display for InstallError {
                 Some(v) => write!(f, "這個程式已經安裝了（版本 {v}）"),
                 None => f.write_str("這個程式已經安裝了"),
             },
+            Self::PreviousUninstallIncomplete(e) => {
+                write!(f, "上次解除安裝沒做完，接著收拾也沒成功：{e}")
+            }
             Self::Roots(r) => write!(f, "安裝位置不被允許：{r}"),
             Self::DirNotEmpty { path } => {
                 write!(f, "安裝資料夾不是空的或不是資料夾：{}", path.display())
@@ -268,6 +274,11 @@ pub fn install_logged(
     install_with(env, exe, install_dir, &Hooks::default(), log)
 }
 
+/// 日誌是不是剛好一次已經 commit 的安裝。
+fn is_finished_install(journal_path: &Path) -> bool {
+    matches!(journal::read(journal_path), Ok(runs) if runs.len() == 1 && runs[0].committed)
+}
+
 fn install_with(
     env: &Env,
     exe: &Path,
@@ -294,6 +305,29 @@ fn install_with(
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => return Err(step("檢查是否已經安裝")(e)),
     };
+    // 「設定 → 應用程式」看不到它（機碼不在，或 DisplayName 已經拆掉）、日誌卻是完整的一次安裝：
+    // 上次解除安裝拆到登錄表之後停了（任務單 013），先接著收完。
+    // 日誌沒 commit 或讀不懂就照舊當成裝過，不猜。
+    let listed = key_there
+        && registry::read_value(&uninstall_key, "DisplayName")
+            .map_err(step("檢查是否已經安裝"))?
+            .is_some();
+    let (key_there, journal_there) =
+        if !listed && journal_there && is_finished_install(&journal_path) {
+            log("上次解除安裝沒做完，先接著收拾");
+            let done = uninstall::uninstall(env, &journal_path)
+                .map_err(InstallError::PreviousUninstallIncomplete)?;
+            log(&format!(
+                "收拾完了（留下 {} 個改過的檔案、{} 個資料夾）",
+                done.kept_files.len(),
+                done.kept_dirs.len()
+            ));
+            let key_there =
+                registry::key_exists(&uninstall_key).map_err(step("檢查是否已經安裝"))?;
+            (key_there, false)
+        } else {
+            (key_there, journal_there)
+        };
     if key_there || journal_there {
         let version = if key_there {
             installed_version(&uninstall_key)

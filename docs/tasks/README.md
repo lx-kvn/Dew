@@ -27,7 +27,7 @@
 | [010](010-uninstall-folder.md) | uninstall.exe 和日誌搬到解除安裝資料夾 | 是 | Opus | — | 完成 |
 | [011](011-dll-search-lockdown.md) | 鎖住 DLL 的載入位置 | 否 | Sonnet | Opus | 待做 |
 | [012](012-role-detection.md) | 程式自己判斷是安裝還是解除安裝 | 否 | Sonnet | Opus 看一眼 | 完成 |
-| [013](013-uninstall-core.md) | 解除安裝核心 | 是 | Opus | — | 待做 |
+| [013](013-uninstall-core.md) | 解除安裝核心 | 是 | Opus | — | 完成 |
 | [014](014-self-delete-experiment.md) | 實驗：自我刪除怎麼做才不留垃圾 | — | Opus | — | 待做 |
 | [015](015-self-delete.md) | 解除安裝時刪掉自己 | 是 | Opus | — | 待做（規格等 014） |
 | [016](016-uninstall-cli.md) | 命令列接上解除安裝、裝完再拆的整合測試 | 否 | Sonnet | Opus | 待做 |
