@@ -12,7 +12,9 @@ mod write;
 
 pub use error::PayloadError;
 pub use format::{Codec, HEADER_LEN, MAGIC, MAX_MANIFEST_LEN, VERSION};
-pub use manifest::{FileEntry, MAX_COMPONENT_LEN, MAX_PATH_LEN, Manifest};
+pub use manifest::{
+    FileEntry, MAX_COMPONENT_LEN, MAX_ICON_LEN, MAX_PATH_LEN, Manifest, PNG_SIGNATURE,
+};
 pub use read::{EntryReader, FileReader, NextFile, Payload, open};
 pub use write::{WriteOptions, write_payload, write_payload_with};
 

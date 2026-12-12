@@ -49,6 +49,7 @@ fn manifest_for(files: &[(&str, &[u8])]) -> Manifest {
                 crc32: crc32fast::hash(d),
             })
             .collect(),
+        icon_png: None,
     }
 }
 
@@ -555,7 +556,11 @@ fn 檔頭記的長度超出檔案() {
 
 /// 結果只能是錯誤，或是跟原本一模一樣的檔案內容。
 fn check_mutant(bytes: &[u8], original: &[(&str, &[u8])]) {
-    if let Ok(Some((_, got))) = read_all(bytes) {
+    if let Ok(Some((m, got))) = read_all(bytes) {
+        // 讀得出來的圖示一定符合規則。
+        if let Some(icon) = &m.icon_png {
+            assert!(icon.len() <= MAX_ICON_LEN && icon.starts_with(&PNG_SIGNATURE));
+        }
         assert_eq!(got.len(), original.len());
         for ((_, d), (_, gd)) in original.iter().zip(&got) {
             assert_eq!(*d, gd.as_slice());
@@ -696,4 +701,181 @@ fn 錯誤從_io_error_拆回原型別() {
     assert!(matches!(PayloadError::from(e), PayloadError::ManifestCrc));
     let e = std::io::Error::other("x");
     assert!(matches!(PayloadError::from(e), PayloadError::Io(_)));
+}
+
+// ---------- 程式圖示（任務單 018） ----------
+
+/// 一張小小的假 PNG：簽名＋一些資料（只檢查簽名，不解碼）。
+fn fake_png(len: usize) -> Vec<u8> {
+    let mut v = PNG_SIGNATURE.to_vec();
+    v.extend((0..len.saturating_sub(8)).map(|i| (i * 7 % 256) as u8));
+    v.truncate(len.max(8));
+    v
+}
+
+fn with_icon(files: &[(&str, &[u8])], icon: Option<Vec<u8>>) -> Manifest {
+    Manifest {
+        icon_png: icon,
+        ..manifest_for(files)
+    }
+}
+
+fn build_manifest(m: &Manifest, files: &[(&str, &[u8])], opts: &WriteOptions) -> Vec<u8> {
+    let mut c = Cursor::new(fake_exe(None));
+    c.seek(SeekFrom::End(0)).unwrap();
+    write_payload_with(&mut c, m, files.iter().map(|f| f.1), opts).unwrap();
+    c.into_inner()
+}
+
+/// 清單 JSON 直接寫字串，不經過檢查（做壞資料、舊格式用）。
+fn build_raw_json(json: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let m = manifest_for(files);
+    let mut c = Cursor::new(fake_exe(None));
+    c.seek(SeekFrom::End(0)).unwrap();
+    write_unchecked(
+        &mut c,
+        &m,
+        json.as_bytes(),
+        files.iter().map(|f| f.1),
+        &plain(),
+    )
+    .unwrap();
+    c.into_inner()
+}
+
+/// 把 `icon_png` 換成任意 JSON 值。
+fn json_with_icon(files: &[(&str, &[u8])], icon_json: &str) -> String {
+    let mut v = serde_json::to_value(manifest_for(files)).unwrap();
+    v["icon_png"] = serde_json::from_str(icon_json).unwrap();
+    v.to_string()
+}
+
+#[test]
+fn 圖示_有跟沒有都能來回() {
+    let files = sample_files();
+    for icon in [
+        None,
+        Some(fake_png(8)),
+        Some(fake_png(5000)),
+        Some(fake_png(MAX_ICON_LEN)),
+    ] {
+        let m = with_icon(&files, icon);
+        for opts in [xz_fast(), plain()] {
+            let bytes = build_manifest(&m, &files, &opts);
+            let (got, data) = read_all(&bytes).unwrap().unwrap();
+            assert_eq!(got, m);
+            assert_eq!(data.len(), files.len());
+        }
+    }
+}
+
+#[test]
+fn 圖示_沒有的時候_json_裡不寫這個欄位() {
+    let json = serde_json::to_string(&manifest_for(&sample_files())).unwrap();
+    assert!(!json.contains("icon_png"), "{json}");
+    let json = serde_json::to_string(&with_icon(&sample_files(), Some(fake_png(20)))).unwrap();
+    assert!(json.contains(r#""icon_png":"iVBORw0KGgo"#), "{json}");
+}
+
+#[test]
+fn 圖示_舊的清單沒有這個欄位_照樣讀得懂() {
+    let files = sample_files();
+    // 照 v1 一開始的樣子手寫，沒有 icon_png。
+    let entries: Vec<String> = files
+        .iter()
+        .map(|(p, d)| {
+            format!(
+                r#"{{"path":{},"size":{},"crc32":"{:08x}"}}"#,
+                serde_json::to_string(p).unwrap(),
+                d.len(),
+                crc32fast::hash(d)
+            )
+        })
+        .collect();
+    let json = format!(
+        r#"{{"app_id":"0123456789abcdef0123456789abcdef","app_name":"測試程式","app_version":"1.2.3","folder_name":"TestApp","main_exe":"app.exe","files":[{}]}}"#,
+        entries.join(",")
+    );
+    let (m, _) = read_all(&build_raw_json(&json, &files)).unwrap().unwrap();
+    assert_eq!(m, manifest_for(&files));
+    assert_eq!(m.icon_png, None);
+}
+
+#[test]
+fn 圖示_壞資料_讀取失敗() {
+    let files = sample_files();
+    let too_big = b64_of(&fake_png(MAX_ICON_LEN + 1));
+    let not_png = b64_of(b"GIF89a-not-a-png");
+    let cases = [
+        ("base64 壞掉", r#""iVBORw0KGgo!""#.to_string()),
+        ("長度不是 4 的倍數", r#""iVBORw0KGgoAA""#.to_string()),
+        ("多出來的位元不是 0", r#""iVBORw0KGgp=""#.to_string()),
+        ("空字串", r#""""#.to_string()),
+        ("超過 1 MB", format!(r#""{too_big}""#)),
+        ("不是 PNG", format!(r#""{not_png}""#)),
+        ("null", "null".to_string()),
+        ("數字", "123".to_string()),
+        ("陣列", "[137,80,78,71]".to_string()),
+    ];
+    for (what, icon) in cases {
+        let json = json_with_icon(&files, &icon);
+        let r = read_all(&build_raw_json(&json, &files));
+        assert!(
+            matches!(r, Err(PayloadError::ManifestInvalid(_))),
+            "{what}：{r:?}"
+        );
+    }
+}
+
+#[test]
+fn 圖示_壞資料_寫入也拒絕() {
+    let files = sample_files();
+    for (what, icon) in [
+        ("空的", Vec::new()),
+        ("不是 PNG", b"GIF89a-not-a-png".to_vec()),
+        ("只差一個 byte 的簽名", {
+            let mut v = fake_png(100);
+            v[1] = b'p';
+            v
+        }),
+        ("超過 1 MB", fake_png(MAX_ICON_LEN + 1)),
+    ] {
+        let m = with_icon(&files, Some(icon));
+        let mut c = Cursor::new(Vec::new());
+        let r = write_payload_with(&mut c, &m, files.iter().map(|f| f.1), &plain());
+        assert!(
+            matches!(r, Err(PayloadError::ManifestInvalid(_))),
+            "{what}：{r:?}"
+        );
+        assert!(c.into_inner().is_empty(), "{what}：拒絕時不該寫出任何東西");
+    }
+}
+
+fn b64_of(data: &[u8]) -> String {
+    crate::manifest::b64::encode(data)
+}
+
+#[test]
+fn 破壞_有圖示的負載_逐_byte_改掉() {
+    let files = sample_files();
+    let m = with_icon(&files, Some(fake_png(48)));
+    for opts in [xz_fast(), plain()] {
+        let good = build_manifest(&m, &files, &opts);
+        let stub = STUB_LEN as usize;
+        let manifest_len =
+            u32::from_le_bytes(good[stub + 16..stub + 20].try_into().unwrap()) as usize;
+        let data_at = stub + HEADER_LEN + manifest_len;
+        for i in stub..good.len() {
+            for flip in [0xFFu8, 0x01, 0x80] {
+                let mut x = good.clone();
+                x[i] ^= flip;
+                check_mutant(&x, &files);
+                if (stub + HEADER_LEN..data_at).contains(&i) {
+                    let crc = crc32fast::hash(&x[stub + HEADER_LEN..data_at]);
+                    x[stub + 20..stub + 24].copy_from_slice(&crc.to_le_bytes());
+                    check_mutant(&x, &files);
+                }
+            }
+        }
+    }
 }

@@ -216,6 +216,7 @@ pub mod testing {
                     crc32: crc32fast::hash(d),
                 })
                 .collect(),
+            icon_png: None,
         }
     }
 

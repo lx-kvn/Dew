@@ -12,6 +12,10 @@ use crate::PayloadError;
 pub const MAX_COMPONENT_LEN: usize = 255;
 /// 整個相對路徑的長度上限（UTF-16 字元數）。
 pub const MAX_PATH_LEN: usize = 400;
+/// 程式圖示 PNG 的大小上限（解開 base64 之後）。
+pub const MAX_ICON_LEN: usize = 1 << 20;
+/// PNG 檔開頭一定是這 8 bytes。
+pub const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -29,6 +33,91 @@ pub struct Manifest {
     pub main_exe: String,
     /// 依資料區的順序排列。
     pub files: Vec<FileEntry>,
+    /// 程式圖示：一張 PNG 檔的內容，JSON 裡用 base64 寫。可以省略，省略時畫面用一般的程式圖示
+    /// （2026-12-13，任務單 018）。舊的安裝檔沒有這個欄位，照樣讀得懂。
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "icon_b64")]
+    pub icon_png: Option<Vec<u8>>,
+}
+
+/// `icon_png` 的 base64。有寫就一定要是字串（`null` 也算壞資料），長度先擋再解，不白配記憶體。
+mod icon_b64 {
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::{MAX_ICON_LEN, b64};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(bytes) => s.serialize_str(&b64::encode(bytes)),
+            // 有 skip_serializing_if，不會走到這裡。
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        let s = String::deserialize(d)?;
+        if s.len() > MAX_ICON_LEN.div_ceil(3) * 4 {
+            return Err(D::Error::custom("icon_png 太大"));
+        }
+        b64::decode(&s)
+            .map(Some)
+            .ok_or_else(|| D::Error::custom("icon_png 不是合法的 base64"))
+    }
+}
+
+/// 標準 base64（有 `=` 補齊）。跟 `stub` 的 `journal/b64.rs` 同一套規則；只有圖示用得到，不另外加套件。
+pub(crate) mod b64 {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    pub fn encode(data: &[u8]) -> String {
+        let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+        for chunk in data.chunks(3) {
+            let b = [
+                chunk[0],
+                *chunk.get(1).unwrap_or(&0),
+                *chunk.get(2).unwrap_or(&0),
+            ];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(ALPHABET[(n >> (18 - 6 * i) & 0x3F) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    /// 嚴格解碼：長度要是 4 的倍數、只能有標準字元、`=` 只能在最後、多出來的位元要是 0。
+    pub fn decode(s: &str) -> Option<Vec<u8>> {
+        let s = s.as_bytes();
+        if !s.len().is_multiple_of(4) {
+            return None;
+        }
+        let value = |c: u8| ALPHABET.iter().position(|&a| a == c).map(|v| v as u32);
+        let mut out = Vec::with_capacity(s.len() / 4 * 3);
+        for (ci, chunk) in s.chunks(4).enumerate() {
+            let last = ci == s.len() / 4 - 1;
+            let pad = chunk.iter().rev().take_while(|&&c| c == b'=').count();
+            if pad > 2 || (pad > 0 && !last) {
+                return None;
+            }
+            let mut n = 0u32;
+            for &c in &chunk[..4 - pad] {
+                n = (n << 6) | value(c)?;
+            }
+            n <<= 6 * pad as u32;
+            let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+            let keep = 3 - pad;
+            // 補齊時被丟掉的位元一定要是 0，不然同一份資料會有兩種寫法
+            if bytes[keep..].iter().any(|&b| b != 0) {
+                return None;
+            }
+            out.extend_from_slice(&bytes[..keep]);
+        }
+        Some(out)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +207,14 @@ impl Manifest {
         }
         if self.total_size().is_none() {
             return invalid("檔案總大小溢位");
+        }
+        if let Some(icon) = &self.icon_png {
+            if icon.len() > MAX_ICON_LEN {
+                return invalid("icon_png 太大（上限 1 MB）");
+            }
+            if !icon.starts_with(&PNG_SIGNATURE) {
+                return invalid("icon_png 不是 PNG");
+            }
         }
         Ok(())
     }
