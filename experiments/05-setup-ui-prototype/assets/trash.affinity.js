@@ -1,7 +1,7 @@
 // 實驗 05 的資源回收筒圖示：在 Affinity 的「腳本」裡跑（Affinity MCP 的 execute_script）。
 // 先設 globalThis.DEW_FULL = true／false 再 require 這支檔案，會新開一份 1024 px、sRGB 的文件，
 // 畫完後在桌面的 Dew-icons-tmp 資料夾存成 trash_full／trash_empty 的 .png（512 px）和 .af。
-// globalThis.DEW_MULTIPLY 可以給一個「色彩增值」的混合模式（從 Affinity 裡現有的效果拿），沒給就用一般混合。
+// globalThis.DEW_MULTIPLY 給「色彩增值」混合模式：require('affinity:common').BlendMode.Multiply。沒給就用一般混合。
 // 陰影的數值有照使用者在 Affinity 裡手調過的結果（大半徑、低透明度）。
 const FULL = globalThis.DEW_FULL === true;
 const { Document, NewDocumentOptions, FileExportOptions, FileExportArea } = require('/document.js');
@@ -178,7 +178,22 @@ function paper(px, py, R, soft) {
 // 地上的影子：桶底是大圓角，影子也跟著收窄（不然圓角旁邊會空一塊），往前延伸一點。
 // 兩層：大而淡的一層往前擴散，貼著桶底的一層小而深一點，讓桶子「站」在地上。
 const sh = add(ell(cx, cyB + 36, rxF + CR * 1.05, ryB * 0.9), solid(20, 25, 35, 68)); blur([sh], 46);
-const shC = add(ell(cx, cyB + ryB - 20, rxF + CR * 0.7, 28), solid(20, 25, 35, 45)); blur([shC], 16);
+const shC = add(ell(cx, cyB + ryB - 20, rxF + CR * 0.7, 28), solid(20, 25, 35, 40)); blur([shC], 16);
+// 貼著桶底輪廓的一圈影子：只畫在桶身外面（桶身是半透明的，畫在裡面會透出一條暗帶），
+// 沿著底邊和左右兩個圓角往外暈開，圓角往上收的地方旁邊也有影子，桶子才不會像浮起來
+{
+  const inner = bottomEdge(120);
+  const up = 46;   // 圓角上方的桶身側邊也往上延伸一點，影子才不會在圓角起點突然斷掉
+  const innerPath = [[xAt(cyF - up, -1), cyF - up], ...inner, [xAt(cyF - up, 1), cyF - up]];
+  const outerPath = innerPath.map(([x, y]) => {
+    const dx = (x - cx) / rxB, dy = Math.max(0, y - cyF) / ryB, l = Math.hypot(dx, dy) || 1;
+    // 越往上越細：圓角起點以上慢慢收到 0，影子不會在側邊突然斷掉
+    const t = Math.min(1, Math.max(0, (y - (cyF - up)) / (up + 40))), k = t * t * (3 - 2 * t);
+    return [x + 10 * k * dx / l, y + (10 * dy / l + 6) * k];
+  });
+  const hug = add([...outerPath, ...innerPath.reverse()], solid(20, 25, 35, 50));
+  blur([hug], 10);
+}
 
 // 2. 桶口外圈（整圈）＋ 桶口內側
 // 整圈的環（後半圈露在外面；前半圈最後會再用同樣的漸層蓋一次，兩邊接起來沒有縫）
