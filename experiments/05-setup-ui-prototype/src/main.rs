@@ -145,9 +145,11 @@ struct Res {
     stages: Vec<String>,
     timing_out: Option<PathBuf>,
     auto_exit: bool,
-    /// 動畫中每一格：開始時間、畫多久、等螢幕多久（ms），攢一批再寫檔
+    /// 動畫中每一格：開始時間、處理了幾則訊息、處理訊息多久、畫多久、等螢幕多久（ms），攢一批再寫檔
     frame_log: Option<PathBuf>,
-    frames: Vec<(f64, f64, f64)>,
+    frames: Vec<(f64, u32, f64, f64, f64)>,
+    /// 這一格什麼時候開始畫、畫多久
+    last_draw: (f64, f64),
 }
 
 thread_local! {
@@ -206,24 +208,8 @@ fn render(hwnd: HWND, pace: bool) {
         if res.is_err() {
             r.gfx = None;
         }
-        let t1 = ms_since_process_start();
-        if pace && animating {
-            // 用 CPU 畫時 EndDraw 不等螢幕更新，自己等，一格對齊一次
-            // SAFETY: 單純等 DWM 下一次合成
-            unsafe {
-                let _ = DwmFlush();
-            }
-            if r.frame_log.is_some() {
-                r.frames.push((t0, t1 - t0, ms_since_process_start() - t1));
-                if r.frames.len() >= 60 {
-                    let lines: Vec<String> = r
-                        .frames
-                        .drain(..)
-                        .map(|(t, d, f)| format!("{t:.1} draw={d:.2} wait={f:.2}"))
-                        .collect();
-                    log_line(&r.frame_log, &lines.join("\n"));
-                }
-            }
+        if pace && animating && r.frame_log.is_some() {
+            r.last_draw = (t0, ms_since_process_start() - t0);
         }
         if r.first_frame {
             r.first_frame = false;
@@ -265,14 +251,34 @@ fn dip(lp: LPARAM, dpi: f32) -> (f32, f32) {
 }
 
 fn invalidate(hwnd: HWND) {
+    // 動畫中訊息迴圈每格都會畫，不用再要求重畫。不然每個滑鼠移動都會多一次 WM_PAINT，
+    // 一格裡的 BeginPaint/EndPaint 加起來可以到幾 ms，讓那一格趕不上螢幕更新（實測真人拖曳會偶爾掉幀）
+    if with_app(|a| a.animating()).unwrap_or(false) {
+        return;
+    }
     // SAFETY: 本視窗
     unsafe {
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
 }
 
+/// 動畫中一格從開始算起，最多花多久處理訊息（ms，含算位置和畫的時間）。
+/// 144 Hz 一格 6.94 ms，但 DwmFlush 回來時已經過了更新點一小段，實際能用的比一格少：
+/// 實測設 4.5 時，訊息加上畫到 5.5～6.5 ms 的那幾格還是會晚一格，所以留寬一點。
+const MSG_BUDGET_MS: f64 = 2.5;
+
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        // 游標一律用一般箭頭，自己設比交給系統預設處理快（放手後游標在空白處移動時，每動一下都會來一次）
+        WM_SETCURSOR if matches!((lp.0 & 0xffff) as u32, HTCLIENT | HTCAPTION) => {
+            // SAFETY: 系統內建游標，不用釋放
+            unsafe {
+                if let Ok(c) = LoadCursorW(None, IDC_ARROW) {
+                    SetCursor(Some(c));
+                }
+            }
+            LRESULT(1)
+        }
         // 整個視窗都是畫面，沒有系統畫的標題列（跟舊專案一樣沒有邊框）
         WM_NCCALCSIZE if wp.0 != 0 => LRESULT(0),
         WM_NCHITTEST => {
@@ -640,6 +646,7 @@ fn main() -> Result<()> {
                 auto_exit: args.auto_exit,
                 frame_log: args.frame_log.clone(),
                 frames: Vec::new(),
+                last_draw: (0.0, 0.0),
             })
         });
         if real_dpi != dpi {
@@ -656,15 +663,46 @@ fn main() -> Result<()> {
         loop {
             let animating = with_app(|a| a.animating()).unwrap_or(false);
             if animating {
-                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                // 一格的順序：螢幕剛更新完就馬上算、馬上畫好送出，再利用等下一次更新的空檔處理訊息。
+                // 原本是先處理訊息再畫：放手後游標在空白處移動時，每動一下 Windows 都要問一次游標在哪、
+                // 設一次游標，真滑鼠回報很勤時一格會堆 3～5 輪、每輪約 1 ms，畫的時間就被擠到趕不上更新
+                let tf = ms_since_process_start();
+                with_app(|a| a.tick());
+                render(hwnd, true);
+                let tq = ms_since_process_start();
+                let mut n = 0;
+                // 處理訊息最多到這一格開始後 MSG_BUDGET_MS，剩下的留到下一格（滑鼠位置只看最新的，晚一格不會跑掉）
+                while (n == 0 || ms_since_process_start() - tf < MSG_BUDGET_MS)
+                    && PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool()
+                {
                     if msg.message == WM_QUIT {
                         return Ok(());
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    n += 1;
                 }
-                with_app(|a| a.tick());
-                render(hwnd, true);
+                let msg_ms = ms_since_process_start() - tq;
+                // 用 CPU 畫時 EndDraw 不等螢幕更新，自己等，一格對齊一次
+                let tw = ms_since_process_start();
+                let _ = DwmFlush();
+                let wait = ms_since_process_start() - tw;
+                with_res(|r| {
+                    if r.frame_log.is_some() {
+                        let (t0, d) = r.last_draw;
+                        r.frames.push((t0, n, msg_ms, d, wait));
+                        if r.frames.len() >= 60 {
+                            let lines: Vec<String> = r
+                                .frames
+                                .drain(..)
+                                .map(|(t, n, m, d, f)| {
+                                    format!("{t:.1} draw={d:.2} wait={f:.2} msgs={n} msg_ms={m:.2}")
+                                })
+                                .collect();
+                            log_line(&r.frame_log, &lines.join("\n"));
+                        }
+                    }
+                });
             } else {
                 if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     return Ok(());
