@@ -67,6 +67,7 @@ struct Args {
     timing_out: Option<PathBuf>,
     auto_exit: bool,
     shots: Option<PathBuf>,
+    frame_log: Option<PathBuf>,
 }
 
 fn parse_args() -> Args {
@@ -81,6 +82,7 @@ fn parse_args() -> Args {
             "--timing-out" => a.timing_out = it.next().map(PathBuf::from),
             "--auto-exit" => a.auto_exit = true,
             "--shots" => a.shots = it.next().map(PathBuf::from),
+            "--frame-log" => a.frame_log = it.next().map(PathBuf::from),
             _ => {}
         }
     }
@@ -143,6 +145,9 @@ struct Res {
     stages: Vec<String>,
     timing_out: Option<PathBuf>,
     auto_exit: bool,
+    /// 動畫中每一格：開始時間、畫多久、等螢幕多久（ms），攢一批再寫檔
+    frame_log: Option<PathBuf>,
+    frames: Vec<(f64, f64, f64)>,
 }
 
 thread_local! {
@@ -201,11 +206,23 @@ fn render(hwnd: HWND, pace: bool) {
         if res.is_err() {
             r.gfx = None;
         }
+        let t1 = ms_since_process_start();
         if pace && animating {
             // 用 CPU 畫時 EndDraw 不等螢幕更新，自己等，一格對齊一次
             // SAFETY: 單純等 DWM 下一次合成
             unsafe {
                 let _ = DwmFlush();
+            }
+            if r.frame_log.is_some() {
+                r.frames.push((t0, t1 - t0, ms_since_process_start() - t1));
+                if r.frames.len() >= 60 {
+                    let lines: Vec<String> = r
+                        .frames
+                        .drain(..)
+                        .map(|(t, d, f)| format!("{t:.1} draw={d:.2} wait={f:.2}"))
+                        .collect();
+                    log_line(&r.frame_log, &lines.join("\n"));
+                }
             }
         }
         if r.first_frame {
@@ -621,6 +638,8 @@ fn main() -> Result<()> {
                 stages,
                 timing_out: args.timing_out.clone(),
                 auto_exit: args.auto_exit,
+                frame_log: args.frame_log.clone(),
+                frames: Vec::new(),
             })
         });
         if real_dpi != dpi {
