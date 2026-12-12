@@ -111,6 +111,11 @@ fn main() -> ExitCode {
             Scene::Result(Outcome::UninstallIncomplete(list(&["Haze.exe"]))),
         ),
         ("14-uninstall-progress", &uninstall, Scene::Working),
+        (
+            "15-install-cancelled",
+            &install,
+            Scene::Result(Outcome::Cancelled),
+        ),
     ];
 
     let shooter = match Shooter::new() {

@@ -130,6 +130,8 @@ impl Drag {
 enum Glyph {
     Check,
     Cross,
+    /// 使用者自己取消：灰色的叉（不是錯誤，不用紅色）
+    Stopped,
     Bang,
     Info,
 }
@@ -356,11 +358,12 @@ impl App {
                 vec![btn("關閉", Act::Done, true)],
             ),
             Outcome::AlreadyInstalled => self.blocked_info(),
-            // 取消並收乾淨時視窗直接關掉，不會走到這裡；萬一走到就當成已還原
+            // 取消並收乾淨：一定要講清楚什麼都沒裝。視窗直接消失的話，
+            // 使用者可能以為已經裝好了（2026-12-13 使用者決定）。
             Outcome::Cancelled => Info::new(
-                Glyph::Cross,
-                format!("無法安裝「{n}」"),
-                "所有變更都已還原。".into(),
+                Glyph::Stopped,
+                format!("已取消安裝「{n}」"),
+                "沒有安裝任何東西。".into(),
                 vec![],
                 vec![btn("關閉", Act::Done, true)],
             ),
@@ -529,7 +532,9 @@ impl App {
                     }
                     Phase::Working => {
                         if let Some(f) = &d.done {
-                            if d.bar_vis.target == 0.0 {
+                            // 只有成功才把進度條補滿再換頁；取消、失敗補滿會像是裝好了，直接換頁
+                            let ok = matches!(f, Outcome::Installed | Outcome::Uninstalled { .. });
+                            if d.bar_vis.target == 0.0 || !ok {
                                 // 動畫做完之前就裝好了：不閃進度條
                                 finish = Some(f.clone());
                             } else {
@@ -566,11 +571,6 @@ impl App {
     pub fn work_done(&mut self, o: Outcome) {
         self.working = false;
         self.result = Some(o.clone());
-        // 取消而且收乾淨了：直接關視窗，不顯示結果頁
-        if o == Outcome::Cancelled {
-            self.quit = true;
-            return;
-        }
         if let Page::Drag(d) = &mut self.page {
             d.done = Some(o);
         }
@@ -1192,6 +1192,7 @@ impl App {
         let color = match i.glyph {
             Glyph::Check => t.green,
             Glyph::Cross => t.red,
+            Glyph::Stopped => t.sub,
             Glyph::Bang => t.orange,
             Glyph::Info => t.accent,
         };
@@ -1219,7 +1220,7 @@ impl App {
                     g.rt.DrawLine(p(-8.0, 0.5), p(-3.0, 5.5), w, 2.5, &g.round);
                     g.rt.DrawLine(p(-3.0, 5.5), p(8.0, -5.5), w, 2.5, &g.round);
                 }
-                Glyph::Cross => {
+                Glyph::Cross | Glyph::Stopped => {
                     g.rt.DrawLine(p(-6.0, -6.0), p(6.0, 6.0), w, 2.5, &g.round);
                     g.rt.DrawLine(p(-6.0, 6.0), p(6.0, -6.0), w, 2.5, &g.round);
                 }

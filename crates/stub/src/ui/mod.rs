@@ -60,7 +60,7 @@ pub enum Outcome {
     InstallIncomplete(Vec<String>),
     /// 開畫面之後才發現已經有人裝好了：改顯示「已安裝」頁
     AlreadyInstalled,
-    /// 使用者中途取消，而且已全部還原：畫面直接關掉，不顯示結果頁
+    /// 使用者中途取消，而且已全部還原：顯示「已取消安裝」頁，講清楚什麼都沒裝
     Cancelled,
     /// 解除安裝完成。`kept` 是因為安裝後被改過而保留的檔案（沒有就空的）
     Uninstalled { kept: Vec<String> },
