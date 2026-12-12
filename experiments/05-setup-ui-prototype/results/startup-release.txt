@@ -1,0 +1,12 @@
+startup_ms=165.6 main=39 factories=43->48 fonts=48->50(Segoe UI Variable Text) icons=50->62 window=62->110 first_draw=156->165
+startup_ms=100.6 main=16 factories=19->22 fonts=22->25(Segoe UI Variable Text) icons=25->35 window=35->67 first_draw=95->100
+startup_ms=103.3 main=16 factories=19->22 fonts=22->24(Segoe UI Variable Text) icons=24->36 window=36->67 first_draw=96->103
+startup_ms=106.1 main=22 factories=25->29 fonts=29->31(Segoe UI Variable Text) icons=31->43 window=43->72 first_draw=100->105
+startup_ms=101.5 main=15 factories=19->22 fonts=22->24(Segoe UI Variable Text) icons=24->35 window=35->68 first_draw=96->101
+startup_ms=95.3 main=18 factories=21->24 fonts=24->26(Segoe UI Variable Text) icons=26->36 window=36->65 first_draw=91->95
+startup_ms=102.6 main=15 factories=18->21 fonts=21->24(Segoe UI Variable Text) icons=24->35 window=35->69 first_draw=98->102
+startup_ms=102.4 main=17 factories=21->25 fonts=25->28(Segoe UI Variable Text) icons=28->42 window=42->72 first_draw=97->102
+startup_ms=103.1 main=16 factories=20->23 fonts=23->25(Segoe UI Variable Text) icons=25->37 window=37->70 first_draw=97->103
+startup_ms=104.0 main=17 factories=20->24 fonts=24->26(Segoe UI Variable Text) icons=26->37 window=37->69 first_draw=99->104
+startup_ms=110.5 main=17 factories=20->23 fonts=23->25(Segoe UI Variable Text) icons=25->37 window=37->72 first_draw=104->110
+startup_ms=120.0 main=19 factories=22->26 fonts=26->29(Segoe UI Variable Text) icons=29->42 window=43->77 first_draw=112->120
