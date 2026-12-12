@@ -6,5 +6,6 @@ pub mod journal;
 pub mod ops;
 pub mod pending;
 pub mod product;
+pub mod role;
 pub mod roots;
 pub mod undo;
