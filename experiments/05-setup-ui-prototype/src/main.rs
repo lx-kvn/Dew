@@ -8,7 +8,8 @@
 //!   --dark / --light      不跟系統，強制深色／淺色
 //!   --timing-out <檔案>    寫下開啟時間
 //!   --auto-exit           畫完第一格就結束（量開啟時間用）
-//!   --shots <資料夾>       不開視窗，把每個畫面存成 PNG（2 倍大小）
+//!   --slot                安裝位置的資料夾換成有 App 形狀凹槽的那一版
+//!   --shots <資料夾>       不開視窗，把每個畫面存成 PNG（2 倍大小）；凹槽版另存 -slot
 //!
 //! 開發用的鍵見 README。
 #![windows_subsystem = "windows"]
@@ -67,6 +68,7 @@ struct Args {
     timing_out: Option<PathBuf>,
     auto_exit: bool,
     shots: Option<PathBuf>,
+    slot: bool,
 }
 
 fn parse_args() -> Args {
@@ -80,6 +82,7 @@ fn parse_args() -> Args {
             "--light" => a.dark = Some(false),
             "--timing-out" => a.timing_out = it.next().map(PathBuf::from),
             "--auto-exit" => a.auto_exit = true,
+            "--slot" => a.slot = true,
             "--shots" => a.shots = it.next().map(PathBuf::from),
             _ => {}
         }
@@ -502,7 +505,7 @@ fn main() -> Result<()> {
             fonts.family
         ));
         let t = ms_since_process_start();
-        let icons = IconSources::load(&wic, args.icon.as_deref());
+        let icons = IconSources::load(&wic, args.icon.as_deref(), args.slot);
         stages.push(format!("icons={t:.0}->{:.0}", ms_since_process_start()));
 
         let dark = args.dark.unwrap_or_else(system_dark);
@@ -515,7 +518,8 @@ fn main() -> Result<()> {
 
         if let Some(dir) = &args.shots {
             let app = App::new(192.0, dw, fonts, strings(), mode, dark, reduced);
-            return shots(dir, app, &d2d, &wic, &icons);
+            let slot = IconSources::load(&wic, args.icon.as_deref(), true);
+            return shots(dir, app, &d2d, &wic, &icons, &slot);
         }
 
         let t = ms_since_process_start();
@@ -677,6 +681,7 @@ fn shots(
     d2d: &ID2D1Factory,
     wic: &IWICImagingFactory,
     icons: &IconSources,
+    slot_icons: &IconSources,
 ) -> Result<()> {
     let _ = std::fs::create_dir_all(dir);
     let scale = 2.0;
@@ -725,6 +730,19 @@ fn shots(
                 g.rt.EndDraw(None, None)?;
                 let suffix = if dark { "-dark" } else { "" };
                 save_png(wic, &bmp, &dir.join(format!("{name}{suffix}.png")))?;
+            }
+        }
+        // 資料夾凹槽版，只拍看得到資料夾的兩張，方便並排比較
+        let g = Gfx::new(d2d, wic, g.rt.clone(), slot_icons, ICON, 96.0 * scale)?;
+        for dark in [false, true] {
+            app.dark = dark;
+            for (name, setup) in &list[..2] {
+                setup(&mut app);
+                g.rt.BeginDraw();
+                app.draw(&g);
+                g.rt.EndDraw(None, None)?;
+                let suffix = if dark { "-dark" } else { "" };
+                save_png(wic, &bmp, &dir.join(format!("{name}-slot{suffix}.png")))?;
             }
         }
     }

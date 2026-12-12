@@ -1,4 +1,4 @@
-//! 畫圖資源：顏色、字型、圖示（Windows 內建圖示和 exe 裡的圖示）。
+//! 畫圖資源：顏色、字型、圖示（自己畫的資料夾和回收筒、exe 裡的 App 圖示）。
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -220,9 +220,10 @@ pub fn measure(dw: &IDWriteFactory, s: &str, f: &IDWriteTextFormat, max_w: f32) 
 
 // ---------- 圖示 ----------
 
-/// 256 px 的原始圖示，換 DPI 時再縮成需要的大小。
+/// 原始大小的圖示（App 256 px、其他 512 px），換 DPI 時再縮成需要的大小。
 pub struct IconSources {
     pub app: Option<IWICBitmap>,
+    /// 目前用的資料夾（`--slot` 換成有凹槽的那一版）
     pub folder: Option<IWICBitmap>,
     pub trash: Option<IWICBitmap>,
     pub trash_full: Option<IWICBitmap>,
@@ -252,16 +253,36 @@ fn stock_icon(wic: &IWICImagingFactory, id: SHSTOCKICONID) -> Option<IWICBitmap>
     icon_from_file(wic, PCWSTR(info.szPath.as_ptr()), info.iIcon)
 }
 
+/// 用 Affinity 畫好、匯出成 sRGB 的 PNG，直接編進 exe。
+const FOLDER_PLAIN: &[u8] = include_bytes!("../assets/folder_plain.png");
+const FOLDER_SLOT: &[u8] = include_bytes!("../assets/folder_slot.png");
+const TRASH_EMPTY: &[u8] = include_bytes!("../assets/trash_empty.png");
+const TRASH_FULL: &[u8] = include_bytes!("../assets/trash_full.png");
+
+fn png(wic: &IWICImagingFactory, bytes: &'static [u8]) -> Option<IWICBitmap> {
+    // SAFETY: bytes 是編進 exe 的靜態資料，整個程式執行期間都在
+    unsafe {
+        let stream = wic.CreateStream().ok()?;
+        stream.InitializeFromMemory(bytes).ok()?;
+        let dec = wic
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+            .ok()?;
+        let frame = dec.GetFrame(0).ok()?;
+        wic.CreateBitmapFromSource(&frame, WICBitmapCacheOnLoad)
+            .ok()
+    }
+}
+
 impl IconSources {
-    pub fn load(wic: &IWICImagingFactory, app_icon: Option<&str>) -> Self {
+    pub fn load(wic: &IWICImagingFactory, app_icon: Option<&str>, slot: bool) -> Self {
         let app = app_icon
             .and_then(|p| icon_from_file(wic, PCWSTR(HSTRING::from(p).as_ptr()), 0))
             .or_else(|| stock_icon(wic, SIID_APPLICATION));
         Self {
             app,
-            folder: stock_icon(wic, SIID_FOLDER),
-            trash: stock_icon(wic, SIID_RECYCLER),
-            trash_full: stock_icon(wic, SIID_RECYCLERFULL),
+            folder: png(wic, if slot { FOLDER_SLOT } else { FOLDER_PLAIN }),
+            trash: png(wic, TRASH_EMPTY),
+            trash_full: png(wic, TRASH_FULL),
         }
     }
 }
