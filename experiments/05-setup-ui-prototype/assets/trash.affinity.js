@@ -83,35 +83,59 @@ const ringFill = () => grad([[0, [252, 252, 253]], [0.5, [228, 231, 235]], [1, [
 const cyB = 912, rxB = 224, ryB = 54;             // 桶底（約上緣 0.75 倍）
 const xAt = (y, side) => cx + side * lerp(rxT, rxB, (y - cyT) / (cyB - cyT));
 
-// 一團紙：外圈 + 內圈兩層頂點交錯成三角摺面，光從左上來，摺面依朝向決定明暗
-function paper(px, py, r) {
-  const n = 9 + Math.floor(rnd() * 3), k = 4 + Math.floor(rnd() * 2), rot = rnd() * Math.PI * 2;
-  const P = (t, rr) => [px + rr * Math.cos(t), py + rr * 0.8 * Math.sin(t)];
-  const outer = [], inner = [];
-  for (let i = 0; i < n; i++) outer.push({ t: rot + (i + (rnd() - 0.5) * 0.5) / n * Math.PI * 2, p: null });
-  outer.forEach(o => o.p = P(o.t, r * lerp(0.78, 1.05, rnd())));
-  for (let j = 0; j < k; j++) { const t = rot + (j + rnd() * 0.8) / k * Math.PI * 2; inner.push({ t, p: P(t, r * lerp(0.25, 0.6, rnd())) }); }
-  const near = t => { let best = 0, bd = 9; inner.forEach((q, j) => { let d = Math.abs(Math.atan2(Math.sin(t - q.t), Math.cos(t - q.t))); if (d < bd) { bd = d; best = j; } }); return best; };
-  const tris = [];
-  for (let i = 0; i < n; i++) {
-    const a = outer[i], b = outer[(i + 1) % n];
-    const ja = near(a.t), jb = near(b.t);
-    tris.push([a.p, b.p, inner[jb].p]);
-    if (ja !== jb) tris.push([a.p, inner[jb].p, inner[ja].p]);
+// 一團紙：輪廓不規則（有尖角、有凹進去），再用幾條隨機方向的摺痕把它切成大小不一的面，
+// 像紙揉過再攤開的樣子；摺痕是交錯的，不是從中心放射。
+// 光從正上方來：每一面隨機傾斜，朝上的亮、朝下的暗；最後蓋一層上亮下暗的漸層做出體積。
+function clipHalf(poly, ax, ay, nx, ny, keep) {
+  const side = q => ((q[0] - ax) * nx + (q[1] - ay) * ny) * keep;
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length], sa = side(a), sb = side(b);
+    if (sa >= 0) out.push(a);
+    if ((sa >= 0) !== (sb >= 0)) { const t = sa / (sa - sb); out.push([lerp(a[0], b[0], t), lerp(a[1], b[1], t)]); }
   }
-  for (let j = 1; j < k - 1; j++) tris.push([inner[0].p, inner[j].p, inner[j + 1].p]);
-  const tinted = rnd() < 0.35, tints = [[120, 170, 230], [240, 190, 90], [230, 120, 120], [140, 200, 150]];
-  const tc = tints[Math.floor(rnd() * tints.length)];
-  add(outer.map(o => o.p), solid(225, 228, 233));
-  for (const tri of tris) {
-    const mx = (tri[0][0] + tri[1][0] + tri[2][0]) / 3 - px, my = (tri[0][1] + tri[1][1] + tri[2][1]) / 3 - py;
-    const len = Math.hypot(mx, my) || 1;
-    const lit = (-(mx / len) * 0.6 - (my / len) * 0.8);          // 朝左上的面比較亮
-    let v = Math.round(Math.max(170, Math.min(253, 222 + lit * 22 + (rnd() - 0.5) * 34)));
-    let col = [v, v + 1, Math.min(255, v + 3)];
-    if (tinted && rnd() < 0.4) col = col.map((x, i) => Math.round(lerp(x, tc[i], 0.5)));
-    add(tri, solid(col[0], col[1], col[2]), RGBA8(175, 179, 187, 95), 1.1);
+  return out;
+}
+function area(poly) { let s = 0; for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; s += a[0] * b[1] - b[0] * a[1]; } return Math.abs(s / 2); }
+function paper(px, py, R, soft) {
+  const N = 26, rot = rnd() * Math.PI * 2, sy = lerp(0.74, 0.92, rnd());
+  const edge = [];
+  for (let i = 0; i < N; i++) {
+    const t = (i / N) * Math.PI * 2 + (rnd() - 0.5) * 0.12;
+    let rr = 1 + 0.07 * Math.sin(2 * t + rot) + (rnd() - 0.5) * 0.16;
+    if (rnd() < 0.18) rr *= 1.12;          // 尖角
+    else if (rnd() < 0.15) rr *= 0.86;     // 凹進去
+    const x = R * rr * Math.cos(t), y = R * rr * Math.sin(t) * sy;
+    const c = Math.cos(rot * 0.3), sn = Math.sin(rot * 0.3);
+    edge.push([px + x * c - y * sn, py + x * sn + y * c]);
   }
+  const roll = rnd();
+  const tint = roll < 0.1 ? [250, 238, 196] : roll < 0.18 ? [222, 233, 250] : [247, 248, 250];
+  const shade = v => tint.map(c => Math.max(0, Math.min(255, Math.round(c * v / 240))));
+  // 桶口上的紙團底下有一團柔和的影子（往正下），落在後面的紙上，前後才分得出來
+  if (!soft) blur([add(ell(px, py + R * 0.3, R * 0.95, R * sy * 0.8), solid(60, 66, 78, 60))], 16);
+  add(edge, solid(...shade(228)));
+  // 摺痕：4～6 條隨機方向的線，通過紙團中間附近
+  let pieces = [edge];
+  const K = 4 + Math.floor(rnd() * 3);
+  for (let k = 0; k < K; k++) {
+    const a = rnd() * Math.PI, ox = px + (rnd() - 0.5) * R * 0.9, oy = py + (rnd() - 0.5) * R * 0.7;
+    const nx = Math.cos(a), ny = Math.sin(a), next = [];
+    for (const pc of pieces) {
+      const A = clipHalf(pc, ox, oy, nx, ny, 1), B = clipHalf(pc, ox, oy, nx, ny, -1);
+      if (A.length >= 3 && B.length >= 3 && area(A) > 60 && area(B) > 60) next.push(A, B); else next.push(pc);
+    }
+    pieces = next;
+  }
+  const facets = [];
+  for (const pc of pieces) {
+    let mx = 0, my = 0; for (const q of pc) { mx += q[0]; my += q[1]; } mx /= pc.length; my /= pc.length;
+    const tiltUp = -(my - py) / R;                       // 上半部比較朝上
+    const v = Math.max(196, Math.min(253, 230 + tiltUp * 12 + (rnd() - 0.5) * 30));
+    facets.push(add(pc, solid(...shade(v)), soft ? null : RGBA8(165, 170, 180, 60), soft ? 0 : 1));
+  }
+  if (!soft) blur(facets, 1.1);
+  add(edge, grad([[0, [255, 255, 255, 36]], [0.45, [255, 255, 255, 0]], [1, [70, 78, 92, 64]]], vGrad(py - R * sy, py + R * sy, px)));
 }
 
 // 1. 地上的影子
@@ -130,23 +154,42 @@ blur([add(back, solid(105, 112, 124, 80))], 30);
 
 // 3. 滿的：桶身裡面塞滿紙（隔著霧面會模糊看到）
 if (FULL) {
-  // 桶身裡的紙：先全部畫完再一起群組模糊，排在桶身內側、不碰到邊
+  // 桶身裡的紙：格子狀排滿再錯開一點，整批一起模糊（隔著霧面）
   collect = [];
-  for (let y = cyT + 70; y < cyB - 30; y += 58) {
-    const l = xAt(y, -1) + 105, r = xAt(y, 1) - 105;
-    for (let x = l + rnd() * 30; x <= r; x += 78) {
-      paper(x, y + (rnd() - 0.5) * 24, lerp(50, 64, rnd()));
+  let row = 0;
+  for (let y = cyT + 80; y < cyB - 20; y += 56, row++) {
+    const l = xAt(y, -1) + 78, r = xAt(y, 1) - 78;
+    const step = (r - l) / Math.max(1, Math.round((r - l) / 88));
+    for (let x = l + (row % 2) * step * 0.5; x <= r + 1; x += step) {
+      paper(x + (rnd() - 0.5) * 18, y + (rnd() - 0.5) * 16, lerp(50, 60, rnd()), true);
     }
   }
-  blur(collect, 6); collect = null;
-  // 從桶口堆出來的紙，後面的先畫
+  blur(collect, 7); collect = null;
+
+  // 桶口堆出來的紙：在桶口的橢圓裡排成一排一排（後面先畫），中間堆高，
+  // 再在上面補一層，看起來是堆成小山，不會空出一大塊
   const heap = [];
-  for (let i = 0; i < 24; i++) {
-    const t = rnd() * Math.PI * 2, d = Math.sqrt(rnd());
-    heap.push([cx + Math.cos(t) * d * (rxT - 70), cyT - 10 + Math.sin(t) * d * (ryT - 8) - (1 - d) * 40]);
+  const rows = 4;
+  for (let j = 0; j < rows; j++) {
+    const fy = lerp(-0.75, 0.85, j / (rows - 1));              // 桶口橢圓裡的前後位置
+    const halfW = rxI * Math.sqrt(1 - fy * fy) - 40;
+    const n = Math.max(2, Math.round((halfW * 2) / 92));
+    for (let k = 0; k < n; k++) {
+      const fx = n === 1 ? 0 : lerp(-1, 1, k / (n - 1));
+      const x = cx + fx * halfW + (rnd() - 0.5) * 40;
+      const d = Math.min(1, Math.hypot(fx * halfW / rxI, fy));
+      const base = cyT + fy * ryI;
+      heap.push({ x, y: base - 16 - 26 * (1 - d * d) + (rnd() - 0.5) * 16, key: base + (rnd() - 0.5) * 8, r: lerp(50, 70, rnd()) });
+    }
   }
-  heap.sort((a, b) => a[1] - b[1]);
-  for (const [x, y] of heap) paper(x, y, lerp(50, 68, rnd()));
+  // 上面一層
+  for (let k = 0; k < 3; k++) {
+    const fx = lerp(-0.4, 0.4, k / 2) + (rnd() - 0.5) * 0.15, fy = (rnd() - 0.5) * 0.5;
+    const base = cyT + fy * ryI;
+    heap.push({ x: cx + fx * rxI, y: base - 54 - 10 * rnd(), key: base + 10, r: lerp(52, 62, rnd()) });
+  }
+  heap.sort((a, b) => a.key - b.key);
+  for (const h of heap) paper(h.x, h.y, h.r, false);
 }
 
 // 4. 霧面桶身（只有前面那一面：上緣是桶口橢圓的下半圈）
