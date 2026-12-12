@@ -1,6 +1,6 @@
 # 017：安裝核心回報進度、可以中途取消
 
-- 狀態：待做
+- 狀態：完成（見本單 commit）
 - 危險區：是（改的是安裝流程本身，取消要走回滾）
 - 建議模型：Opus
 - 審查：—（Opus 自己寫）
@@ -44,3 +44,12 @@ cargo test --locked
 - 不要碰畫面（任務單 019、020）。
 - 不要做解除安裝的取消（2026-12-13 使用者決定：解除安裝做到一半不取消，做完才關）。
 - 不要為了取消另外寫一套還原，一律走現有的回滾。
+
+## 結果（2026-12-13）
+
+- 對外多了三樣：`install_watched(env, exe, install_dir, &mut progress, &cancel)`、`check(env, exe)`、`InstallError::Cancelled`（加上 `is_cancelled()`，畫面不用自己拆 `RolledBack` 的 `cause`）。`install`、`install_logged` 沒變。
+- 進度：`ops/files.rs` 的 `FileInstaller::with_watch` 在每一批、每個檔案、每一塊（64 KB）之前問一次，回 `false` 就回 `Stopped`，安裝那邊轉成 `Cancelled`。節流在 `install.rs`，最多每 16 ms 報一次（`REPORT_EVERY`）；途中不報 100%，commit 之後才報。
+- 取消的時機：一開始、收拾完上次的和檢查完之後（這兩個還沒動手，直接回 `Cancelled`，不回滾），之後每個停靠點和寫檔案的每一塊。commit 之後不理會。
+- `check` 的判斷跟安裝開頭一樣：有未完成標記而且日誌不是完整的一次安裝 → `previous_unfinished`、不算裝過（安裝會先還原它，就算登錄表已經寫了）；標記在但日誌已經 commit → 算裝過；上次解除安裝拆到一半 → 不算裝過。預設安裝目錄是 `programs_dir\<folder_name>`。
+- 測試：進度嚴格遞增、100% 只有最後一次、3 MB 檔案中間有回報；第 0、2（大檔案）、3、4 個檔案取消、大檔案寫到 1 MB 取消、每個停靠點取消（`after_files` 就是寫 uninstall.exe 之前）都還原乾淨；一開始就取消什麼都沒建也沒回報進度；commit 後才取消照樣裝好；`check` 在沒裝過、裝過、四種當機留下的標記、裝完沒刪標記時都對，前後檔案和測試機碼一模一樣。
+- 沒做：寫 uninstall.exe 本身那段（數百 KB）中間不檢查取消，下一個停靠點才停；不算在進度裡，照單子。

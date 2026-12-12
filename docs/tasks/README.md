@@ -38,7 +38,7 @@
 
 | # | 標題 | 危險區 | 建議模型 | 審查 | 狀態 |
 |---|---|---|---|---|---|
-| [017](017-install-progress-cancel.md) | 安裝核心回報進度、可以中途取消 | 是 | Opus | — | 待做 |
+| [017](017-install-progress-cancel.md) | 安裝核心回報進度、可以中途取消 | 是 | Opus | — | 完成 |
 | [018](018-payload-icon.md) | 清單裡放程式圖示 | 是 | Opus | — | 待做 |
 | [019](019-ui-into-stub.md) | 把實驗 05 的畫面搬進正式專案 | 否 | Sonnet | Opus 看一眼 | 待做 |
 | [020](020-install-with-ui.md) | 安裝身分接上畫面 | 否 | Sonnet | Opus | 待做 |

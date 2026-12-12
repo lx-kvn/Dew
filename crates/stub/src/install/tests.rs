@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
@@ -12,7 +13,7 @@ use windows::Win32::System::Registry::{
 use windows::core::PWSTR;
 
 use super::*;
-use crate::env::testing::{TestEnv, fake_exe, manifest_for, write_installer};
+use crate::env::testing::{TestEnv, fake_exe, hkcu_key_exists, manifest_for, write_installer};
 use crate::ops::registry::{open, read_value_in};
 
 pub(crate) const APP_ID: &str = "0123456789abcdef0123456789abcdef";
@@ -38,10 +39,6 @@ pub(crate) struct Setup {
 
 impl Setup {
     pub(crate) fn new() -> Setup {
-        let t = TestEnv::new();
-        // 正式環境裡這兩個資料夾一定存在。
-        fs::create_dir_all(&t.env.start_menu_dir).unwrap();
-        fs::create_dir_all(&t.env.programs_dir).unwrap();
         let files: Vec<(String, Vec<u8>)> = [
             ("app.exe", "MZ-fake-main"),
             ("a.txt", "第一個檔案"),
@@ -52,6 +49,14 @@ impl Setup {
         .iter()
         .map(|(p, d)| (p.to_string(), d.as_bytes().to_vec()))
         .collect();
+        Setup::with_files(files)
+    }
+
+    pub(crate) fn with_files(files: Vec<(String, Vec<u8>)>) -> Setup {
+        let t = TestEnv::new();
+        // 正式環境裡這兩個資料夾一定存在。
+        fs::create_dir_all(&t.env.start_menu_dir).unwrap();
+        fs::create_dir_all(&t.env.programs_dir).unwrap();
         let refs: Vec<(&str, &[u8])> = files
             .iter()
             .map(|(p, d)| (p.as_str(), d.as_slice()))
@@ -69,7 +74,25 @@ impl Setup {
     }
 
     fn go(&self, hooks: &Hooks) -> Result<InstallReport, InstallError> {
-        install_with(&self.t.env, &self.exe, &self.dir, hooks, &mut |_| {})
+        let cancel = AtomicBool::new(false);
+        self.go_watched(hooks, &mut |_| {}, &cancel)
+    }
+
+    fn go_watched(
+        &self,
+        hooks: &Hooks,
+        progress: &mut dyn FnMut(Progress),
+        cancel: &AtomicBool,
+    ) -> Result<InstallReport, InstallError> {
+        install_with(
+            &self.t.env,
+            &self.exe,
+            &self.dir,
+            hooks,
+            &mut |_| {},
+            progress,
+            cancel,
+        )
     }
 
     pub(crate) fn plain(&self) -> Result<InstallReport, InstallError> {
@@ -712,17 +735,26 @@ fn 回滾時有東西拆不掉_標記留著_下次再試() {
         ..Hooks::default()
     };
     let mut lock = None;
-    let err = install_with(&s.t.env, &s.exe, &s.dir, &hooks, &mut |l| {
-        if l.contains("uninstall.exe") {
-            lock = Some(
-                fs::OpenOptions::new()
-                    .read(true)
-                    .share_mode(0)
-                    .open(s.udir().join(UNINSTALL_EXE))
-                    .unwrap(),
-            );
-        }
-    })
+    let cancel = AtomicBool::new(false);
+    let err = install_with(
+        &s.t.env,
+        &s.exe,
+        &s.dir,
+        &hooks,
+        &mut |l| {
+            if l.contains("uninstall.exe") {
+                lock = Some(
+                    fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(0)
+                        .open(s.udir().join(UNINSTALL_EXE))
+                        .unwrap(),
+                );
+            }
+        },
+        &mut |_| {},
+        &cancel,
+    )
     .unwrap_err();
     assert!(
         matches!(&err, InstallError::RollbackIncomplete { report, .. } if report.problems().count() == 1),
@@ -893,4 +925,296 @@ fn 解除安裝資料夾是_junction_擋下來_指過去的地方沒被動() {
     assert_eq!(look(&s), before);
     assert!(!s.marker());
     fs::remove_dir(&ud).unwrap();
+}
+
+// ---- 任務單 017：進度、取消、事先檢查 ----
+
+/// 多個檔案、中間夾一個 3 MB 的大檔案。內容是有規律的資料，xz 壓得快。
+fn big_setup() -> Setup {
+    let big: Vec<u8> = (0..3 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let files = vec![
+        ("app.exe".to_string(), b"MZ-fake-main".to_vec()),
+        ("a.txt".to_string(), "第一個檔案".as_bytes().to_vec()),
+        ("data/big.bin".to_string(), big),
+        ("data/c.txt".to_string(), b"after big".to_vec()),
+        ("z.txt".to_string(), "最後一個".as_bytes().to_vec()),
+    ];
+    Setup::with_files(files)
+}
+
+/// 每一塊都回報，不節流（測試要看到大檔案中間的回報）。
+fn every_chunk() -> Hooks {
+    Hooks {
+        report_every: Some(Duration::ZERO),
+        ..Hooks::default()
+    }
+}
+
+/// 第 `n` 個檔案之前所有檔案的大小加總。
+fn offset_of(s: &Setup, n: usize) -> u64 {
+    s.files[..n].iter().map(|(_, d)| d.len() as u64).sum()
+}
+
+fn total_of(s: &Setup) -> u64 {
+    offset_of(s, s.files.len())
+}
+
+/// 取消後還原乾淨：結果是 `RolledBack { cause: Cancelled }`，環境跟安裝前一模一樣。
+fn assert_cancelled_clean(
+    s: &Setup,
+    r: Result<InstallReport, InstallError>,
+    before: &Look,
+    what: &str,
+) {
+    match r {
+        Err(ref e @ InstallError::RolledBack { ref cause, .. }) => {
+            assert!(matches!(**cause, InstallError::Cancelled), "{what}：{e:?}");
+            assert!(e.is_cancelled());
+        }
+        other => panic!("{what}：應該是取消後還原乾淨：{other:?}"),
+    }
+    assert!(!s.dir.exists(), "{what}：安裝資料夾還在");
+    assert!(!s.udir().exists(), "{what}：解除安裝資料夾還在");
+    assert!(!hkcu_key_exists(&s.key()), "{what}：解除安裝機碼還在");
+    assert_untouched(s, before, what);
+}
+
+#[test]
+fn 進度只會遞增_最後一次是全部_大檔案中間也有回報() {
+    let s = big_setup();
+    let total = total_of(&s);
+    let big_start = offset_of(&s, 2);
+    let big_end = offset_of(&s, 3);
+    let cancel = AtomicBool::new(false);
+    let mut seen = Vec::new();
+    let report = s
+        .go_watched(&every_chunk(), &mut |p| seen.push(p), &cancel)
+        .unwrap();
+    assert_installed(&s, &report);
+
+    assert!(seen.iter().all(|p| p.total_bytes == total));
+    assert!(
+        seen.windows(2).all(|w| w[0].done_bytes < w[1].done_bytes),
+        "進度要嚴格遞增"
+    );
+    assert_eq!(seen.last().unwrap().done_bytes, total);
+    // 100% 只出現一次（最後）。
+    assert_eq!(seen.iter().filter(|p| p.done_bytes == total).count(), 1);
+    let inside = seen
+        .iter()
+        .filter(|p| p.done_bytes > big_start && p.done_bytes < big_end)
+        .count();
+    assert!(inside >= 2, "大檔案中間只有 {inside} 次回報");
+}
+
+#[test]
+fn 正式的節流也是遞增_最後一次是全部() {
+    let s = big_setup();
+    let total = total_of(&s);
+    let cancel = AtomicBool::new(false);
+    let mut seen = Vec::new();
+    let report = install_watched(&s.t.env, &s.exe, &s.dir, &mut |p| seen.push(p), &cancel).unwrap();
+    assert_installed(&s, &report);
+    assert!(seen.windows(2).all(|w| w[0].done_bytes < w[1].done_bytes));
+    assert_eq!(
+        seen.last().copied().unwrap(),
+        Progress {
+            done_bytes: total,
+            total_bytes: total
+        }
+    );
+}
+
+#[test]
+fn 寫到第n個檔案時取消_還原乾淨() {
+    // 第一個、大檔案、大檔案後面一個、最後一個。
+    for n in [0, 2, 3, 4] {
+        let s = big_setup();
+        let before = look(&s);
+        let at = offset_of(&s, n);
+        let cancel = AtomicBool::new(false);
+        let r = s.go_watched(
+            &every_chunk(),
+            &mut |p| {
+                if p.done_bytes >= at {
+                    cancel.store(true, Ordering::Release);
+                }
+            },
+            &cancel,
+        );
+        assert_cancelled_clean(&s, r, &before, &format!("第 {n} 個檔案"));
+    }
+}
+
+#[test]
+fn 大檔案寫到一半取消_還原乾淨() {
+    let s = big_setup();
+    let before = look(&s);
+    let at = offset_of(&s, 2) + 1024 * 1024;
+    let cancel = AtomicBool::new(false);
+    let mut last = 0;
+    let r = s.go_watched(
+        &every_chunk(),
+        &mut |p| {
+            last = p.done_bytes;
+            if p.done_bytes >= at {
+                cancel.store(true, Ordering::Release);
+            }
+        },
+        &cancel,
+    );
+    // 真的停在大檔案中間，不是寫完才停。
+    assert!(last >= at && last < offset_of(&s, 3), "停在 {last}");
+    assert_cancelled_clean(&s, r, &before, "大檔案中間");
+}
+
+#[test]
+fn 每個停靠點取消_還原乾淨() {
+    // `after_files` 就是寫 uninstall.exe 之前。
+    for point in POINTS {
+        let s = Setup::new();
+        let before = look(&s);
+        let hooks = Hooks {
+            cancel_at: Some(point),
+            ..Hooks::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let r = s.go_watched(&hooks, &mut |_| {}, &cancel);
+        assert_cancelled_clean(&s, r, &before, point);
+    }
+}
+
+#[test]
+fn 一開始就取消_什麼都沒建() {
+    let s = Setup::new();
+    let before = look(&s);
+    let cancel = AtomicBool::new(true);
+    let mut called = false;
+    let r = s.go_watched(&Hooks::default(), &mut |_| called = true, &cancel);
+    assert!(matches!(r, Err(InstallError::Cancelled)), "{r:?}");
+    assert!(r.unwrap_err().is_cancelled());
+    assert!(!called, "沒開始就不該回報進度");
+    assert!(!s.dir.exists());
+    assert!(!s.udir().exists());
+    assert_untouched(&s, &before, "一開始就取消");
+}
+
+#[test]
+fn commit_之後才取消_照樣裝好() {
+    let s = Setup::new();
+    let total = total_of(&s);
+    let cancel = AtomicBool::new(false);
+    // 收到 100%（commit 之後）才按取消。
+    let report = s
+        .go_watched(
+            &every_chunk(),
+            &mut |p| {
+                if p.done_bytes == total {
+                    cancel.store(true, Ordering::Release);
+                }
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert!(cancel.load(Ordering::Acquire));
+    assert_installed(&s, &report);
+}
+
+#[test]
+fn 一般失敗不算取消() {
+    let s = Setup::new();
+    let hooks = Hooks {
+        fail_point: Some("after_files"),
+        ..Hooks::default()
+    };
+    let e = s.go(&hooks).unwrap_err();
+    assert!(matches!(e, InstallError::RolledBack { .. }), "{e:?}");
+    assert!(!e.is_cancelled());
+}
+
+/// `check` 前後環境一模一樣，標記也還是原本的樣子。
+fn check_untouched(s: &Setup) -> Check {
+    let before = look(s);
+    let marker = s.marker();
+    let c = check(&s.t.env, &s.exe).unwrap();
+    assert_eq!(look(s), before, "check 動到了東西");
+    assert_eq!(s.marker(), marker, "check 動到了未完成標記");
+    c
+}
+
+#[test]
+fn check_沒裝過() {
+    let s = Setup::new();
+    let c = check_untouched(&s);
+    assert!(c.installed.is_none());
+    assert!(!c.previous_unfinished);
+    assert_eq!(c.manifest.app_id, APP_ID);
+    assert_eq!(c.manifest.app_name, "測試程式");
+    assert_eq!(c.install_dir, s.t.env.programs_dir.join("TestApp"));
+    // 真的照它說的去裝，裝得起來。
+    s.plain().unwrap();
+}
+
+#[test]
+fn check_裝過了() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    let c = check_untouched(&s);
+    assert_eq!(
+        c.installed,
+        Some(Installed {
+            version: Some("1.2.3".into())
+        })
+    );
+    assert!(!c.previous_unfinished);
+    // 跟真的安裝的判斷一致。
+    assert!(matches!(
+        s.plain(),
+        Err(InstallError::AlreadyInstalled { .. })
+    ));
+}
+
+#[test]
+fn check_有未完成標記() {
+    // 寫到登錄表之後當掉：機碼已經在了，但安裝會先把它還原掉，所以不算裝過。
+    for point in [
+        "after_pending",
+        "after_files",
+        "after_registry",
+        "before_commit",
+    ] {
+        let s = Setup::new();
+        let hooks = Hooks {
+            fail_point: Some(point),
+            crash: true,
+            ..Hooks::default()
+        };
+        assert!(s.go(&hooks).is_err());
+        assert!(s.marker());
+        let c = check_untouched(&s);
+        assert!(c.installed.is_none(), "{point}：{c:?}");
+        assert!(c.previous_unfinished, "{point}");
+        // 跟真的安裝的判斷一致：收拾完上次的就裝得起來。
+        let report = s.plain().unwrap();
+        assert!(report.previous_cleanup.is_some(), "{point}");
+    }
+}
+
+#[test]
+fn check_裝完但標記沒刪掉_算裝過() {
+    let s = Setup::new();
+    let hooks = Hooks {
+        fail_point: Some("after_commit"),
+        crash: true,
+        ..Hooks::default()
+    };
+    assert!(s.go(&hooks).is_err());
+    assert!(s.marker());
+    let c = check_untouched(&s);
+    assert!(!c.previous_unfinished);
+    assert!(c.installed.is_some());
+    assert!(matches!(
+        s.plain(),
+        Err(InstallError::AlreadyInstalled { .. })
+    ));
 }

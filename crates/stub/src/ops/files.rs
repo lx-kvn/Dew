@@ -49,6 +49,8 @@ pub enum InstallError {
     Payload { path: String, source: PayloadError },
     /// 寫出去的內容核對不符。
     Verify { path: PathBuf, why: String },
+    /// 呼叫的人要求停下來（例如使用者取消）；寫到一半的檔案已經記過日誌，回滾會刪掉。
+    Stopped,
 }
 
 impl fmt::Display for InstallError {
@@ -68,6 +70,7 @@ impl fmt::Display for InstallError {
             }
             Self::Payload { path, source } => write!(f, "讀負載失敗（{path}）：{source}"),
             Self::Verify { path, why } => write!(f, "核對失敗（{}）：{why}", path.display()),
+            Self::Stopped => f.write_str("被要求停下來"),
         }
     }
 }
@@ -85,6 +88,11 @@ impl std::error::Error for InstallError {
     }
 }
 
+/// 寫檔案時的回報：參數是這次已經寫了幾 bytes（只增不減），回傳 `false` 就停下來
+/// （[`InstallError::Stopped`]）。每一批開始前、每個檔案開始前、每寫完一塊資料都會叫一次，
+/// 所以要很便宜；節流是呼叫的人的事。
+pub type Watch<'w> = dyn FnMut(u64) -> bool + 'w;
+
 /// 把負載的檔案寫進安裝目錄。
 pub struct FileInstaller<'a> {
     journal: &'a mut JournalWriter,
@@ -94,6 +102,9 @@ pub struct FileInstaller<'a> {
     batch_bytes: u64,
     /// 已知存在的資料夾（原本就有，或這次記過、建過的）。
     known_dirs: HashSet<PathBuf>,
+    watch: Option<&'a mut Watch<'a>>,
+    /// 到目前為止寫了幾 bytes（給 `watch`）。
+    written: u64,
     #[cfg(test)]
     fail: Option<tests::Fail>,
     #[cfg(test)]
@@ -117,6 +128,8 @@ impl<'a> FileInstaller<'a> {
             batch_files: DEFAULT_BATCH_FILES,
             batch_bytes: DEFAULT_BATCH_BYTES,
             known_dirs,
+            watch: None,
+            written: 0,
             #[cfg(test)]
             fail: None,
             #[cfg(test)]
@@ -131,6 +144,22 @@ impl<'a> FileInstaller<'a> {
         self
     }
 
+    /// 寫的時候回報進度、問要不要停，見 [`Watch`]。
+    pub fn with_watch(mut self, watch: &'a mut Watch<'a>) -> Self {
+        self.watch = Some(watch);
+        self
+    }
+
+    /// 問 `watch` 要不要停。沒有 `watch` 就一直做下去。
+    fn tick(&mut self) -> Result<(), InstallError> {
+        if let Some(w) = self.watch.as_mut()
+            && !w(self.written)
+        {
+            return Err(InstallError::Stopped);
+        }
+        Ok(())
+    }
+
     /// 依清單順序寫出所有檔案。`files` 是 `Payload::files()`。
     pub fn install_all(
         &mut self,
@@ -140,6 +169,8 @@ impl<'a> FileInstaller<'a> {
         let mut stats = Stats::default();
         let mut idx = 0;
         while idx < manifest.files.len() {
+            // 停在批次之間：這一批還沒記日誌。
+            self.tick()?;
             let end = self.batch_end(&manifest.files, idx);
             let batch = self.plan(&manifest.files[idx..end])?;
 
@@ -161,6 +192,7 @@ impl<'a> FileInstaller<'a> {
                 stats.dirs += 1;
             }
             for (entry, path) in &batch.files {
+                self.tick()?;
                 let Some(next) = files.next_file() else {
                     return Err(payload_err(
                         &entry.path,
@@ -320,6 +352,8 @@ impl<'a> FileInstaller<'a> {
                 })?;
             hasher.update(&buf[..n]);
             total += n as u64;
+            self.written += n as u64;
+            self.tick()?;
         }
         let crc = hasher.finalize();
         if total != entry.size || crc != entry.crc32 {
