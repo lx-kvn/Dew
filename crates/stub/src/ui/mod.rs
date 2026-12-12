@@ -1,0 +1,79 @@
+//! 安裝畫面：Win32 視窗加 Direct2D／DirectWrite 自己畫（ADR-0005），預設用 CPU 畫。
+//!
+//! 對外只有一個入口 [`run`]：呼叫的人給 [`Screen`]（畫什麼）和 [`Worker`]（做什麼事），
+//! 畫面負責視窗、拖曳、動畫和結果頁，不碰檔案、登錄表，也不自己開 App 或檔案總管。
+//! 圖示被收下時畫面叫 `Worker::start`，`Worker` 在自己的執行緒做事，
+//! 用 [`Notifier`] 回報進度和結果（內部是 `PostMessage`，不用跟畫面搶鎖）。
+//!
+//! 版面照舊專案（600×420、圖示 90、三欄），文字原則見實驗 05 的 README。
+
+mod gfx;
+mod shots;
+mod spring;
+mod view;
+mod window;
+
+pub use shots::{Scene, Shooter};
+pub use window::{Notifier, RunOptions, run, run_with};
+
+/// 這個畫面是安裝還是解除安裝（對應 ADR-0001 的兩種身分）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Install,
+    Uninstall,
+}
+
+/// 畫什麼。全部是顯示用的字串和圖，畫面不會拿它們去動任何東西。
+#[derive(Clone, Debug)]
+pub struct Screen {
+    pub mode: Mode,
+    /// 程式名稱
+    pub name: String,
+    /// 版本。只有「已安裝」頁會顯示
+    pub version: String,
+    /// 安裝路徑。安裝畫面滑到資料夾上、或拖曳中才顯示
+    pub install_path: String,
+    /// App 圖示（PNG 檔的內容）。`None` 或解不開時用 Windows 一般的程式圖示
+    pub icon_png: Option<Vec<u8>>,
+    /// 一開始就顯示「已安裝」頁（只對安裝畫面有意義）
+    pub already_installed: bool,
+}
+
+/// 安裝失敗並已還原時，內文要說的原因。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cause {
+    DiskFull,
+    /// 沒有特別的說法，只告訴使用者「所有變更都已還原」
+    Other,
+}
+
+/// `Worker` 做完的結果。清單裡的字串是顯示用的（例如相對安裝目錄的路徑），文字的其他部分由畫面組。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    /// 安裝完成
+    Installed,
+    /// 安裝失敗，已全部還原
+    InstallRolledBack(Cause),
+    /// 安裝失敗，還有沒拆掉的東西
+    InstallIncomplete(Vec<String>),
+    /// 使用者中途取消，而且已全部還原：畫面直接關掉，不顯示結果頁
+    Cancelled,
+    /// 解除安裝完成。`kept` 是因為安裝後被改過而保留的檔案（沒有就空的）
+    Uninstalled { kept: Vec<String> },
+    /// 解除安裝沒做完，列出還在的東西
+    UninstallIncomplete(Vec<String>),
+}
+
+/// 呼叫的人實際做事的地方。所有方法都在畫面執行緒被呼叫，要馬上回來，
+/// 費時的事自己開執行緒做。
+pub trait Worker {
+    /// 圖示被收下了。開一條執行緒做事，用 `notify` 回報；最後一定要呼叫一次 `notify.done`。
+    fn start(&mut self, notify: Notifier);
+    /// 安裝中使用者按了關閉（只會呼叫一次）：請設取消旗標，核心還原完會以
+    /// [`Outcome::Cancelled`] 或別的結果收尾。解除安裝不能取消，不會呼叫。
+    fn cancel(&mut self) {}
+    /// 按了「開啟」。呼叫完畫面會關閉。
+    fn open_app(&mut self) {}
+    /// 按了「在檔案總管中顯示」。
+    fn show_folder(&mut self) {}
+}

@@ -1,0 +1,135 @@
+//! 安裝畫面截圖：用假的 `Screen` 把每個畫面存成 2 倍大小的 PNG（淺色和深色各一組），
+//! 改了畫面之後拿來並排比對。圖是程式自己畫的，不是拍螢幕。
+//!
+//! ```text
+//! cargo run --release --example ui_shots -- <輸出資料夾> [--icon <App 圖示的 PNG>]
+//! ```
+//!
+//! 沒給 `--icon` 就用 Windows 一般的程式圖示。路徑、名稱都是假的。
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use stub::ui::{Cause, Mode, Outcome, Scene, Screen, Shooter};
+
+fn screen(mode: Mode, icon: &Option<Vec<u8>>, already_installed: bool) -> Screen {
+    Screen {
+        mode,
+        name: "Haze".into(),
+        version: "0.2.0".into(),
+        install_path: "C:\\Users\\x\\AppData\\Local\\Programs\\Haze".into(),
+        icon_png: icon.clone(),
+        already_installed,
+    }
+}
+
+fn list(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+fn main() -> ExitCode {
+    let mut dir = None;
+    let mut icon_path = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--icon" => icon_path = args.next().map(PathBuf::from),
+            _ => dir = Some(PathBuf::from(a)),
+        }
+    }
+    let Some(dir) = dir else {
+        eprintln!("用法：ui_shots <輸出資料夾> [--icon <PNG>]");
+        return ExitCode::from(2);
+    };
+    let icon = match icon_path.map(std::fs::read).transpose() {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("讀不到圖示：{e}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("建不了資料夾：{e}");
+        return ExitCode::from(2);
+    }
+
+    let install = screen(Mode::Install, &icon, false);
+    let blocked = screen(Mode::Install, &icon, true);
+    let uninstall = screen(Mode::Uninstall, &icon, false);
+    let kept = list(&[
+        "config\\settings.json",
+        "config\\keymap.json",
+        "logs\\2026-12-10.log",
+        "logs\\2026-12-11.log",
+        "logs\\2026-12-12.log",
+        "themes\\我的主題.toml",
+        "notes.txt",
+    ]);
+    let shots: Vec<(&str, &Screen, Scene)> = vec![
+        ("01-install", &install, Scene::Initial),
+        ("02-install-dragging", &install, Scene::Dragging),
+        ("03-install-progress", &install, Scene::Working),
+        (
+            "04-install-done",
+            &install,
+            Scene::Result(Outcome::Installed),
+        ),
+        (
+            "05-install-failed",
+            &install,
+            Scene::Result(Outcome::InstallRolledBack(Cause::DiskFull)),
+        ),
+        (
+            "06-install-done-keyboard",
+            &install,
+            Scene::ResultKeyboard(Outcome::Installed),
+        ),
+        (
+            "07-install-incomplete",
+            &install,
+            Scene::Result(Outcome::InstallIncomplete(list(&[
+                "Haze.exe（使用中）",
+                "「開始」功能表捷徑",
+            ]))),
+        ),
+        ("08-already-installed", &blocked, Scene::Initial),
+        ("09-uninstall", &uninstall, Scene::Initial),
+        ("10-uninstall-dragging", &uninstall, Scene::Dragging),
+        (
+            "11-uninstall-done-kept",
+            &uninstall,
+            Scene::Result(Outcome::Uninstalled { kept }),
+        ),
+        (
+            "12-uninstall-done-clean",
+            &uninstall,
+            Scene::Result(Outcome::Uninstalled { kept: vec![] }),
+        ),
+        (
+            "13-uninstall-incomplete",
+            &uninstall,
+            Scene::Result(Outcome::UninstallIncomplete(list(&["Haze.exe"]))),
+        ),
+        ("14-uninstall-progress", &uninstall, Scene::Working),
+    ];
+
+    let shooter = match Shooter::new() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("畫圖工具建不起來：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for dark in [false, true] {
+        for (name, screen, scene) in &shots {
+            let suffix = if dark { "-dark" } else { "" };
+            let path = dir.join(format!("{name}{suffix}.png"));
+            if let Err(e) = shooter.shoot(screen, scene, dark, &path) {
+                eprintln!("{} 畫不出來：{e}", path.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    println!("已存到 {}", dir.display());
+    ExitCode::SUCCESS
+}

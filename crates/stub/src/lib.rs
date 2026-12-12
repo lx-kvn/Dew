@@ -9,5 +9,6 @@ pub mod product;
 pub mod role;
 pub mod roots;
 pub mod self_delete;
+pub mod ui;
 pub mod undo;
 pub mod uninstall;

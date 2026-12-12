@@ -1,0 +1,134 @@
+//! 截圖：不開視窗，把畫面畫到圖片上存成 PNG（2 倍大小）。給 `examples/ui_shots.rs` 用，
+//! 改了畫面之後拿來並排比對。圖是程式自己畫的，不是拍螢幕，不會拍到別的東西。
+
+use std::path::Path;
+
+use windows::Win32::Foundation::{E_FAIL, GENERIC_WRITE};
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::*;
+use windows::core::{HSTRING, Result};
+
+use super::gfx::{Fonts, Gfx, IconSources};
+use super::view::{App, H, ICON, W};
+use super::{Outcome, Screen};
+
+/// 要拍哪一格。
+#[derive(Clone, Debug)]
+pub enum Scene {
+    /// 視窗剛開起來的樣子（拖曳頁；`Screen::already_installed` 時是「已安裝」頁）
+    Initial,
+    /// 拖曳到一半、已經在目的地上面
+    Dragging,
+    /// 做事中、進度 40%
+    Working,
+    /// 某個結果頁
+    Result(Outcome),
+    /// 結果頁，用鍵盤把焦點移到第一個按鈕
+    ResultKeyboard(Outcome),
+}
+
+/// 畫截圖用的工具組。建好之後可以拍很多張。
+pub struct Shooter {
+    d2d: ID2D1Factory,
+    dw: IDWriteFactory,
+    wic: IWICImagingFactory,
+    fonts: Fonts,
+    bmp: IWICBitmap,
+    rt: ID2D1RenderTarget,
+}
+
+const SCALE: f32 = 2.0;
+
+impl Shooter {
+    pub fn new() -> Result<Self> {
+        // SAFETY: 一般 COM 呼叫。COM 不收掉：截圖工具用完就結束行程
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let fonts = Fonts::new(&dw)?;
+            let (pw, ph) = ((W * SCALE) as u32, (H * SCALE) as u32);
+            let bmp =
+                wic.CreateBitmap(pw, ph, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                ..Default::default()
+            };
+            let rt = d2d.CreateWicBitmapRenderTarget(&bmp, &props)?;
+            Ok(Self {
+                d2d,
+                dw,
+                wic,
+                fonts,
+                bmp,
+                rt,
+            })
+        }
+    }
+
+    /// 畫一格存成 `path`（PNG）。
+    pub fn shoot(&self, screen: &Screen, scene: &Scene, dark: bool, path: &Path) -> Result<()> {
+        let mut app = App::new(
+            96.0 * SCALE,
+            self.dw.clone(),
+            self.fonts.clone(),
+            screen.clone(),
+            dark,
+            false,
+        );
+        match scene {
+            Scene::Initial => {}
+            Scene::Dragging => app.shot_dragging(),
+            Scene::Working => app.shot_working(),
+            Scene::Result(o) => app.show_result(o),
+            Scene::ResultKeyboard(o) => {
+                app.show_result(o);
+                app.shot_focus();
+            }
+        }
+        let icons = IconSources::load(&self.wic, screen.icon_png.as_deref());
+        let g = Gfx::new(
+            &self.d2d,
+            &self.wic,
+            self.rt.clone(),
+            &icons,
+            ICON,
+            96.0 * SCALE,
+        )?;
+        // SAFETY: BeginDraw/EndDraw 成對
+        unsafe {
+            g.rt.BeginDraw();
+            app.draw(&g);
+            g.rt.EndDraw(None, None)?;
+        }
+        save_png(&self.wic, &self.bmp, path)
+    }
+}
+
+fn save_png(wic: &IWICImagingFactory, bmp: &IWICBitmap, path: &Path) -> Result<()> {
+    // SAFETY: 一般 COM 呼叫
+    unsafe {
+        let stream = wic.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
+        let enc = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        enc.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        enc.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+        let frame = frame.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        frame.Initialize(None)?;
+        frame.WriteSource(bmp, std::ptr::null())?;
+        frame.Commit()?;
+        enc.Commit()?;
+    }
+    Ok(())
+}

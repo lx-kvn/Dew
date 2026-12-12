@@ -40,7 +40,7 @@
 |---|---|---|---|---|---|
 | [017](017-install-progress-cancel.md) | 安裝核心回報進度、可以中途取消 | 是 | Opus | — | 完成 |
 | [018](018-payload-icon.md) | 清單裡放程式圖示 | 是 | Opus | — | 待做 |
-| [019](019-ui-into-stub.md) | 把實驗 05 的畫面搬進正式專案 | 否 | Sonnet | Opus 看一眼 | 待做 |
+| [019](019-ui-into-stub.md) | 把實驗 05 的畫面搬進正式專案 | 否 | Sonnet | Opus 看一眼 | 完成 |
 | [020](020-install-with-ui.md) | 安裝身分接上畫面 | 否 | Sonnet | Opus | 待做 |
 | [021](021-uninstall-with-ui.md) | 解除安裝身分接上畫面 | 是 | Opus | — | 待做 |
 | [022](022-m1-acceptance.md) | M1 驗收：正式環境裝拆一次、量體積和開啟時間 | 否 | Opus | — | 待做 |
