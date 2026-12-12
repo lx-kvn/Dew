@@ -32,6 +32,8 @@ pub struct Env {
     /// 解除安裝資訊的上層機碼（HKCU 底下的路徑），
     /// 正式是 Software\Microsoft\Windows\CurrentVersion\Uninstall
     pub uninstall_key_parent: String,
+    /// 暫存資料夾：自我刪除時，解除安裝程式從這裡跑（任務單 015）。正式是 %TEMP%
+    pub temp_dir: PathBuf,
 }
 
 /// 用 SHGetKnownFolderPath 取得系統資料夾。
@@ -57,6 +59,8 @@ impl Env {
             data_dir: known_folder(&FOLDERID_LocalAppData)?.join(PRODUCT_NAME),
             uninstall_key_parent: r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
                 .to_string(),
+            // std 用的是 GetTempPath2W（Windows 自己的 API），不是自己讀環境變數拼。
+            temp_dir: std::env::temp_dir(),
         })
     }
 
@@ -68,6 +72,7 @@ impl Env {
             start_menu_dir: root.join("StartMenu").join("Programs"),
             data_dir: root.join("Data").join(PRODUCT_NAME),
             uninstall_key_parent: format!(r"{reg_root}\Uninstall"),
+            temp_dir: root.join("Temp"),
         }
     }
 }

@@ -249,7 +249,7 @@ fn remove_opened(path: &Path, f: &File, kind: Kind) -> io::Result<Outcome> {
     }
 }
 
-fn final_path(h: HANDLE) -> io::Result<Vec<u16>> {
+pub(crate) fn final_path(h: HANDLE) -> io::Result<Vec<u16>> {
     let mut buf = vec![0u16; 300];
     loop {
         // SAFETY: h 是開著的 handle；緩衝區是我們自己的。
@@ -285,7 +285,7 @@ fn crc_of(mut f: &File) -> io::Result<u32> {
 
 /// 標記成「關掉時刪除」。先用新的方式（無視唯讀、名字立刻消失）；
 /// 檔案系統不支援（例如 FAT）就退回舊方式：先拿掉唯讀，再標記刪除。
-fn mark_delete(h: HANDLE, attrs: u32) -> io::Result<()> {
+pub(crate) fn mark_delete(h: HANDLE, attrs: u32) -> io::Result<()> {
     let ex = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
             FILE_DISPOSITION_FLAG_DELETE.0
