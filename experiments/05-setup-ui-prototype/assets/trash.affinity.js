@@ -179,20 +179,13 @@ function paper(px, py, R, soft) {
 // 兩層：大而淡的一層往前擴散，貼著桶底的一層小而深一點，讓桶子「站」在地上。
 const sh = add(ell(cx, cyB + 36, rxF + CR * 1.05, ryB * 0.9), solid(20, 25, 35, 68)); blur([sh], 46);
 const shC = add(ell(cx, cyB + ryB - 20, rxF + CR * 0.7, 28), solid(20, 25, 35, 40)); blur([shC], 16);
-// 貼著桶底輪廓的一圈影子：只畫在桶身外面（桶身是半透明的，畫在裡面會透出一條暗帶），
-// 沿著底邊和左右兩個圓角往外暈開，圓角往上收的地方旁邊也有影子，桶子才不會像浮起來
+// 接觸影子：落在地面上（不會沿著桶身往上爬）。地面就是桶底平面，高度 = 圓角最低點
+// cyF + CR，影子是這個平面上、比桶子最寬處稍大的橢圓；圓角往內收的地方旁邊剛好露出影子，
+// 桶子才像站在地上，不會浮起來
 {
-  const inner = bottomEdge(120);
-  const up = 46;   // 圓角上方的桶身側邊也往上延伸一點，影子才不會在圓角起點突然斷掉
-  const innerPath = [[xAt(cyF - up, -1), cyF - up], ...inner, [xAt(cyF - up, 1), cyF - up]];
-  const outerPath = innerPath.map(([x, y]) => {
-    const dx = (x - cx) / rxB, dy = Math.max(0, y - cyF) / ryB, l = Math.hypot(dx, dy) || 1;
-    // 越往上越細：圓角起點以上慢慢收到 0，影子不會在側邊突然斷掉
-    const t = Math.min(1, Math.max(0, (y - (cyF - up)) / (up + 40))), k = t * t * (3 - 2 * t);
-    return [x + 10 * k * dx / l, y + (10 * dy / l + 6) * k];
-  });
-  const hug = add([...outerPath, ...innerPath.reverse()], solid(20, 25, 35, 50));
-  blur([hug], 10);
+  const floorY = cyF + CR;
+  const hug = add(ell(cx, floorY + 4, rxB + 8, ryB + 2), solid(20, 25, 35, 42));
+  blur([hug], 14);
 }
 
 // 2. 桶口外圈（整圈）＋ 桶口內側
