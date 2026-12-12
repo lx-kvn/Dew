@@ -96,7 +96,7 @@ impl Shooter {
                 app.shot_focus();
             }
         }
-        let icons = IconSources::load(&self.wic, screen.icon_png.as_deref());
+        let icons = IconSources::load(&self.wic, &screen.icon);
         let g = Gfx::new(
             &self.d2d,
             &self.wic,

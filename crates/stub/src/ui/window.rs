@@ -476,7 +476,6 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
     } else {
         format!("解除安裝「{}」", screen.name)
     };
-    let app_icon = screen.icon_png.clone();
     // SAFETY: 以下都是建立視窗、COM 物件的一般呼叫
     unsafe {
         let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -484,7 +483,7 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
         let wic: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let fonts = Fonts::new(&dw)?;
-        let icons = IconSources::load(&wic, app_icon.as_deref());
+        let icons = IconSources::load(&wic, &screen.icon);
 
         let dark = options.dark.unwrap_or_else(system_dark);
         let reduced = system_reduced_motion();

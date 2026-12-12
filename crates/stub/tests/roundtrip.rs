@@ -159,7 +159,8 @@ impl Fixture {
 
     /// 跑解除安裝，回傳（原檔結束碼，等暫存那份做完之後的 log）。
     fn uninstall(&self, name: &str) -> (i32, String) {
-        let args = with_log(&self.t, test_env_args(&self.t), name);
+        let mut args = with_log(&self.t, test_env_args(&self.t), name);
+        args.push("--no-ui".into()); // 不開畫面，照 016 直接拆（任務單 021）
         let code = run(&self.uninstall_exe(), &args);
         let log = if code == 0 {
             wait_done(&log_of(&self.t, name))
@@ -295,6 +296,7 @@ fn 不在暫存位置的程式收到_uninstall_from_結束碼_2_什麼都沒動(
         f.journal().to_str().unwrap().into(),
         "--parent".into(),
         "4".into(),
+        "--no-ui".into(),
     ]);
     let args = with_log(&f.t, args, "evil.log");
     assert_eq!(run(&f.uninstall_exe(), &args), 2);
@@ -310,6 +312,7 @@ fn 不在暫存位置的程式收到_uninstall_from_結束碼_2_什麼都沒動(
         f.journal().to_str().unwrap().into(),
         "--parent".into(),
         "4".into(),
+        "--no-ui".into(),
     ]);
     assert_eq!(run(&f.installer, &args), 2);
     f.assert_untouched();

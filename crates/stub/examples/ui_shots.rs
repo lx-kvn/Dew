@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use stub::ui::{Cause, Mode, Outcome, Scene, Screen, Shooter};
+use stub::ui::{AppIcon, Cause, Mode, Outcome, Scene, Screen, Shooter};
 
 fn screen(mode: Mode, icon: &Option<Vec<u8>>, already_installed: bool) -> Screen {
     Screen {
@@ -18,7 +18,7 @@ fn screen(mode: Mode, icon: &Option<Vec<u8>>, already_installed: bool) -> Screen
         name: "Haze".into(),
         version: "0.2.0".into(),
         install_path: "C:\\Users\\x\\AppData\\Local\\Programs\\Haze".into(),
-        icon_png: icon.clone(),
+        icon: icon.clone().map_or(AppIcon::Stock, AppIcon::Png),
         already_installed,
     }
 }
@@ -115,6 +115,16 @@ fn main() -> ExitCode {
             "15-install-cancelled",
             &install,
             Scene::Result(Outcome::Cancelled),
+        ),
+        (
+            "16-uninstall-failed",
+            &uninstall,
+            Scene::Result(Outcome::UninstallFailed { removed: false }),
+        ),
+        (
+            "17-uninstall-leftovers",
+            &uninstall,
+            Scene::Result(Outcome::UninstallFailed { removed: true }),
         ),
     ];
 

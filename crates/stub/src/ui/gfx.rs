@@ -1,5 +1,7 @@
 //! 畫圖資源：顏色、字型、圖示（自己畫的資料夾和回收筒、安裝內容裡的 App 圖示）。
 
+use std::path::Path;
+
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -9,6 +11,8 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 use windows::core::{HSTRING, PCWSTR, Result};
+
+use super::AppIcon;
 
 // ---------- 顏色 ----------
 
@@ -232,17 +236,21 @@ fn stock_icon(wic: &IWICImagingFactory, id: SHSTOCKICONID) -> Option<IWICBitmap>
     };
     // SAFETY: info 是本函式擁有的，cbSize 已設好
     unsafe { SHGetStockIconInfo(id, SHGSI_ICONLOCATION, &mut info).ok()? };
+    file_icon(wic, PCWSTR(info.szPath.as_ptr()), info.iIcon)
+}
+
+/// 從 exe（或 dll、ico）挖第 `index` 個圖示，256 px（檔案裡沒有那麼大的會被放大）。
+fn exe_icon(wic: &IWICImagingFactory, exe: &Path) -> Option<IWICBitmap> {
+    let path = HSTRING::from(exe.as_os_str());
+    file_icon(wic, PCWSTR(path.as_ptr()), 0)
+}
+
+fn file_icon(wic: &IWICImagingFactory, path: PCWSTR, index: i32) -> Option<IWICBitmap> {
     let mut large = HICON::default();
-    // SAFETY: szPath 是以 0 結尾的字串，輸出參數是本函式擁有的；HICON 用完就 DestroyIcon
+    // SAFETY: path 是以 0 結尾的字串、活到呼叫結束（呼叫的人保證）；
+    // 輸出參數是本函式擁有的；HICON 用完就 DestroyIcon
     unsafe {
-        let hr = SHDefExtractIconW(
-            PCWSTR(info.szPath.as_ptr()),
-            info.iIcon,
-            0,
-            Some(&mut large),
-            None,
-            256,
-        );
+        let hr = SHDefExtractIconW(path, index, 0, Some(&mut large), None, 256);
         if hr != S_OK || large.is_invalid() {
             return None;
         }
@@ -273,11 +281,14 @@ fn png(wic: &IWICImagingFactory, bytes: &[u8]) -> Option<IWICBitmap> {
 }
 
 impl IconSources {
-    /// `app_png` 是 App 圖示的 PNG；沒有或解不開就用 Windows 一般的程式圖示。
-    pub fn load(wic: &IWICImagingFactory, app_png: Option<&[u8]>) -> Self {
-        let app = app_png
-            .and_then(|b| png(wic, b))
-            .or_else(|| stock_icon(wic, SIID_APPLICATION));
+    /// App 圖示拿不到或解不開就用 Windows 一般的程式圖示。
+    pub fn load(wic: &IWICImagingFactory, app: &AppIcon) -> Self {
+        let app = match app {
+            AppIcon::Stock => None,
+            AppIcon::Png(b) => png(wic, b),
+            AppIcon::Exe(p) => exe_icon(wic, p),
+        }
+        .or_else(|| stock_icon(wic, SIID_APPLICATION));
         Self {
             app,
             folder: png(wic, FOLDER_PLAIN),

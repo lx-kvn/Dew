@@ -16,6 +16,8 @@ mod window;
 pub use shots::{Scene, Shooter};
 pub use window::{Notifier, RunOptions, run, run_with};
 
+use std::path::PathBuf;
+
 /// 這個畫面是安裝還是解除安裝（對應 ADR-0001 的兩種身分）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -33,10 +35,22 @@ pub struct Screen {
     pub version: String,
     /// 安裝路徑。安裝畫面滑到資料夾上、或拖曳中才顯示
     pub install_path: String,
-    /// App 圖示（PNG 檔的內容）。`None` 或解不開時用 Windows 一般的程式圖示
-    pub icon_png: Option<Vec<u8>>,
+    /// App 圖示。拿不到或解不開時用 Windows 一般的程式圖示
+    pub icon: AppIcon,
     /// 一開始就顯示「已安裝」頁（只對安裝畫面有意義）
     pub already_installed: bool,
+}
+
+/// App 圖示從哪裡來。
+#[derive(Clone, Debug, Default)]
+pub enum AppIcon {
+    /// Windows 一般的程式圖示
+    #[default]
+    Stock,
+    /// PNG 檔的內容（安裝檔的清單裡帶的）
+    Png(Vec<u8>),
+    /// 從這支 exe 挖第一個圖示（解除安裝時用主程式的；安裝時沒把 PNG 存下來）
+    Exe(PathBuf),
 }
 
 /// 安裝失敗並已還原時，內文要說的原因。
@@ -66,6 +80,9 @@ pub enum Outcome {
     Uninstalled { kept: Vec<String> },
     /// 解除安裝沒做完，列出還在的東西
     UninstallIncomplete(Vec<String>),
+    /// 解除安裝失敗，沒有清單可列。`removed`：程式本身已經拆掉，只剩收尾沒做完
+    /// （剩下空資料夾或紀錄）；`false` 是什麼都還沒動
+    UninstallFailed { removed: bool },
 }
 
 /// 呼叫的人實際做事的地方。所有方法都在畫面執行緒被呼叫，要馬上回來，

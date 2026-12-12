@@ -6,15 +6,18 @@
 //! 安裝檔，雙擊（沒有參數）：  正式環境，開安裝畫面，裝到預設位置
 //! 安裝檔，開畫面測試：       stub.exe --test-env <暫存根目錄> <HKCU 底下的測試機碼> [--log <檔案>]
 //! 安裝檔，沒有畫面（測試）： stub.exe --install-to <資料夾> --test-env <暫存根目錄> <測試機碼> [--log <檔案>]
-//! 解除安裝：                uninstall.exe --test-env <暫存根目錄> <測試機碼> [--log <檔案>]
+//! 解除安裝，雙擊（沒有參數）：正式環境
+//! 解除安裝，開畫面測試：     uninstall.exe --test-env <暫存根目錄> <測試機碼> [--log <檔案>]
+//! 解除安裝，沒有畫面（測試）：uninstall.exe --test-env <暫存根目錄> <測試機碼> [--log <檔案>] --no-ui
 //! ```
 //!
-//! 解除安裝會把自己複製到暫存資料夾、從那裡啟動並結束（任務單 015），暫存那份收到
-//! `--uninstall-from <日誌> --parent <handle>`（只有 stub 自己會傳）才真的動手拆。
-//! 解除安裝的畫面還沒接（任務單 021），正式環境的解除安裝先不動作。
+//! 解除安裝的原檔不開畫面：把自己複製到暫存資料夾、從那裡啟動並結束（任務單 015）。
+//! 暫存那份收到 `--uninstall-from <日誌> --parent <handle>`（只有 stub 自己會傳）才真的動手拆，
+//! 原檔收到的測試參數原樣跟在後面（正式環境就只有這兩個）。暫存那份開「拖到資源回收筒」的
+//! 畫面（任務單 021），有 `--no-ui` 才照 016 不開畫面直接拆（整合測試用）。
 //!
-//! 有參數就一定要 `--test-env`，測試機碼一定要在 `Software\DewTest\` 底下，
-//! 安裝資料夾一定要在暫存根目錄底下。結果寫進 `--log`（視窗程式沒有主控台）。
+//! 除了暫存那份的那兩個參數，有參數就一定要 `--test-env`，測試機碼一定要在
+//! `Software\DewTest\` 底下，安裝資料夾一定要在暫存根目錄底下。結果寫進 `--log`（視窗程式沒有主控台）。
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -34,11 +37,15 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use stub::env::Env;
 use stub::install::{self, Check, InstallError, InstallReport, Progress, TEST_REG_PREFIX};
-use stub::journal::Op;
+use stub::journal::{self, Op};
+use stub::ops::registry;
 use stub::product::PRODUCT_NAME;
 use stub::role::{self, Role};
+use stub::roots::AllowedRoots;
 use stub::self_delete::{self, ARG_FROM, ARG_PARENT};
-use stub::ui::{self, Cause, Mode as UiMode, Notifier, Outcome as UiOutcome, Screen, Worker};
+use stub::ui::{
+    self, AppIcon, Cause, Mode as UiMode, Notifier, Outcome as UiOutcome, Screen, Worker,
+};
 use stub::undo::{Outcome, Report};
 use stub::uninstall::{self, UninstallError, UninstallReport};
 
@@ -55,6 +62,8 @@ struct Args {
     from: Option<PathBuf>,
     /// `--parent`：只有暫存那份會收到。
     parent: Option<String>,
+    /// `--no-ui`：不開畫面（解除安裝的整合測試用）。只有測試環境能用。
+    no_ui: bool,
 }
 
 /// 這次是哪種身分（決定哪些參數可以出現）。
@@ -72,6 +81,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut log = None;
     let mut from = None;
     let mut parent = None;
+    let mut no_ui = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -92,6 +102,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 ));
             }
             ARG_PARENT => parent = Some(it.next().ok_or("--parent 後面要接值")?.clone()),
+            "--no-ui" => no_ui = true,
             other => return Err(format!("不認得的參數：{other}")),
         }
     }
@@ -106,8 +117,6 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "測試機碼一定要在 {TEST_REG_PREFIX} 底下：{reg_root}"
         ));
     }
-    let plain =
-        |p: &Path| p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir));
     if !plain(&test_root) {
         return Err("暫存根目錄要是絕對路徑，而且不能有 ..".into());
     }
@@ -131,7 +140,13 @@ fn parse(args: &[String]) -> Result<Args, String> {
         log,
         from,
         parent,
+        no_ui,
     })
+}
+
+/// 絕對路徑、而且沒有 `..`。
+fn plain(p: &Path) -> bool {
+    p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir))
 }
 
 /// 參數決定的環境和模式。
@@ -139,9 +154,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
 enum Launch {
     /// 沒有任何參數（雙擊）：正式環境，開畫面。
     Production,
-    /// 只有 `--test-env`（可加 `--log`）：測試環境，開畫面。
+    /// 剛好只有 `--uninstall-from <日誌> --parent <值>`：正式環境交棒出去的暫存那份，開畫面。
+    ProductionCopy { from: PathBuf, parent: String },
+    /// 有 `--test-env`、沒有 `--install-to` 和 `--no-ui`：測試環境，開畫面。
     TestUi(Args),
-    /// 有 `--install-to`、或交棒用的參數：測試環境，沒有畫面（照舊）。
+    /// 有 `--install-to` 或 `--no-ui`：測試環境，沒有畫面（照舊）。
     Headless(Args),
 }
 
@@ -149,14 +166,26 @@ fn launch(argv: &[String]) -> Result<Launch, String> {
     if argv.is_empty() {
         return Ok(Launch::Production);
     }
+    // 正式環境的暫存那份：hand_off 傳的順序就是這樣，後面沒有別的參數。
+    if let [f, from, p, parent] = argv
+        && f == ARG_FROM
+        && p == ARG_PARENT
+    {
+        let from = PathBuf::from(from);
+        if !plain(&from) {
+            return Err("--uninstall-from 的日誌要是絕對路徑，而且不能有 ..".into());
+        }
+        return Ok(Launch::ProductionCopy {
+            from,
+            parent: parent.clone(),
+        });
+    }
     let args = parse(argv)?;
-    Ok(
-        if args.install_to.is_none() && args.from.is_none() && args.parent.is_none() {
-            Launch::TestUi(args)
-        } else {
-            Launch::Headless(args)
-        },
-    )
+    Ok(if args.install_to.is_some() || args.no_ui {
+        Launch::Headless(args)
+    } else {
+        Launch::TestUi(args)
+    })
 }
 
 /// 這個身分該有哪些參數、不該有哪些。
@@ -244,11 +273,11 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
         }
     };
     let env = match &launch {
-        Launch::Production => match Env::current_user() {
+        Launch::Production | Launch::ProductionCopy { .. } => match Env::current_user() {
             Ok(env) => env,
             Err(e) => {
                 say(&format!("取得系統資料夾失敗：{e}"));
-                show_error("無法取得系統資料夾，安裝無法開始。");
+                show_error("無法取得系統資料夾，無法繼續。");
                 return 2;
             }
         },
@@ -277,14 +306,24 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
     }
 
     // 暫存那份是從暫存資料夾啟動的，旁邊沒有日誌，不能用 detect 判斷。
-    if let Launch::Headless(args) = &launch
+    let test_args = match &launch {
+        Launch::Production => None,
+        Launch::ProductionCopy { from, parent } => {
+            return run_copy(&env, from, parent, true, &exe, say);
+        }
+        Launch::TestUi(args) | Launch::Headless(args) => Some(args),
+    };
+    if let Some(args) = test_args
         && (args.from.is_some() || args.parent.is_some())
     {
         if let Err(e) = check_shape(args, Kind::Copy) {
             say(&format!("參數錯誤：{e}"));
             return 2;
         }
-        return run_copy(&env, args, &exe, say);
+        let (Some(from), Some(parent)) = (&args.from, &args.parent) else {
+            return 2;
+        };
+        return run_copy(&env, from, parent, !args.no_ui, &exe, say);
     }
     match role::detect(&exe) {
         Ok(Role::Install) => match &launch {
@@ -295,23 +334,18 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
                 }
                 run_install(&env, args, &exe, say)
             }
-            Launch::Production | Launch::TestUi(_) => run_install_ui(&env, &exe, say),
+            _ => run_install_ui(&env, &exe, say),
         },
-        Ok(Role::Uninstall { journal }) => match &launch {
-            Launch::TestUi(args) | Launch::Headless(args) => {
-                if let Err(e) = check_shape(args, Kind::Uninstall) {
-                    say(&format!("參數錯誤：{e}"));
-                    return 2;
-                }
-                run_hand_off(&env, args, &exe, &journal, say)
+        Ok(Role::Uninstall { journal }) => {
+            if let Some(args) = test_args
+                && let Err(e) = check_shape(args, Kind::Uninstall)
+            {
+                say(&format!("參數錯誤：{e}"));
+                return 2;
             }
-            Launch::Production => {
-                // 解除安裝的畫面是任務單 021，還沒接。
-                say("正式環境的解除安裝還沒接上畫面");
-                show_error("解除安裝的畫面還沒完成，目前無法使用。");
-                2
-            }
-        },
+            let ui = !matches!(launch, Launch::Headless(_));
+            run_hand_off(&env, test_args, ui, &exe, &journal, say)
+        }
         Err(e) => {
             say(&format!("判斷不出身分：{e}"));
             2
@@ -358,7 +392,7 @@ fn screen_for(check: &Check) -> Screen {
             .and_then(|i| i.version.clone())
             .unwrap_or_else(|| m.app_version.clone()),
         install_path: check.install_dir.display().to_string(),
-        icon_png: m.icon_png.clone(),
+        icon: m.icon_png.clone().map_or(AppIcon::Stock, AppIcon::Png),
         already_installed: check.installed.is_some(),
     }
 }
@@ -526,13 +560,7 @@ fn left_over(report: &Report, note: Option<&str>, install_dir: &Path) -> Vec<Str
     let mut left: Vec<String> = Vec::new();
     for item in report.problems() {
         let text = match &item.op {
-            Op::CreateFile { path, .. } | Op::CreateDir { path } => {
-                match path.strip_prefix(install_dir) {
-                    Ok(rel) if rel.as_os_str().is_empty() => "安裝資料夾".to_string(),
-                    Ok(rel) => rel.display().to_string(),
-                    Err(_) => path.display().to_string(),
-                }
-            }
+            Op::CreateFile { path, .. } | Op::CreateDir { path } => shown(path, install_dir),
             Op::CreateShortcut { .. } => "開始功能表的捷徑".to_string(),
             Op::RegCreateKey { .. } | Op::RegSetValue { .. } => "登錄表中的項目".to_string(),
         };
@@ -585,15 +613,12 @@ fn run_install(env: &Env, args: &Args, exe: &Path, say: &mut dyn FnMut(&str)) ->
     }
 }
 
-/// 解除安裝的原檔：交給暫存那份就結束，自己不拆。
-fn run_hand_off(
-    env: &Env,
-    args: &Args,
-    exe: &Path,
-    journal: &Path,
-    say: &mut dyn FnMut(&str),
-) -> u8 {
-    // 原樣傳下去的參數：--test-env <根> <機碼> [--log <檔案>]
+/// 原檔交給暫存那份時，跟在交棒參數後面原樣傳下去的參數。測試環境：
+/// `--test-env <根> <機碼> [--log <檔案>] [--no-ui]`；正式環境什麼都不傳，暫存那份就會用正式環境。
+fn pass_down(test: Option<&Args>) -> Vec<OsString> {
+    let Some(args) = test else {
+        return Vec::new();
+    };
     let mut pass: Vec<OsString> = vec![
         "--test-env".into(),
         args.test_root.as_os_str().to_owned(),
@@ -603,57 +628,269 @@ fn run_hand_off(
         pass.push("--log".into());
         pass.push(log.as_os_str().to_owned());
     }
-    match self_delete::hand_off(env, exe, journal, &pass) {
+    if args.no_ui {
+        pass.push("--no-ui".into());
+    }
+    pass
+}
+
+/// 解除安裝的原檔：不開畫面，交給暫存那份就結束，自己不拆。`ui`：失敗時跳訊息框。
+fn run_hand_off(
+    env: &Env,
+    test: Option<&Args>,
+    ui: bool,
+    exe: &Path,
+    journal: &Path,
+    say: &mut dyn FnMut(&str),
+) -> u8 {
+    match self_delete::hand_off(env, exe, journal, &pass_down(test)) {
         Ok(h) => {
             say(&format!("交給暫存那份：{}", h.copy.display()));
             0
         }
         Err(e) => {
             say(&format!("交棒失敗：{e}"));
+            if ui {
+                show_error(&format!("無法開始解除安裝。\n\n{e}"));
+            }
             2
         }
     }
 }
 
-/// 暫存那份：等原檔結束，然後照日誌拆。
-fn run_copy(env: &Env, args: &Args, exe: &Path, say: &mut dyn FnMut(&str)) -> u8 {
-    let (Some(journal), Some(parent)) = (&args.from, &args.parent) else {
-        return 2;
+/// 暫存那份：確認身分、等原檔結束，然後開畫面（`ui`）或直接照日誌拆。
+fn run_copy(
+    env: &Env,
+    journal: &Path,
+    parent: &str,
+    ui: bool,
+    exe: &Path,
+    say: &mut dyn FnMut(&str),
+) -> u8 {
+    let mut refuse = |why: String| {
+        say(&why);
+        if ui {
+            show_error(&format!("無法解除安裝，沒有做任何變更。\n\n{why}"));
+        }
+        2
     };
     // 自己不能有負載（有的話是安裝檔，不是解除安裝程式）。
     match payload::open(exe) {
         Ok(None) => {}
-        Ok(Some(_)) => {
-            say("身分不對：這支程式有安裝內容，不是解除安裝程式");
-            return 2;
-        }
-        Err(e) => {
-            say(&format!("讀不懂程式裡的安裝內容：{e}"));
-            return 2;
-        }
+        Ok(Some(_)) => return refuse("身分不對：這支程式有安裝內容，不是解除安裝程式".into()),
+        Err(e) => return refuse(format!("讀不懂程式裡的安裝內容：{e}")),
     }
     if !self_delete::is_handed_off_copy(env, exe) {
-        say("身分不對：這支程式不在暫存資料夾的交棒位置，不動手");
-        return 2;
+        return refuse("身分不對：這支程式不在暫存資料夾的交棒位置，不動手".into());
     }
     if let Err(e) = self_delete::wait_for_parent(parent) {
-        say(&format!("等原檔失敗：{e}"));
-        return 2;
+        return refuse(format!("等原檔失敗：{e}"));
     }
-    match uninstall::uninstall(env, journal) {
+    if ui {
+        return run_uninstall_ui(env, journal, say);
+    }
+    log_uninstall(&uninstall::uninstall(env, journal), say)
+}
+
+/// 解除安裝的結果寫進 log，回傳結束碼。
+fn log_uninstall(
+    result: &Result<UninstallReport, UninstallError>,
+    say: &mut dyn FnMut(&str),
+) -> u8 {
+    match result {
         Ok(r) => {
-            say_done(&r, say);
+            say_done(r, say);
             0
         }
         Err(e) => {
             say(&format!("失敗：{e}"));
-            if let UninstallError::Incomplete(r) = &e {
+            if let UninstallError::Incomplete(r) = e {
                 for item in &r.report.items {
                     say(&format!("  還原 {}：{}", item.op.name(), item.outcome));
                 }
             }
             1
         }
+    }
+}
+
+/// 暫存那份開「拖到資源回收筒」的畫面，使用者拖進去才真的拆。
+fn run_uninstall_ui(env: &Env, journal: &Path, say: &mut dyn FnMut(&str)) -> u8 {
+    let screen = match uninstall_screen(env, journal) {
+        Ok(s) => s,
+        Err(e) => {
+            say(&format!("讀不懂解除安裝紀錄：{e}"));
+            show_error("解除安裝紀錄無法讀取。為避免弄壞你的檔案，沒有做任何變更。");
+            return 2;
+        }
+    };
+    say(&format!(
+        "開畫面（解除安裝）：{}，安裝在 {}",
+        screen.name, screen.install_path
+    ));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let worker = UninstallWorker {
+        env: env.clone(),
+        journal: journal.to_path_buf(),
+        install_dir: PathBuf::from(&screen.install_path),
+        log: log.clone(),
+    };
+    let result = ui::run(screen, worker);
+    for line in log.lock().map(|l| l.clone()).unwrap_or_default() {
+        say(&line);
+    }
+    match result {
+        Ok(None) => {
+            say("沒開始就關掉了，什麼都沒動");
+            0
+        }
+        Ok(Some(UiOutcome::Uninstalled { .. })) => 0,
+        Ok(Some(o)) => {
+            say(&format!("結束，沒有拆完：{o:?}"));
+            1
+        }
+        Err(e) => {
+            say(&format!("開不了解除安裝畫面：{e}"));
+            show_error("無法開啟解除安裝畫面，沒有做任何變更。");
+            2
+        }
+    }
+}
+
+/// 畫面要顯示的資料，全部從日誌和登錄表讀（只讀，不動手）。日誌讀不懂就不開畫面。
+fn uninstall_screen(env: &Env, journal_path: &Path) -> Result<Screen, String> {
+    let runs = journal::read(journal_path).map_err(|e| e.to_string())?;
+    let [run] = runs.as_slice() else {
+        return Err(format!("紀錄裡有 {} 次安裝，只預期一次", runs.len()));
+    };
+    if !run.committed {
+        return Err("上次安裝沒有完成".into());
+    }
+    let dir = &run.begin.install_dir;
+    let roots = AllowedRoots::for_run(env, dir, &run.begin.app_id).map_err(|e| e.to_string())?;
+    let key = roots.uninstall_key();
+    let name = reg_string(&key, "DisplayName")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "這個程式".into());
+    // 圖示從主程式挖（安裝時沒有把 PNG 存下來，2026-12-13 使用者決定）。只認安裝資料夾裡的。
+    let icon = reg_string(&key, "DisplayIcon")
+        .map(PathBuf::from)
+        .filter(|p| plain(p) && p.starts_with(dir))
+        .map_or(AppIcon::Stock, AppIcon::Exe);
+    Ok(Screen {
+        mode: UiMode::Uninstall,
+        name,
+        version: run.begin.app_version.clone(),
+        install_path: dir.display().to_string(),
+        icon,
+        already_installed: false,
+    })
+}
+
+/// 讀登錄表的字串值（REG_SZ、REG_EXPAND_SZ，不展開）。沒有或不是字串就 `None`。
+fn reg_string(key: &str, name: &str) -> Option<String> {
+    let v = registry::read_value(key, name).ok()??;
+    if v.kind != 1 && v.kind != 2 {
+        return None;
+    }
+    let units: Vec<u16> = v
+        .data
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    Some(String::from_utf16_lossy(&units))
+}
+
+/// 畫面叫它做事：另一條執行緒呼叫解除安裝核心。不能取消（2026-12-13 使用者決定）。
+struct UninstallWorker {
+    env: Env,
+    journal: PathBuf,
+    install_dir: PathBuf,
+    /// 核心的詳細結果，畫面關掉之後寫進 log。
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl Worker for UninstallWorker {
+    fn start(&mut self, notify: Notifier) {
+        let env = self.env.clone();
+        let journal = self.journal.clone();
+        let install_dir = self.install_dir.clone();
+        let log = self.log.clone();
+        let for_thread = notify.clone();
+        let spawned = thread::Builder::new()
+            .name("uninstall".into())
+            .spawn(move || {
+                let result = uninstall::uninstall(&env, &journal);
+                let mut lines = Vec::new();
+                log_uninstall(&result, &mut |l| lines.push(l.to_string()));
+                if let Ok(mut l) = log.lock() {
+                    l.extend(lines);
+                }
+                for_thread.done(uninstall_outcome(&result, &install_dir));
+            });
+        if spawned.is_err() {
+            // 執行緒開不起來：什麼都還沒動。
+            notify.done(UiOutcome::UninstallFailed { removed: false });
+        }
+    }
+
+    fn show_folder(&mut self) {
+        // SAFETY: 字串在呼叫期間都活著；沒有擁有者視窗。
+        unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &HSTRING::from(self.install_dir.as_os_str()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+}
+
+/// 解除安裝核心的結果對到畫面的結果。
+fn uninstall_outcome(
+    result: &Result<UninstallReport, UninstallError>,
+    install_dir: &Path,
+) -> UiOutcome {
+    match result {
+        Ok(r) => UiOutcome::Uninstalled {
+            kept: kept_list(r, install_dir),
+        },
+        Err(UninstallError::Incomplete(r)) => {
+            UiOutcome::UninstallIncomplete(left_over(&r.report, None, install_dir))
+        }
+        // 項目都拆了，只剩日誌或空資料夾沒收掉。
+        Err(UninstallError::Cleanup(_)) => UiOutcome::UninstallFailed { removed: true },
+        // 日誌讀不懂、對不起來、位置不允許：什麼都沒動。
+        Err(_) => UiOutcome::UninstallFailed { removed: false },
+    }
+}
+
+/// 留下來的東西：改過的檔案，加上裡面有新東西的資料夾（已經因為留下的檔案而在的就不重複列）。
+fn kept_list(r: &UninstallReport, install_dir: &Path) -> Vec<String> {
+    let mut kept: Vec<String> = r.kept_files.iter().map(|p| shown(p, install_dir)).collect();
+    for d in &r.kept_dirs {
+        if r.kept_files.iter().any(|f| f.starts_with(d)) {
+            continue;
+        }
+        let text = shown(d, install_dir);
+        if !kept.contains(&text) {
+            kept.push(text);
+        }
+    }
+    kept
+}
+
+/// 檔案和資料夾給使用者看的寫法：相對安裝資料夾的路徑，安裝資料夾本身寫「安裝資料夾」。
+fn shown(path: &Path, install_dir: &Path) -> String {
+    match path.strip_prefix(install_dir) {
+        Ok(rel) if rel.as_os_str().is_empty() => "安裝資料夾".to_string(),
+        Ok(rel) => rel.display().to_string(),
+        Err(_) => path.display().to_string(),
     }
 }
 
@@ -805,14 +1042,110 @@ mod tests {
     }
 
     #[test]
-    fn 有_install_to_或交棒參數是沒有畫面的那條() {
+    fn 有_install_to_或_no_ui_是沒有畫面的那條() {
         let base = ["--test-env", r"C:\t", r"Software\DewTest\abc"];
         let mut a = v(&base);
         a.extend(v(&["--install-to", r"C:\t\Foo"]));
         assert!(matches!(launch(&a), Ok(Launch::Headless(_))));
         let mut a = v(&base);
-        a.extend(v(&[ARG_FROM, r"C:\t\j", ARG_PARENT, "4"]));
+        a.extend(v(&[ARG_FROM, r"C:\t\j", ARG_PARENT, "4", "--no-ui"]));
         assert!(matches!(launch(&a), Ok(Launch::Headless(_))));
+        // 021：交棒參數本身不再代表沒有畫面，暫存那份預設開畫面
+        let mut a = v(&base);
+        a.extend(v(&[ARG_FROM, r"C:\t\j", ARG_PARENT, "4"]));
+        assert!(matches!(launch(&a), Ok(Launch::TestUi(_))));
+    }
+
+    // ---------- 021：解除安裝的環境和交棒參數 ----------
+
+    #[test]
+    fn 剛好只有交棒參數是正式環境的暫存那份() {
+        let l = launch(&v(&[ARG_FROM, r"C:\u\j.jsonl", ARG_PARENT, "4"])).unwrap();
+        assert_eq!(
+            l,
+            Launch::ProductionCopy {
+                from: PathBuf::from(r"C:\u\j.jsonl"),
+                parent: "4".into()
+            }
+        );
+        // 日誌不是乾淨的絕對路徑
+        for bad in ["j", r"C:\u\..\j"] {
+            assert!(
+                launch(&v(&[ARG_FROM, bad, ARG_PARENT, "4"])).is_err(),
+                "{bad}"
+            );
+        }
+        // 順序不對、多了別的參數：照一般規則，沒有 --test-env 就拒絕
+        assert!(launch(&v(&[ARG_PARENT, "4", ARG_FROM, r"C:\u\j"])).is_err());
+        for extra in ["--no-ui", "--log", "--bogus"] {
+            let a = v(&[ARG_FROM, r"C:\u\j", ARG_PARENT, "4", extra]);
+            assert!(launch(&a).is_err(), "{extra}");
+        }
+    }
+
+    #[test]
+    fn no_ui_一定要跟_test_env_一起() {
+        assert!(launch(&v(&["--no-ui"])).is_err());
+        assert!(launch(&v(&["--no-ui", "--log", r"C:\t\l.txt"])).is_err());
+        let a = launch(&v(&[
+            "--test-env",
+            r"C:\t",
+            r"Software\DewTest\abc",
+            "--no-ui",
+        ]));
+        let Ok(Launch::Headless(a)) = a else {
+            panic!("應該是 Headless：{a:?}");
+        };
+        assert!(a.no_ui);
+        assert!(check_shape(&a, Kind::Uninstall).is_ok());
+    }
+
+    /// 原檔收到什麼、交棒時怎麼組參數，暫存那份照同一套規則解析，要得到一樣的環境和模式。
+    fn copy_launch(original: &[&str]) -> Launch {
+        let test = match launch(&v(original)).unwrap() {
+            Launch::Production => None,
+            Launch::TestUi(a) | Launch::Headless(a) => Some(a),
+            l => panic!("原檔不該是 {l:?}"),
+        };
+        // 跟 self_delete::hand_off 一樣：交棒參數在前，原樣傳的在後。
+        let mut argv = v(&[ARG_FROM, r"C:\u\j.jsonl", ARG_PARENT, "4"]);
+        for p in pass_down(test.as_ref()) {
+            argv.push(p.into_string().unwrap());
+        }
+        launch(&argv).unwrap()
+    }
+
+    #[test]
+    fn 暫存那份收到的環境跟原檔一致() {
+        // 正式環境：什麼都不傳，暫存那份也是正式環境
+        assert!(pass_down(None).is_empty());
+        assert!(matches!(copy_launch(&[]), Launch::ProductionCopy { .. }));
+
+        // 測試環境開畫面：根目錄、機碼、log 都傳下去，暫存那份也開畫面
+        let l = copy_launch(&[
+            "--test-env",
+            r"C:\t",
+            r"Software\DewTest\abc",
+            "--log",
+            r"C:\t\l.txt",
+        ]);
+        let Launch::TestUi(a) = l else {
+            panic!("應該是 TestUi：{l:?}");
+        };
+        assert_eq!(a.test_root, PathBuf::from(r"C:\t"));
+        assert_eq!(a.reg_root, r"Software\DewTest\abc");
+        assert_eq!(a.log, Some(PathBuf::from(r"C:\t\l.txt")));
+        assert!(!a.no_ui);
+        assert!(check_shape(&a, Kind::Copy).is_ok());
+
+        // 測試環境不開畫面：--no-ui 也要傳下去
+        let l = copy_launch(&["--test-env", r"C:\t", r"Software\DewTest\abc", "--no-ui"]);
+        let Launch::Headless(a) = l else {
+            panic!("應該是 Headless：{l:?}");
+        };
+        assert!(a.no_ui);
+        assert_eq!(a.log, None);
+        assert!(check_shape(&a, Kind::Copy).is_ok());
     }
 
     #[test]
@@ -998,5 +1331,76 @@ mod tests {
         };
         let (o, _) = outcome_of(Err(err), &dir);
         assert!(matches!(o, UiOutcome::InstallIncomplete(l) if l.len() == 1));
+    }
+
+    // ---------- 021：解除安裝的結果對到畫面 ----------
+
+    fn uninstalled(kept_files: Vec<PathBuf>, kept_dirs: Vec<PathBuf>) -> UninstallReport {
+        UninstallReport {
+            report: Report::default(),
+            kept_files,
+            kept_dirs,
+        }
+    }
+
+    #[test]
+    fn 解除安裝成功_列出留下的檔案和有新東西的資料夾() {
+        let dir = PathBuf::from(r"C:\t\Foo");
+        let o = |r| uninstall_outcome(&Ok(r), &dir);
+        assert_eq!(
+            o(uninstalled(vec![], vec![])),
+            UiOutcome::Uninstalled { kept: vec![] }
+        );
+        // 留下的檔案寫相對路徑；因為留下檔案才在的資料夾不重複列
+        assert_eq!(
+            o(uninstalled(
+                vec![dir.join("conf").join("a.ini")],
+                vec![dir.join("conf"), dir.clone()],
+            )),
+            UiOutcome::Uninstalled {
+                kept: vec![r"conf\a.ini".into()]
+            }
+        );
+        // 只有資料夾（裡面是程式後來自己寫的檔案）：列資料夾，安裝資料夾本身用白話
+        assert_eq!(
+            o(uninstalled(vec![], vec![dir.join("cache"), dir.clone()])),
+            UiOutcome::Uninstalled {
+                kept: vec!["cache".into(), "安裝資料夾".into()]
+            }
+        );
+    }
+
+    #[test]
+    fn 解除安裝失敗_照有沒有動手選頁面() {
+        let dir = PathBuf::from(r"C:\t\Foo");
+        let o = |e| uninstall_outcome(&Err(e), &dir);
+        let busy = Report {
+            items: vec![item(
+                Op::CreateFile {
+                    path: dir.join("Foo.exe"),
+                    size: 1,
+                    crc32: 0,
+                },
+                Outcome::Failed(io::Error::other("busy")),
+            )],
+        };
+        assert_eq!(
+            o(UninstallError::Incomplete(UninstallReport {
+                report: busy,
+                kept_files: vec![],
+                kept_dirs: vec![],
+            })),
+            UiOutcome::UninstallIncomplete(vec!["Foo.exe".into()])
+        );
+        assert_eq!(
+            o(UninstallError::Cleanup("刪不掉".into())),
+            UiOutcome::UninstallFailed { removed: true }
+        );
+        for e in [
+            UninstallError::NoJournal(dir.join("j")),
+            UninstallError::Mismatch("x".into()),
+        ] {
+            assert_eq!(o(e), UiOutcome::UninstallFailed { removed: false });
+        }
     }
 }

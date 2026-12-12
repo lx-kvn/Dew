@@ -370,7 +370,7 @@ impl App {
             Outcome::Uninstalled { kept } if !kept.is_empty() => Info::new(
                 Glyph::Check,
                 format!("已解除安裝「{n}」"),
-                "下列檔案在安裝後有變更，為避免遺失資料而保留：".into(),
+                "下列項目在安裝後有變更，為避免遺失資料而保留：".into(),
                 kept.clone(),
                 vec![
                     btn("在檔案總管中顯示", Act::OpenFolder, false),
@@ -389,6 +389,20 @@ impl App {
                 format!("無法完整解除安裝「{n}」"),
                 format!("下列檔案正在使用中。結束「{n}」後再解除安裝一次。"),
                 left.clone(),
+                vec![btn("關閉", Act::Done, true)],
+            ),
+            Outcome::UninstallFailed { removed: false } => Info::new(
+                Glyph::Cross,
+                format!("無法解除安裝「{n}」"),
+                "沒有移除任何東西。".into(),
+                vec![],
+                vec![btn("關閉", Act::Done, true)],
+            ),
+            Outcome::UninstallFailed { removed: true } => Info::new(
+                Glyph::Bang,
+                format!("無法完整解除安裝「{n}」"),
+                format!("「{n}」已經移除，但有些資料夾沒有刪掉。"),
+                vec![],
                 vec![btn("關閉", Act::Done, true)],
             ),
         }
