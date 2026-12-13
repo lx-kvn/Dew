@@ -1,6 +1,6 @@
 # 037：打包工具 `Dew.exe` 的視窗和第一頁
 
-- 狀態：待做
+- 狀態：完成（commit 見 README 總表）
 - 危險區：否
 - 建議模型：Sonnet
 - 審查：Opus
@@ -59,3 +59,45 @@ cargo build --release --locked -p packager
 - 不做表單、不打包（038、039 的事）。
 - 不改 `crates/ui`、`crates/builder`、`crates/stub`；缺什麼停下來回報。
 - 不接 OLE 拖放、不做拖到上方時反白（ADR-0010 記為還沒決定）。
+
+## 結果
+
+做了什麼：
+
+- 新增 `crates/packager`（`[[bin]] name = "Dew"`，`windows_subsystem = "windows"`），拆成 `main.rs`、`window.rs`、`view.rs`、`dialog.rs`。依賴 `ui`、`builder`，沒有改它們。
+- 視窗：內容區 560×460 DIP、不能拉大小或最大化，標題用 `PRODUCT_NAME`，Per-Monitor V2，`WM_DPICHANGED` 時重設大小並重建畫圖資源，CPU 畫（`D2D1_RENDER_TARGET_TYPE_SOFTWARE`），第一格畫好才露臉。深淺色跟 `system_dark`，標題列用 DWM 跟著變，`WM_SETTINGCHANGE` 時重讀；`--dark`／`--light` 強制（強制時不理系統切換）。
+- 三頁：`Page::Empty`、`Loading`、`Form`（暫時的）。拖放（`DragAcceptFiles` + `WM_DROPFILES`）只收第一個項目：資料夾、`.json`（`BuildConfig::load` 後掃 `source`）、其他顯示紅字。掃描在背景執行緒，做完用 `PostMessageW` 通知，結果放一個 `static Mutex`（讀取中不收新的，所以同時只有一份）。失敗回空白頁、紅字顯示 `BuildError`／`ConfigError` 的訊息。
+- 「選擇資料夾…」用 `IFileOpenDialog` + `FOS_PICKFOLDERS`，在 `with_app` 外面開（避免重複借用）。
+- `App` 存 `source: Option<Scan>`、`config: Option<(PathBuf, BuildConfig)>`，038 直接加欄位。畫和點擊判斷共用 `view::layout(page)`。按鈕滑過反白、按下當下變色並內縮，放開時還在同一個按鈕上才算點擊。
+- 測試 8 個：版面（按鈕在視窗內、在框內、不壓到字和錯誤訊息）、點擊判斷、按下後移開不算點擊、檔案大小字串、失敗回空白頁、`classify`、`load`（資料夾和壞設定檔）。測試用的暫存資料夾都在系統暫存區、測完刪掉。
+
+判斷：
+
+- 單子寫「虛線框跟按鈕不重疊」，我當作「按鈕不壓到框裡的字和框外的錯誤訊息，且整個在框裡面」（照實驗 07，按鈕本來就在虛線框裡面）。
+- 虛線框比實驗 07 矮一點（底邊 `H - 56`），騰出下面一條放紅字。
+- 暫時的填資料頁也接受拖放（換一個資料夾）。讀取中不收。
+- 加了一個不公開的 `--open <路徑>`：開起來就當作這個路徑被拖進來，只為了手測（真的拖放沒辦法用程式模擬）。
+
+手測（只用 `../實驗/測試資料/haze-0.2.0` 和暫存的 `.txt`，截圖用 `shot.ps1`，只拍 Dew.exe 自己的視窗，放 `../實驗/037-輸出/`）：
+
+- 雙擊式啟動沒有黑色視窗（`windows_subsystem`，用 `Start-Process` 開，程序正常回應）。
+- `--light`、`--dark` 空白頁都開過，標題列跟著變。
+- `--open haze-0.2.0`：暫時的填資料頁寫著 `haze-0.2.0`、2 個檔案、13.8 MB、主程式 `Haze.exe`（淺色、深色都看過）。
+- `--open test.txt`：停在空白頁，下面紅字「只能拖資料夾或 .dew.json」。
+- `--open` 不存在的路徑：同樣走紅字（歸類成其他）。
+- `Dew.exe`（release）334 KB。
+
+沒驗證：
+
+- 真的用滑鼠把資料夾或 `.json` 拖進視窗（`WM_DROPFILES` 路徑只有程式碼，沒有實際拖過）。
+- 點「選擇資料夾…」開系統對話框、選完進頁面。
+- 滑鼠滑過、按下的視覺回饋（只有單元測試驗證狀態，沒親眼看過）。
+- 拖到不同 DPI 的螢幕、系統深淺色執行中切換。
+- 設定檔（`.dew.json`）正常讀取的整條路徑（只測了壞設定檔的錯誤訊息）。
+- 以系統管理員身分執行時，UIPI 會擋住從一般檔案總管拖進來的檔案（沒處理）。
+
+### Opus 審查（2026-12-14）
+
+- 看過程式和截圖（空白頁淺／深色、Haze 暫時頁、紅字），三個檢查自己再跑一次都過。`Dew.exe` 334 KB。
+- 小幫手問的都照它的做法：按鈕放在虛線框裡（跟實驗 07 一樣；單子「不重疊」的意思是不壓到字）；框底邊上移騰出紅字那一行；暫時頁也能再拖進來換資料夾（038 照留）；`--open <路徑>` 留著當不公開的手測參數；測試名稱用中文（跟 builder 一樣）。
+- 真的拖放、點「選擇資料夾…」、按鈕手感還沒人親手試過，留給使用者在 039 做完後一起手測。
