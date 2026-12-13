@@ -47,6 +47,26 @@ pub fn stub_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("stub.exe"))
 }
 
+/// 路徑最後一段（檔名或資料夾名）。分隔符號 `\` 和 `/` 都認。
+fn last_part(path: &str) -> &str {
+    path.trim_end_matches(['\\', '/'])
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(path)
+}
+
+/// 給畫面看的錯誤訊息。會帶長路徑的 `OutputInsideSource` 只留資料夾名，其他照 builder 的原樣
+/// （builder 的字也會出現在命令列，這裡不改）。
+pub fn friendly(e: &builder::BuildError) -> String {
+    match e {
+        builder::BuildError::OutputInsideSource { source, .. } => format!(
+            "安裝檔不能存在來源資料夾「{}」裡面，請換一個位置。",
+            last_part(source)
+        ),
+        other => other.to_string(),
+    }
+}
+
 /// 打包，成功再存設定檔。錯誤回要給使用者看的訊息。
 pub fn run(
     cfg: &BuildConfig,
@@ -56,7 +76,7 @@ pub fn run(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Built, String> {
     let plan = cfg.to_plan(version).map_err(|e| e.to_string())?;
-    let summary = builder::build(&plan, stub, out, progress).map_err(|e| e.to_string())?;
+    let summary = builder::build(&plan, stub, out, progress).map_err(|e| friendly(&e))?;
 
     let cfg_path = sidecar_path(out, &cfg.folder_name);
     let shown = cfg_path
@@ -67,8 +87,10 @@ pub fn run(
         Sidecar::Save => cfg
             .save(&cfg_path)
             .err()
-            .map(|e| format!("設定檔沒有存成：{e}")),
-        Sidecar::KeepOther => Some(format!("旁邊已經有另一個程式的 {shown}，這次的設定沒有存")),
+            .map(|e| format!("無法儲存設定檔：{e}")),
+        Sidecar::KeepOther => Some(format!(
+            "未儲存設定檔：同一個位置已有其他 App 的「{shown}」。"
+        )),
     };
     Ok(Built {
         out: out.to_path_buf(),
@@ -200,6 +222,20 @@ mod tests {
     }
 
     #[test]
+    fn 長路徑只留資料夾名() {
+        let e = builder::BuildError::OutputInsideSource {
+            out: "C:\\a\\b\\haze-0.2.0\\x.exe".into(),
+            source: "C:\\a\\b\\haze-0.2.0".into(),
+        };
+        assert_eq!(
+            friendly(&e),
+            "安裝檔不能存在來源資料夾「haze-0.2.0」裡面，請換一個位置。"
+        );
+        assert_eq!(last_part("D:/x/y/"), "y");
+        assert_eq!(last_part("solo"), "solo");
+    }
+
+    #[test]
     fn 輸出在來源裡面會失敗() {
         let t = Tmp::new("inside");
         let src = t.0.join("src");
@@ -214,7 +250,7 @@ mod tests {
             &mut |_| {},
         )
         .unwrap_err();
-        assert!(err.contains("裡面"), "{err}");
+        assert!(err.contains("裡面") && !err.contains('\\'), "{err}");
         assert!(!src.join("x.exe").exists());
     }
 }

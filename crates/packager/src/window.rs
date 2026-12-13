@@ -21,7 +21,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ILFree, SHOpenFolderAndSelectItems,
-    SHParseDisplayName, SIID_APPLICATION,
+    SHParseDisplayName, SIID_APPLICATION, SIID_WARNING,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
@@ -29,13 +29,16 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 use crate::dialog;
 use crate::make;
 use crate::view::{
-    App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, W, edit_rect,
+    App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop, W, edit_rect,
     field_box,
 };
 use ui::color::{DARK, LIGHT};
 use ui::image;
 use ui::product::PRODUCT_NAME;
 use ui::system::{ms_since_process_start, system_dark};
+
+/// 拖進來或選到的東西不能用時，紅字顯示的話。
+const NOT_ACCEPTED: &str = "請拖入資料夾或 .dew.json 設定檔。";
 
 /// 背景掃描做完，結果放在 [`INBOX`]。
 const WM_LOADED: u32 = WM_APP + 1;
@@ -150,7 +153,7 @@ fn load(target: Dropped) -> Loaded {
                 let scan = builder::scan(&cfg.source).map_err(|e| e.to_string())?;
                 Ok((scan, Some((p, cfg))))
             }),
-        Dropped::Other => Err("只能拖資料夾或 .dew.json".to_string()),
+        Dropped::Other => Err(NOT_ACCEPTED.to_string()),
     };
     Loaded { result }
 }
@@ -159,7 +162,7 @@ fn load(target: Dropped) -> Loaded {
 fn begin(hwnd: HWND, path: PathBuf) {
     let target = classify(&path);
     if target == Dropped::Other {
-        with_app(|a| a.reject("只能拖資料夾或 .dew.json"));
+        with_app(|a| a.reject(NOT_ACCEPTED));
         invalidate(hwnd);
         return;
     }
@@ -244,6 +247,8 @@ fn render(hwnd: HWND) {
                             dash: r.dash.clone(),
                             icon: None,
                             icon_ver: None,
+                            warn: None,
+                            warn_tried: false,
                         })
                     })
             };
@@ -259,6 +264,14 @@ fn render(hwnd: HWND) {
             let src = with_app(|a| a.preview_source()).unwrap_or(PreviewSource::Nothing);
             g.icon = icon_bitmap(&r.wic, g, dpi, src);
             g.icon_ver = Some(ver);
+        }
+        // 失敗頁的警告圖示：第一次需要時才做（48 DIP）
+        if !g.warn_tried && with_app(|a| a.page == Page::Failed).unwrap_or(false) {
+            g.warn_tried = true;
+            g.warn = image::stock_icon(&r.wic, SIID_WARNING).and_then(|bmp| {
+                let rt: ID2D1RenderTarget = g.rt.cast().ok()?;
+                image::to_d2d(&r.wic, &rt, &bmp, (dpi / 2.0).round() as u32, dpi).ok()
+            });
         }
         let g = &*g;
         // SAFETY: BeginDraw/EndDraw 成對
@@ -529,6 +542,11 @@ fn do_action(hwnd: HWND, hit: Hit) {
                 begin(hwnd, path);
             }
         }
+        Hit::PickConfig => {
+            if let Some(path) = dialog::pick_config(hwnd) {
+                begin(hwnd, path);
+            }
+        }
         Hit::Round => {
             with_app(|a| a.toggle_round());
             request_preview(hwnd);
@@ -562,14 +580,16 @@ fn do_action(hwnd: HWND, hit: Hit) {
     invalidate(hwnd);
 }
 
-/// 鍵盤：Tab 在輸入框之間換、Enter 等於按主要按鈕、Esc 在完成頁等於「再做一個」。
+/// 鍵盤：Tab／Shift+Tab 依序走過輸入框和自己畫的元件；空白鍵按下有焦點的元件；
+/// Enter 按有焦點的按鈕（下拉也是），其他情況等於按主要按鈕；Alt+↓ 打開下拉；
+/// Esc 在完成頁等於「製作另一個」。
 /// 輸入框會自己吃掉這些鍵，所以在訊息送出去之前先看。回傳 `true` 就是處理掉了。
 fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
-    if msg.message != WM_KEYDOWN {
+    if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
         return false;
     }
     let key = VIRTUAL_KEY(msg.wParam.0 as u16);
-    if !matches!(key, VK_TAB | VK_RETURN | VK_ESCAPE) {
+    if !matches!(key, VK_TAB | VK_RETURN | VK_ESCAPE | VK_SPACE | VK_DOWN) {
         return false;
     }
     let Some(edits) = with_res(|r| r.edits) else {
@@ -581,36 +601,81 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
     }
     // SAFETY: 讀按鍵狀態
     let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 };
-    if down(VK_CONTROL) || down(VK_MENU) {
+    let alt = down(VK_MENU);
+    // Alt 只有 Alt+↓ 要管；Ctrl 的組合鍵都不碰
+    if down(VK_CONTROL) || (alt && key != VK_DOWN) {
         return false;
     }
     let in_edit = edits.contains(&msg.hwnd);
-    let Some(page) = with_app(|a| a.page) else {
+    let Some((page, kfocus)) = with_app(|a| (a.page, a.kfocus)) else {
         return false;
     };
     match key {
         VK_TAB => {
-            if page != Page::Form {
+            let Some(stops) = with_app(|a| a.tab_stops()) else {
+                return false;
+            };
+            if stops.is_empty() {
                 return false;
             }
-            let n = edits.len();
+            let n = stops.len();
             // SAFETY: 取得目前焦點
             let focus = unsafe { GetFocus() };
-            let next = match edits.iter().position(|e| *e == focus) {
+            let cur = match edits.iter().position(|e| *e == focus) {
+                Some(i) => Some(Stop::Edit(i)),
+                None => kfocus.map(Stop::Btn),
+            };
+            let next = match stops.iter().position(|s| Some(*s) == cur) {
                 Some(i) if down(VK_SHIFT) => (i + n - 1) % n,
                 Some(i) => (i + 1) % n,
                 None if down(VK_SHIFT) => n - 1,
                 None => 0,
             };
-            // SAFETY: 都是本視窗的輸入框；換過去順便全選，打字會直接蓋掉
-            unsafe {
-                let _ = SetFocus(Some(edits[next]));
-                SendMessageW(edits[next], EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            match stops[next] {
+                Stop::Edit(i) => {
+                    with_app(|a| a.kfocus = None);
+                    // SAFETY: 都是本視窗的輸入框；換過去順便全選，打字會直接蓋掉
+                    unsafe {
+                        let _ = SetFocus(Some(edits[i]));
+                        SendMessageW(edits[i], EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                    }
+                }
+                Stop::Btn(h) => {
+                    with_app(|a| a.kfocus = Some(h));
+                    // SAFETY: 本視窗；焦點交回視窗本身，輸入框會收到失去焦點
+                    unsafe {
+                        let _ = SetFocus(Some(hwnd));
+                    }
+                }
+            }
+            invalidate(hwnd);
+            true
+        }
+        VK_SPACE => {
+            // 輸入框裡的空白是打字
+            let Some(h) = kfocus.filter(|_| !in_edit) else {
+                return false;
+            };
+            if with_app(|a| a.enabled(h)).unwrap_or(false) {
+                do_action(hwnd, h);
             }
             true
         }
+        VK_DOWN => {
+            if alt && !in_edit && kfocus == Some(Hit::MainExe) {
+                do_action(hwnd, Hit::MainExe);
+                true
+            } else {
+                false
+            }
+        }
         VK_RETURN => {
-            let hit = with_app(|a| a.primary().filter(|h| a.enabled(*h))).flatten();
+            // 焦點在下拉或一般按鈕上，Enter 就是按它；在開關上或沒有焦點，按主要按鈕
+            let hit = with_app(|a| match a.kfocus {
+                Some(h) if h != Hit::Round && !in_edit && a.enabled(h) => Some(h),
+                _ => a.primary().filter(|h| a.enabled(*h)),
+            })
+            .flatten();
             if let Some(h) = hit {
                 do_action(hwnd, h);
             }
@@ -860,7 +925,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 // 輸入框改字、失去焦點都會馬上回頭通知；這時狀態可能正被借著，借不到就略過
                 match code {
                     EN_SETFOCUS => {
-                        with_app(|a| a.focus_field = Some(i));
+                        with_app(|a| {
+                            a.focus_field = Some(i);
+                            a.kfocus = None;
+                        });
                     }
                     EN_KILLFOCUS => {
                         with_app(|a| {

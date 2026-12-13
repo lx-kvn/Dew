@@ -24,15 +24,24 @@ use crate::make::Built;
 pub const W: f32 = 560.0;
 pub const H: f32 = 460.0;
 
+/// Tab 會走過的東西：系統的輸入框（第幾個），或自己畫的按鈕、開關、下拉。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stop {
+    Edit(usize),
+    Btn(Hit),
+}
+
 /// 可以點的東西。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
     PickFolder,
+    /// 開啟之前存的設定檔（`.dew.json`）
+    PickConfig,
     /// 「套用圓角」開關
     Round,
-    /// 換圖示…（選 PNG）
+    /// 選擇圖示…（選 PNG）
     IconPng,
-    /// 用主程式的
+    /// 使用主程式圖示
     IconExe,
     /// 主程式下拉
     MainExe,
@@ -40,7 +49,7 @@ pub enum Hit {
     Reset,
     /// 在檔案總管中顯示做好的安裝檔
     Reveal,
-    /// 再做一個（回空白頁）
+    /// 製作另一個（回空白頁）
     Again,
     /// 失敗頁的返回（回填資料頁）
     Back,
@@ -113,6 +122,18 @@ pub struct Loaded {
 
 // ---------- 版面 ----------
 
+/// 按鈕高度、兩個按鈕的間距、按鈕最窄多寬（同一頁的按鈕等寬，取比較寬的那個）。
+pub const BTN_H: f32 = 32.0;
+pub const BTN_GAP: f32 = 12.0;
+pub const BTN_MIN_W: f32 = 140.0;
+
+/// 按鈕上的字，版面算寬度和畫的時候都用同一份。
+pub const LABEL_PICK_FOLDER: &str = "選擇資料夾…";
+pub const LABEL_PICK_CONFIG: &str = "開啟設定檔…";
+pub const LABEL_AGAIN: &str = "製作另一個";
+pub const LABEL_REVEAL: &str = "在檔案總管中顯示";
+pub const LABEL_BACK: &str = "返回";
+
 /// 虛線框（也是整個內容區）。
 pub fn zone() -> D2D_RECT_F {
     rect(32.0, 32.0, W - 32.0, H - 56.0)
@@ -135,7 +156,7 @@ pub fn error_rect() -> D2D_RECT_F {
 pub const FIELDS: [(&str, f32); 4] = [
     ("名稱", 24.0),
     ("版本", 84.0),
-    ("發行者（可以不填）", 144.0),
+    ("發行者（選填）", 144.0),
     ("可讀 ID", 204.0),
 ];
 pub const FIELD_X: f32 = 192.0;
@@ -184,54 +205,185 @@ pub fn form_error_rect() -> D2D_RECT_F {
     rect(32.0, 434.0, W - 32.0, 456.0)
 }
 
-/// 製作中、做好了兩頁共用的圖示位置。
-pub fn work_icon_rect() -> D2D_RECT_F {
-    rect(W / 2.0 - 48.0, 88.0, W / 2.0 + 48.0, 184.0)
+/// 估一行字多寬（DIP）：中文字 13、半形 7。版面不用碰 DirectWrite，單元測試也能算。
+fn est_text_w(s: &str) -> f32 {
+    s.chars()
+        .map(|c| if c.is_ascii() { 7.0 } else { 13.0 })
+        .sum()
 }
 
-pub fn work_title_rect() -> D2D_RECT_F {
-    rect(32.0, 204.0, W - 32.0, 230.0)
+/// 這幾個按鈕要多寬：最寬的那個字加左右各 16，最少 [`BTN_MIN_W`]。
+pub fn button_width(labels: &[&str]) -> f32 {
+    labels
+        .iter()
+        .map(|l| (est_text_w(l) + 32.0).ceil())
+        .fold(BTN_MIN_W, f32::max)
 }
 
-pub fn bar_rect() -> D2D_RECT_F {
-    rect(140.0, 248.0, W - 140.0, 254.0)
+/// 一整塊內容（總高 `total`）的頂端：垂直置中再往上移 12 DIP（視覺中心比幾何中心高一點）。
+fn block_top(total: f32) -> f32 {
+    ((H - total) / 2.0 - 12.0).max(0.0).round()
 }
 
-pub fn bytes_rect() -> D2D_RECT_F {
-    rect(32.0, 264.0, W - 32.0, 284.0)
+/// 水平置中、寬 `w`、頂端在 `y`、高 `h` 的矩形。
+fn centered(w: f32, y: f32, h: f32) -> D2D_RECT_F {
+    let l = ((W - w) / 2.0).round();
+    rect(l, y, l + w, y + h)
 }
 
-/// 製作中按關閉時顯示「做完才能關閉」的地方。
-pub fn close_hint_rect() -> D2D_RECT_F {
-    rect(32.0, 292.0, W - 32.0, 312.0)
+/// 左右兩個按鈕：（左、右），等寬、間距 [`BTN_GAP`]，整排置中。
+fn button_pair(y: f32, labels: [&str; 2]) -> (D2D_RECT_F, D2D_RECT_F) {
+    let w = button_width(&labels);
+    let left = ((W - (2.0 * w + BTN_GAP)) / 2.0).round();
+    (
+        rect(left, y, left + w, y + BTN_H),
+        rect(left + w + BTN_GAP, y, left + 2.0 * w + BTN_GAP, y + BTN_H),
+    )
 }
 
-pub fn done_file_rect() -> D2D_RECT_F {
-    rect(32.0, 240.0, W - 32.0, 260.0)
+/// 空白頁的兩個按鈕：（次要「開啟設定檔…」在左、主要「選擇資料夾…」在右）。
+pub fn empty_buttons() -> (D2D_RECT_F, D2D_RECT_F) {
+    button_pair(240.0, [LABEL_PICK_CONFIG, LABEL_PICK_FOLDER])
 }
 
-pub fn done_size_rect() -> D2D_RECT_F {
-    rect(32.0, 262.0, W - 32.0, 282.0)
+/// 製作中頁：圖示 96 → 16 → 標題 → 24 → 進度條 → 8 → 小字 → 8 → 關閉提示（位置先留好）。
+pub struct WorkLayout {
+    pub icon: D2D_RECT_F,
+    pub title: D2D_RECT_F,
+    pub bar: D2D_RECT_F,
+    pub bytes: D2D_RECT_F,
+    pub hint: D2D_RECT_F,
 }
 
-/// 做好了之後的提醒（設定檔沒存之類），最多兩行。
-pub fn done_note_rect() -> D2D_RECT_F {
-    rect(48.0, 290.0, W - 48.0, 328.0)
+pub fn work_layout() -> WorkLayout {
+    let total = 96.0 + 16.0 + 26.0 + 24.0 + 6.0 + 8.0 + 20.0 + 8.0 + 20.0;
+    let mut y = block_top(total);
+    let icon = centered(96.0, y, 96.0);
+    y += 96.0 + 16.0;
+    let title = centered(W - 64.0, y, 26.0);
+    y += 26.0 + 24.0;
+    let bar = centered(280.0, y, 6.0);
+    y += 6.0 + 8.0;
+    let bytes = centered(W - 64.0, y, 20.0);
+    y += 20.0 + 8.0;
+    let hint = centered(W - 64.0, y, 20.0);
+    WorkLayout {
+        icon,
+        title,
+        bar,
+        bytes,
+        hint,
+    }
 }
 
-/// 失敗頁的原因，最多幾行。
-pub fn fail_msg_rect() -> D2D_RECT_F {
-    rect(48.0, 200.0, W - 48.0, 320.0)
+/// 完成頁：圖示 96 → 16 → 標題 → 8 → 檔名 → 4 → 大小 →（8 → 提醒）→ 24 → 兩個按鈕。
+/// 有提醒時整塊重新置中。
+pub struct DoneLayout {
+    pub icon: D2D_RECT_F,
+    pub title: D2D_RECT_F,
+    pub file: D2D_RECT_F,
+    pub size: D2D_RECT_F,
+    pub note: Option<D2D_RECT_F>,
+    pub again: D2D_RECT_F,
+    pub reveal: D2D_RECT_F,
 }
 
-/// 這一頁上所有可以點的東西。
-pub fn layout(page: Page) -> Vec<(Hit, D2D_RECT_F)> {
+/// 一行 13 pt 的字大約 18 DIP 高。
+const LINE_H: f32 = 18.0;
+/// 提醒的寬度，最多兩行。
+const NOTE_W: f32 = W - 96.0;
+pub const NOTE_LINES: usize = 2;
+
+/// 這段字在寬 `w` 裡大概要排幾行（估的，最少 1、最多 `max`）。
+pub fn est_lines(s: &str, w: f32, max: usize) -> usize {
+    ((est_text_w(s) / w).ceil() as usize).clamp(1, max)
+}
+
+/// 完成頁提醒要排幾行；沒有提醒是 0。
+fn note_lines(note: Option<&str>) -> usize {
+    note.map_or(0, |n| est_lines(n, NOTE_W, NOTE_LINES))
+}
+
+/// `note_lines` 行提醒（0 就是沒有提醒）的完成頁版面。
+pub fn done_layout(note_lines: usize) -> DoneLayout {
+    let note_h = note_lines as f32 * LINE_H;
+    let mut total = 96.0 + 16.0 + 26.0 + 8.0 + 20.0 + 4.0 + 20.0 + 24.0 + BTN_H;
+    if note_lines > 0 {
+        total += 8.0 + note_h;
+    }
+    let mut y = block_top(total);
+    let icon = centered(96.0, y, 96.0);
+    y += 96.0 + 16.0;
+    let title = centered(W - 64.0, y, 26.0);
+    y += 26.0 + 8.0;
+    let file = centered(W - 64.0, y, 20.0);
+    y += 20.0 + 4.0;
+    let size = centered(W - 64.0, y, 20.0);
+    y += 20.0;
+    let note = (note_lines > 0).then(|| {
+        y += 8.0;
+        let r = centered(NOTE_W, y, note_h);
+        y += note_h;
+        r
+    });
+    y += 24.0;
+    let (again, reveal) = button_pair(y, [LABEL_AGAIN, LABEL_REVEAL]);
+    DoneLayout {
+        icon,
+        title,
+        file,
+        size,
+        note,
+        again,
+        reveal,
+    }
+}
+
+/// 失敗頁：警告圖示 48 → 16 → 標題 → 8 → 訊息（寬 400，最多三行）→ 24 → 返回。
+pub struct FailLayout {
+    pub icon: D2D_RECT_F,
+    pub title: D2D_RECT_F,
+    pub msg: D2D_RECT_F,
+    pub back: D2D_RECT_F,
+}
+
+/// 失敗訊息最多三行。
+pub const MSG_LINES: usize = 3;
+pub const MSG_W: f32 = 400.0;
+
+/// 失敗訊息要排幾行（估的）。
+fn msg_lines(msg: Option<&str>) -> usize {
+    msg.map_or(1, |m| est_lines(m, MSG_W, MSG_LINES))
+}
+
+/// 訊息排 `lines` 行的失敗頁版面。
+pub fn fail_layout(lines: usize) -> FailLayout {
+    let msg_h = lines as f32 * LINE_H;
+    let total = 48.0 + 16.0 + 26.0 + 8.0 + msg_h + 24.0 + BTN_H;
+    let mut y = block_top(total);
+    let icon = centered(48.0, y, 48.0);
+    y += 48.0 + 16.0;
+    let title = centered(W - 64.0, y, 26.0);
+    y += 26.0 + 8.0;
+    let msg = centered(MSG_W, y, msg_h);
+    y += msg_h + 24.0;
+    let back = centered(button_width(&[LABEL_BACK]), y, BTN_H);
+    FailLayout {
+        icon,
+        title,
+        msg,
+        back,
+    }
+}
+
+/// 這一頁上所有可以點的東西。完成頁有沒有提醒會影響位置，所以要告訴它。
+fn layout_with(page: Page, note_lines: usize, fail_lines: usize) -> Vec<(Hit, D2D_RECT_F)> {
     match page {
-        Page::Empty => vec![(
-            Hit::PickFolder,
-            rect(W / 2.0 - 64.0, 240.0, W / 2.0 + 64.0, 272.0),
-        )],
-        Page::Loading => Vec::new(),
+        Page::Empty => {
+            let (config, folder) = empty_buttons();
+            vec![(Hit::PickConfig, config), (Hit::PickFolder, folder)]
+        }
+        Page::Loading | Page::Working => Vec::new(),
         Page::Form => vec![
             (Hit::Round, switch_row()),
             (Hit::IconPng, rect(32.0, 196.0, 160.0, 224.0)),
@@ -240,21 +392,11 @@ pub fn layout(page: Page) -> Vec<(Hit, D2D_RECT_F)> {
             (Hit::Reset, rect(32.0, 398.0, 112.0, 430.0)),
             (Hit::Make, rect(412.0, 398.0, W - 32.0, 430.0)),
         ],
-        Page::Working => Vec::new(),
-        Page::Done => vec![
-            (
-                Hit::Again,
-                rect(W / 2.0 - 128.0, 340.0, W / 2.0 - 28.0, 372.0),
-            ),
-            (
-                Hit::Reveal,
-                rect(W / 2.0 - 16.0, 340.0, W / 2.0 + 128.0, 372.0),
-            ),
-        ],
-        Page::Failed => vec![(
-            Hit::Back,
-            rect(W / 2.0 - 48.0, 340.0, W / 2.0 + 48.0, 372.0),
-        )],
+        Page::Done => {
+            let d = done_layout(note_lines);
+            vec![(Hit::Again, d.again), (Hit::Reveal, d.reveal)]
+        }
+        Page::Failed => vec![(Hit::Back, fail_layout(fail_lines).back)],
     }
 }
 
@@ -296,6 +438,10 @@ pub struct App {
     pub form: Option<Form>,
     /// 哪個打字欄位有焦點（畫藍框用）
     pub focus_field: Option<usize>,
+    /// 用鍵盤（Tab）移到哪個自己畫的元件上；只有 Tab 會設，滑鼠點了就清掉，所以有值才畫焦點框
+    pub kfocus: Option<Hit>,
+    /// 按住開關時圓鈕拉長的程度（0～1）
+    lift: Spring,
     /// 開關的圓鈕位置（0～1）
     knob: Spring,
     last_tick: Option<Instant>,
@@ -338,6 +484,8 @@ impl App {
             config: None,
             form: None,
             focus_field: None,
+            kfocus: None,
+            lift: Spring::new(0.0, 0.15, 1.0),
             knob: Spring::new(0.0, 0.25, 1.0),
             last_tick: None,
             preview: Preview::Pending,
@@ -368,12 +516,46 @@ impl App {
                 .form
                 .as_ref()
                 .is_some_and(|f| f.icon != IconSource::FromMainExe),
+            Hit::MainExe => self.source.as_ref().is_some_and(|s| !s.exes.is_empty()),
             _ => true,
         }
     }
 
+    /// 這一頁現在可以點的東西和位置（完成頁有沒有提醒會影響位置）。
+    pub fn layout(&self) -> Vec<(Hit, D2D_RECT_F)> {
+        let (note, msg) = self.text_lines();
+        layout_with(self.page, note, msg)
+    }
+
+    /// 完成頁提醒、失敗頁訊息各排幾行（版面和畫畫都用這個）。
+    fn text_lines(&self) -> (usize, usize) {
+        let note = self.built.as_ref().and_then(|b| b.note.as_deref());
+        (note_lines(note), msg_lines(self.fail.as_deref()))
+    }
+
+    /// Tab 會依序走過的東西（Shift+Tab 反過來）。灰掉的不走。
+    pub fn tab_stops(&self) -> Vec<Stop> {
+        let btns = |hits: &[Hit]| {
+            hits.iter()
+                .filter(|h| self.enabled(**h))
+                .map(|h| Stop::Btn(*h))
+                .collect::<Vec<_>>()
+        };
+        match self.page {
+            Page::Empty => btns(&[Hit::PickConfig, Hit::PickFolder]),
+            Page::Form => {
+                let mut v: Vec<Stop> = (0..FIELDS.len()).map(Stop::Edit).collect();
+                v.extend(btns(&[Hit::MainExe, Hit::Round, Hit::Make]));
+                v
+            }
+            Page::Done => btns(&[Hit::Again, Hit::Reveal]),
+            Page::Failed => btns(&[Hit::Back]),
+            Page::Loading | Page::Working => Vec::new(),
+        }
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
-        layout(self.page)
+        self.layout()
             .into_iter()
             .find(|(h, r)| self.enabled(*h) && inside(r, x, y))
             .map(|(h, _)| h)
@@ -384,18 +566,22 @@ impl App {
         let h = self.hit(x, y);
         let changed = h != self.hover;
         self.hover = h;
+        self.sync_lift();
         changed
     }
 
     pub fn mouse_leave(&mut self) {
         self.hover = None;
         self.tracking = false;
+        self.sync_lift();
     }
 
-    /// 按下：按在按鈕上才記住，按下去的當下就會變色。
+    /// 按下：按在按鈕上才記住，按下去的當下就會變色。滑鼠接手後，鍵盤的焦點框就收掉。
     pub fn mouse_down(&mut self, x: f32, y: f32) {
         self.pressed = self.hit(x, y);
         self.hover = self.pressed;
+        self.kfocus = None;
+        self.sync_lift();
     }
 
     /// 放開：還在同一個按鈕上才算點下去。
@@ -403,6 +589,7 @@ impl App {
         let down = self.pressed.take();
         let up = self.hit(x, y);
         self.hover = up;
+        self.sync_lift();
         if down.is_some() && down == up {
             down
         } else {
@@ -413,6 +600,31 @@ impl App {
     /// 滑鼠被搶走（跳出別的視窗）：當作取消。
     pub fn mouse_cancel(&mut self) {
         self.pressed = None;
+        self.sync_lift();
+    }
+
+    /// 按住開關（而且還在開關上）時圓鈕拉長，移開或放開就縮回去。
+    fn sync_lift(&mut self) {
+        let want = if self.pressed == Some(Hit::Round) && self.hover == Some(Hit::Round) {
+            1.0
+        } else {
+            0.0
+        };
+        if (self.lift.target - want).abs() > f32::EPSILON {
+            self.lift.target = want;
+            self.kick();
+            if self.reduced {
+                self.lift.settle();
+            }
+        }
+    }
+
+    /// 換頁時把滑鼠和鍵盤的暫時狀態清掉。
+    fn leave_page(&mut self) {
+        self.hover = None;
+        self.pressed = None;
+        self.kfocus = None;
+        self.lift = Spring::new(0.0, 0.15, 1.0);
     }
 
     /// 開始背景掃描，畫面換成「正在讀取…」。
@@ -420,8 +632,7 @@ impl App {
         self.page = Page::Loading;
         self.loading_name = name;
         self.error = None;
-        self.hover = None;
-        self.pressed = None;
+        self.leave_page();
         self.focus_field = None;
     }
 
@@ -438,6 +649,7 @@ impl App {
                 self.page = Page::Form;
                 self.error = None;
                 self.pending = None;
+                self.leave_page();
                 // 舊的預覽不能留到新的資料夾上
                 self.preview = Preview::Pending;
                 self.preview_version += 1;
@@ -463,13 +675,12 @@ impl App {
         self.preview_gen += 1;
     }
 
-    /// 「重選」：回空白頁。
+    /// 「換資料夾」：回空白頁。
     pub fn reset(&mut self) {
         self.clear_data();
         self.page = Page::Empty;
         self.error = None;
-        self.hover = None;
-        self.pressed = None;
+        self.leave_page();
     }
 
     /// 拖進來的東西不能用：不換頁，只顯示紅字。
@@ -561,7 +772,7 @@ impl App {
         }
     }
 
-    /// 開關按下去：換圓角，圓鈕開始動。
+    /// 開關按下去（或鍵盤按空白鍵）：換圓角，圓鈕開始動。
     pub fn toggle_round(&mut self) {
         let Some(f) = self.form.as_mut() else { return };
         f.round_icon = !f.round_icon;
@@ -623,6 +834,7 @@ impl App {
     /// 動畫一格，`dt` 秒。測試直接給時間。
     fn step_dt(&mut self, dt: f32, now: Instant) {
         let mut moving = self.knob.run(dt, 0.002, self.reduced);
+        moving |= self.lift.run(dt, 0.002, self.reduced);
         if self.page == Page::Working {
             moving |= self.bar.run(dt, 0.0005, self.reduced);
             // 背景已經做完：進度條跑到底才換頁，不然小資料夾一閃就過去
@@ -680,8 +892,7 @@ impl App {
         self.finishing = None;
         self.built = None;
         self.fail = None;
-        self.hover = None;
-        self.pressed = None;
+        self.leave_page();
         self.focus_field = None;
     }
 
@@ -711,8 +922,7 @@ impl App {
             Err(msg) => {
                 self.fail = Some(msg);
                 self.page = Page::Failed;
-                self.hover = None;
-                self.pressed = None;
+                self.leave_page();
             }
             Ok(b) => {
                 self.finishing = Some(b);
@@ -725,8 +935,7 @@ impl App {
     fn finish_to_done(&mut self, b: Built) {
         self.built = Some(b);
         self.page = Page::Done;
-        self.hover = None;
-        self.pressed = None;
+        self.leave_page();
     }
 
     /// 製作中按了關閉：不關，顯示提示。回傳要不要擋掉這次關閉。
@@ -743,8 +952,7 @@ impl App {
     pub fn back(&mut self) {
         self.page = Page::Form;
         self.fail = None;
-        self.hover = None;
-        self.pressed = None;
+        self.leave_page();
     }
 
     /// 做好的安裝檔路徑（完成頁的「在檔案總管中顯示」用）。
@@ -815,7 +1023,16 @@ impl App {
             radiusY: radius,
         };
         let alpha = |c: D2D1_COLOR_F, a: f32| D2D1_COLOR_F { a, ..c };
-        let hits = layout(self.page);
+        let hits = self.layout();
+        // 鍵盤焦點框：2 DIP 的強調色，離元件 2 DIP；只有用 Tab 移過去才畫
+        let ring = |r: D2D_RECT_F, radius: f32| {
+            let o = 3.0; // 離 2 加上線寬的一半
+            let rr = rect(r.left - o, r.top - o, r.right + o, r.bottom + o);
+            // SAFETY: 一般 COM 呼叫
+            unsafe {
+                rt.DrawRoundedRectangle(&rounded(rr, radius + o), color(t.accent), 2.0, None);
+            }
+        };
         // 按鈕：按下去的當下就變色，不是放開才變。灰掉的不理滑鼠
         let button = |hit: Hit, label: &str, primary: bool| {
             let Some((_, r)) = hits.iter().find(|(h, _)| *h == hit) else {
@@ -840,6 +1057,9 @@ impl App {
                 rt.FillRoundedRectangle(&rounded(r2, 8.0), color(alpha(bg, a)));
             }
             draw_text(label, &fonts.button, r2, alpha(fg, a));
+            if self.kfocus == Some(hit) {
+                ring(*r, 8.0);
+            }
         };
 
         // SAFETY: 以下都是一般 COM 呼叫（BeginDraw/EndDraw 由呼叫的人成對處理）
@@ -850,9 +1070,20 @@ impl App {
                     let z = rounded(zone(), 12.0);
                     rt.FillRoundedRectangle(&z, color(alpha(t.box_bg, 0.6)));
                     rt.DrawRoundedRectangle(&z, color(alpha(t.sub, 0.6)), 1.5, &g.dash);
-                    draw_text("拖進程式的資料夾", &fonts.title, title_rect(), t.text);
-                    draw_text("或之前存的 .dew.json", &fonts.body, sub_rect(), t.sub);
-                    button(Hit::PickFolder, "選擇資料夾…", true);
+                    draw_text(
+                        "將 App 的資料夾拖到這裡",
+                        &fonts.title,
+                        title_rect(),
+                        t.text,
+                    );
+                    draw_text(
+                        "也可以拖入之前儲存的 .dew.json 設定檔",
+                        &fonts.body,
+                        sub_rect(),
+                        t.sub,
+                    );
+                    button(Hit::PickConfig, LABEL_PICK_CONFIG, false);
+                    button(Hit::PickFolder, LABEL_PICK_FOLDER, true);
                     if let Some(e) = &self.error {
                         draw_text(e, &fonts.error, error_rect(), t.red);
                     }
@@ -861,8 +1092,12 @@ impl App {
                     let z = rounded(zone(), 12.0);
                     rt.FillRoundedRectangle(&z, color(alpha(t.box_bg, 0.6)));
                     rt.DrawRoundedRectangle(&z, color(t.box_border), 1.0, None);
-                    draw_text("正在讀取…", &fonts.title, title_rect(), t.text);
-                    draw_text(&self.loading_name, &fonts.body, sub_rect(), t.sub);
+                    draw_text(
+                        &format!("正在讀取「{}」…", self.loading_name),
+                        &fonts.title,
+                        title_rect(),
+                        t.text,
+                    );
                 }
                 Page::Form => {
                     if let Some(form) = &self.form {
@@ -870,14 +1105,15 @@ impl App {
                     }
                 }
                 Page::Working => {
-                    self.draw_icon(g, work_icon_rect(), &t);
+                    let l = work_layout();
+                    self.draw_icon(g, l.icon, &t);
                     let title = self
                         .pending
                         .as_ref()
-                        .map(|(c, v)| format!("正在製作 {} {}", c.name.trim(), v))
+                        .map(|(c, v)| format!("正在製作「{}」{}", c.name.trim(), v))
                         .unwrap_or_default();
-                    draw_text(&title, &fonts.title, work_title_rect(), t.text);
-                    let bar = bar_rect();
+                    draw_text(&title, &fonts.title, l.title, t.text);
+                    let bar = l.bar;
                     rt.FillRoundedRectangle(&rounded(bar, 3.0), color(t.track));
                     let w = (bar.right - bar.left) * self.bar.x.clamp(0.0, 1.0);
                     if w >= 1.0 {
@@ -900,37 +1136,50 @@ impl App {
                     draw_text(
                         &format!("已處理 {}／{}", format_size(done), format_size(total)),
                         &fonts.body,
-                        bytes_rect(),
+                        l.bytes,
                         t.sub,
                     );
                     if self.hint_until.is_some() {
-                        draw_text("做完才能關閉", &fonts.body, close_hint_rect(), t.orange);
+                        draw_text("製作完成前無法關閉。", &fonts.body, l.hint, t.orange);
                     }
                 }
                 Page::Done => {
-                    self.draw_icon(g, work_icon_rect(), &t);
-                    draw_text("安裝檔做好了", &fonts.title, work_title_rect(), t.text);
+                    let l = done_layout(self.text_lines().0);
+                    self.draw_icon(g, l.icon, &t);
+                    draw_text("已製作安裝檔", &fonts.title, l.title, t.text);
                     if let Some(b) = &self.built {
                         let file = b
                             .out
                             .file_name()
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or_default();
-                        draw_text(&file, &fonts.body, done_file_rect(), t.text);
-                        draw_text(&format_size(b.size), &fonts.body, done_size_rect(), t.sub);
-                        if let Some(n) = &b.note {
-                            draw_text(n, &fonts.error, done_note_rect(), t.orange);
+                        draw_text(&file, &fonts.body, l.file, t.text);
+                        draw_text(&format_size(b.size), &fonts.body, l.size, t.sub);
+                        if let (Some(n), Some(r)) = (&b.note, l.note) {
+                            let shown = fonts.fit(n, &fonts.error, r.right - r.left, 2);
+                            draw_text(&shown, &fonts.error, r, t.orange);
                         }
                     }
-                    button(Hit::Again, "再做一個", false);
-                    button(Hit::Reveal, "在檔案總管中顯示", true);
+                    button(Hit::Again, LABEL_AGAIN, false);
+                    button(Hit::Reveal, LABEL_REVEAL, true);
                 }
                 Page::Failed => {
-                    draw_text("沒有做出安裝檔", &fonts.title, title_rect(), t.text);
-                    if let Some(m) = &self.fail {
-                        draw_text(m, &fonts.error, fail_msg_rect(), t.text);
+                    let l = fail_layout(self.text_lines().1);
+                    if let Some(w) = &g.warn {
+                        rt.DrawBitmap(
+                            w,
+                            Some(&l.icon),
+                            1.0,
+                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                            None,
+                        );
                     }
-                    button(Hit::Back, "返回", true);
+                    draw_text("無法製作安裝檔", &fonts.title, l.title, t.text);
+                    if let Some(m) = &self.fail {
+                        let shown = fonts.fit(m, &fonts.msg, MSG_W, MSG_LINES);
+                        draw_text(&shown, &fonts.msg, l.msg, t.text);
+                    }
+                    button(Hit::Back, LABEL_BACK, true);
                 }
             }
         }
@@ -1017,16 +1266,43 @@ impl App {
             b: a.b + (b.b - a.b) * on,
             a: 1.0,
         };
+        // 滑過：軌道顏色變一點（淺色暗 6%、深色亮 8%）
+        let mut track = mix(t.track, t.accent);
+        if self.hover == Some(Hit::Round) {
+            track = shade(track, self.dark);
+        }
+        // 按住：圓鈕往要移動的方向拉長 4 DIP（開著的往左、關著的往右），放開才切換
+        let stretch = 4.0 * self.lift.x.clamp(0.0, 1.0);
         // SAFETY: 一般 COM 呼叫
         unsafe {
-            rt.FillRoundedRectangle(&rounded(sw, 12.0), color(mix(t.track, t.accent)));
-            // 圓鈕：20 DIP 見方、圓角半徑 10 就是正圓
+            rt.FillRoundedRectangle(&rounded(sw, 12.0), color(track));
+            // 圓鈕：20 DIP 高、沒按時是正圓
             let kx = sw.left + 2.0 + on * 16.0;
             let ky = (sw.top + sw.bottom) / 2.0;
+            let (kl, kr) = if self.knob.target >= 0.5 {
+                (kx - stretch, kx + 20.0)
+            } else {
+                (kx, kx + 20.0 + stretch)
+            };
             rt.FillRoundedRectangle(
-                &rounded(rect(kx, ky - 10.0, kx + 20.0, ky + 10.0), 10.0),
+                &rounded(rect(kl, ky - 10.0, kr, ky + 10.0), 10.0),
                 color(rgb_white()),
             );
+        }
+        if self.kfocus == Some(Hit::Round) {
+            let r = switch_row();
+            // SAFETY: 一般 COM 呼叫
+            unsafe {
+                rt.DrawRoundedRectangle(
+                    &rounded(
+                        rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
+                        15.0,
+                    ),
+                    color(t.accent),
+                    2.0,
+                    None,
+                );
+            }
         }
         draw_text(
             "套用圓角",
@@ -1034,8 +1310,8 @@ impl App {
             rect(82.0, sw.top, 160.0, sw.bottom),
             t.text,
         );
-        button(Hit::IconPng, "換圖示…", false);
-        button(Hit::IconExe, "用主程式的", false);
+        button(Hit::IconPng, "選擇圖示…", false);
+        button(Hit::IconExe, "使用主程式圖示", false);
 
         // 打字欄位：框自己畫，字由系統輸入框處理
         let id_error = form.id_error();
@@ -1066,9 +1342,9 @@ impl App {
             Some(e) => draw_text(&e.to_string(), &fonts.hint, hint_rect(), t.red),
             None => {
                 let hint = if form.id.text.trim().is_empty() {
-                    "填一個，例如 com.你的名字.程式名。之後每一版都要用同一個"
+                    "例如 com.yourname.app。之後的每個版本都要使用相同的 ID。"
                 } else {
-                    "之後每一版都要用同一個，改了會被當成另一個程式"
+                    "每個版本都要用相同的 ID，否則會視為不同的 App。"
                 };
                 draw_text(hint, &fonts.hint, hint_rect(), t.sub);
             }
@@ -1083,13 +1359,29 @@ impl App {
         );
         let bx = field_box(MAIN_Y);
         let hot = self.hover == Some(Hit::MainExe);
+        let down = hot && self.pressed == Some(Hit::MainExe);
+        let fill = if down {
+            t.btn2_hover
+        } else if hot {
+            t.btn2
+        } else {
+            t.box_bg
+        };
         // SAFETY: 一般 COM 呼叫
         unsafe {
-            rt.FillRoundedRectangle(
-                &rounded(bx, 6.0),
-                color(if hot { t.btn2 } else { t.box_bg }),
-            );
+            rt.FillRoundedRectangle(&rounded(bx, 6.0), color(fill));
             rt.DrawRoundedRectangle(&rounded(bx, 6.0), color(t.box_border), 1.0, None);
+            if self.kfocus == Some(Hit::MainExe) {
+                rt.DrawRoundedRectangle(
+                    &rounded(
+                        rect(bx.left - 3.0, bx.top - 3.0, bx.right + 3.0, bx.bottom + 3.0),
+                        9.0,
+                    ),
+                    color(t.accent),
+                    2.0,
+                    None,
+                );
+            }
         }
         let (shown, shown_color) = if form.main.is_empty() {
             ("資料夾裡沒有 .exe", t.sub)
@@ -1127,7 +1419,7 @@ impl App {
             rect(info.left, info.top + 18.0, info.right, info.bottom),
             t.sub,
         );
-        button(Hit::Reset, "重選", false);
+        button(Hit::Reset, "換資料夾", false);
         button(Hit::Make, "製作安裝檔…", true);
 
         let error = self.error.clone().or(match &self.preview {
@@ -1137,6 +1429,19 @@ impl App {
         if let Some(e) = error {
             draw_text(&e, &fonts.error, form_error_rect(), t.red);
         }
+    }
+}
+
+/// 滑過時把顏色調一點：淺色暗 6%、深色亮 8%。
+fn shade(c: D2D1_COLOR_F, dark: bool) -> D2D1_COLOR_F {
+    let f = |v: f32| {
+        if dark { v + (1.0 - v) * 0.08 } else { v * 0.94 }
+    };
+    D2D1_COLOR_F {
+        r: f(c.r),
+        g: f(c.g),
+        b: f(c.b),
+        a: c.a,
     }
 }
 
@@ -1154,6 +1459,9 @@ pub struct Gfx {
     /// 圖示預覽，跟著 `App::preview_version` 重做；`icon_ver` 是做這張時的版本
     pub icon: Option<ID2D1Bitmap>,
     pub icon_ver: Option<u64>,
+    /// 失敗頁的警告圖示（48 DIP）；`warn_tried` 是試過做了（沒有系統圖示時不要每格重試）
+    pub warn: Option<ID2D1Bitmap>,
+    pub warn_tried: bool,
 }
 
 pub struct Fonts {
@@ -1171,6 +1479,9 @@ pub struct Fonts {
     pub hint: IDWriteTextFormat,
     /// 主程式下拉右邊的小箭頭（置中）
     pub arrow: IDWriteTextFormat,
+    /// 失敗訊息（置中、可以換行、從上面開始排）
+    pub msg: IDWriteTextFormat,
+    dw: IDWriteFactory,
     /// 系統輸入框用的字型家族名，要跟 `field` 一致
     pub family: &'static str,
 }
@@ -1206,15 +1517,59 @@ impl Fonts {
             field: make(13.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Leading, false)?,
             note: make(12.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center, false)?,
             arrow: make(12.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center, false)?,
+            msg: text::format(
+                dw,
+                family,
+                13.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                Align::Center,
+                true,
+                None,
+            )?,
+            dw: dw.clone(),
             hint,
             family,
         })
     }
 }
 
+impl Fonts {
+    /// 字太長排不進 `max_lines` 行就截斷，結尾加「…」。
+    pub fn fit(&self, s: &str, f: &IDWriteTextFormat, width: f32, max_lines: usize) -> String {
+        // 中英文混排的一行比純中文高一點，用混排的量
+        let (_, line_h) = text::measure(&self.dw, "Ag字", f, width);
+        let max_h = line_h * max_lines as f32 + 0.5;
+        if line_h <= 0.0 || text::measure(&self.dw, s, f, width).1 <= max_h {
+            return s.to_string();
+        }
+        let chars: Vec<char> = s.chars().collect();
+        let with_dots = |n: usize| {
+            let mut t: String = chars[..n].iter().collect();
+            t.push('…');
+            t
+        };
+        // 找最長、排得進去的前綴
+        let (mut lo, mut hi) = (0, chars.len());
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if text::measure(&self.dw, &with_dots(mid), f, width).1 <= max_h {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        with_dots(lo)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 沒有提醒時這一頁的按鈕。
+    fn layout(page: Page) -> Vec<(Hit, D2D_RECT_F)> {
+        layout_with(page, 0, 1)
+    }
 
     fn overlap(a: &D2D_RECT_F, b: &D2D_RECT_F) -> bool {
         a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
@@ -1224,7 +1579,7 @@ mod tests {
     fn 空白頁的按鈕在視窗內且在框內() {
         let window = rect(0.0, 0.0, W, H);
         let btns = layout(Page::Empty);
-        assert_eq!(btns.len(), 1);
+        assert_eq!(btns.len(), 2);
         for (_, r) in &btns {
             assert!(r.left >= window.left && r.right <= window.right);
             assert!(r.top >= window.top && r.bottom <= window.bottom);
@@ -1435,49 +1790,201 @@ mod tests {
         }
     }
 
+    fn in_window(r: &D2D_RECT_F) -> bool {
+        r.left >= 0.0 && r.right <= W && r.top >= 0.0 && r.bottom <= H
+    }
+
+    /// 檢查一組東西都在視窗內、彼此不重疊。
+    fn check_block(page: &str, items: &[(&str, D2D_RECT_F)]) {
+        for (n, r) in items {
+            assert!(in_window(r), "{page}：{n} 超出視窗");
+        }
+        for (i, (na, a)) in items.iter().enumerate() {
+            for (nb, b) in &items[i + 1..] {
+                assert!(!overlap(a, b), "{page}：{na} 跟 {nb} 重疊");
+            }
+        }
+    }
+
+    fn width(r: &D2D_RECT_F) -> f32 {
+        r.right - r.left
+    }
+
     #[test]
-    fn 做好了和失敗頁的版面在視窗內且不壓到字() {
-        let window = rect(0.0, 0.0, W, H);
-        let texts = [
-            ("標題", work_title_rect()),
-            ("檔名", done_file_rect()),
-            ("大小", done_size_rect()),
-            ("提醒", done_note_rect()),
-        ];
-        for page in [Page::Done, Page::Failed] {
-            for (hit, r) in layout(page) {
-                assert!(
-                    r.left >= window.left
-                        && r.right <= window.right
-                        && r.top >= window.top
-                        && r.bottom <= window.bottom,
-                    "{hit:?} 超出視窗"
-                );
-                if page == Page::Done {
-                    for (n, t) in &texts {
-                        assert!(!overlap(&r, t), "{hit:?} 壓到{n}");
-                    }
-                } else {
-                    assert!(!overlap(&r, &fail_msg_rect()));
-                    assert!(!overlap(&r, &title_rect()));
-                }
+    fn 製作中頁的東西都在視窗內且不重疊() {
+        let l = work_layout();
+        check_block(
+            "製作中",
+            &[
+                ("圖示", l.icon),
+                ("標題", l.title),
+                ("進度條", l.bar),
+                ("小字", l.bytes),
+                ("關閉提示", l.hint),
+            ],
+        );
+        assert_eq!(width(&l.bar), 280.0);
+        assert_eq!(l.bar.bottom - l.bar.top, 6.0);
+    }
+
+    #[test]
+    fn 完成頁有沒有提醒都在視窗內且不重疊_按鈕等寬() {
+        for note in [0, 1, 2] {
+            let l = done_layout(note);
+            let mut items = vec![
+                ("圖示", l.icon),
+                ("標題", l.title),
+                ("檔名", l.file),
+                ("大小", l.size),
+                ("再做一個", l.again),
+                ("顯示", l.reveal),
+            ];
+            if let Some(n) = l.note {
+                items.push(("提醒", n));
             }
+            assert_eq!(l.note.is_some(), note > 0);
+            check_block("完成", &items);
+            assert_eq!(width(&l.again), width(&l.reveal), "按鈕等寬");
+            assert!(width(&l.again) >= BTN_MIN_W);
+            assert_eq!(l.reveal.left - l.again.right, BTN_GAP, "間距 12");
+            assert!(l.reveal.left > l.again.left, "主要按鈕在右邊");
         }
-        // 製作中頁的字不互相壓
-        let work = [
-            work_icon_rect(),
-            work_title_rect(),
-            bar_rect(),
-            bytes_rect(),
-            close_hint_rect(),
-        ];
-        for (i, a) in work.iter().enumerate() {
-            assert!(a.bottom <= H);
-            for b in &work[i + 1..] {
-                assert!(!overlap(a, b));
-            }
+    }
+
+    #[test]
+    fn 完成頁有提醒時整塊重新置中() {
+        let (a, b) = (done_layout(0), done_layout(2));
+        assert!(b.icon.top < a.icon.top, "多一行字，整塊往上");
+        // 兩種情況上下留白差不多（差在往上移 12 的取整）
+        let (top, bottom) = (b.icon.top, H - b.reveal.bottom);
+        assert!((bottom - top - 24.0).abs() <= 1.0, "{top} {bottom}");
+    }
+
+    #[test]
+    fn 失敗頁的東西都在視窗內且不重疊() {
+        for lines in 1..=MSG_LINES {
+            let l = fail_layout(lines);
+            check_block(
+                "失敗",
+                &[
+                    ("圖示", l.icon),
+                    ("標題", l.title),
+                    ("訊息", l.msg),
+                    ("返回", l.back),
+                ],
+            );
+            assert_eq!(width(&l.icon), 48.0);
+            assert_eq!(width(&l.msg), 400.0);
+            assert!(width(&l.back) >= BTN_MIN_W);
         }
-        assert!(!overlap(&done_note_rect(), &layout(Page::Done)[0].1));
+    }
+
+    #[test]
+    fn 空白頁兩個按鈕等寬且主要在右邊() {
+        let (config, folder) = empty_buttons();
+        assert_eq!(width(&config), width(&folder));
+        assert_eq!(folder.left - config.right, BTN_GAP);
+        let hits = layout(Page::Empty);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[1].0, Hit::PickFolder);
+    }
+
+    #[test]
+    fn 太長的訊息截成三行並加刪節號_短的不動() {
+        // SAFETY: 建 DirectWrite 工廠的一般呼叫
+        let dw: IDWriteFactory =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.unwrap();
+        let fonts = Fonts::new(&dw).unwrap();
+        let short = "安裝檔不能存在來源資料夾「x」裡面。";
+        assert_eq!(fonts.fit(short, &fonts.msg, MSG_W, MSG_LINES), short);
+        let long = "很長的訊息".repeat(80);
+        let shown = fonts.fit(&long, &fonts.msg, MSG_W, MSG_LINES);
+        assert!(shown.ends_with('…'));
+        assert!(shown.chars().count() < long.chars().count());
+        let (_, one) = text::measure(&dw, "Ag字", &fonts.msg, MSG_W);
+        let (_, h) = text::measure(&dw, &shown, &fonts.msg, MSG_W);
+        assert!(h <= one * MSG_LINES as f32 + 1.0, "{h} {one}");
+    }
+
+    #[test]
+    fn 估行數_最少一行最多不超過上限() {
+        assert_eq!(est_lines("短", 400.0, 3), 1);
+        assert_eq!(est_lines(&"字".repeat(40), 400.0, 3), 2);
+        assert_eq!(est_lines(&"字".repeat(500), 400.0, 3), 3);
+    }
+
+    #[test]
+    fn 按鈕寬度取最寬的但最少_140() {
+        assert_eq!(button_width(&["返回"]), BTN_MIN_W);
+        assert!(button_width(&["很長很長很長很長很長很長的按鈕"]) > BTN_MIN_W);
+    }
+
+    #[test]
+    fn 按住開關圓鈕拉長_移開就縮回去() {
+        let mut app = app_with_form();
+        let r = layout(Page::Form)
+            .into_iter()
+            .find(|(h, _)| *h == Hit::Round)
+            .unwrap()
+            .1;
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        app.mouse_move(cx, cy);
+        assert_eq!(app.hover, Some(Hit::Round));
+        assert_eq!(app.lift.target, 0.0, "只是滑過還不拉長");
+        app.mouse_down(cx, cy);
+        assert_eq!(app.lift.target, 1.0);
+        app.mouse_move(1.0, 1.0);
+        assert_eq!(app.lift.target, 0.0, "移出開關就縮回去");
+        app.mouse_move(cx, cy);
+        assert_eq!(app.lift.target, 1.0, "還按著，移回來又拉長");
+        assert_eq!(app.mouse_up(cx, cy), Some(Hit::Round));
+        assert_eq!(app.lift.target, 0.0);
+    }
+
+    #[test]
+    fn 滑過的顏色_淺色變暗_深色變亮() {
+        let c = LIGHT.track;
+        assert!(shade(c, false).r < c.r);
+        let d = DARK.track;
+        assert!(shade(d, true).r > d.r);
+    }
+
+    #[test]
+    fn tab_順序_填資料頁() {
+        let mut app = app_with_form();
+        // 還沒填版本和可讀 ID：製作是灰的，不走
+        assert_eq!(
+            app.tab_stops(),
+            vec![
+                Stop::Edit(0),
+                Stop::Edit(1),
+                Stop::Edit(2),
+                Stop::Edit(3),
+                Stop::Btn(Hit::MainExe),
+                Stop::Btn(Hit::Round),
+            ]
+        );
+        app.form.as_mut().unwrap().version = "1.0".into();
+        app.form.as_mut().unwrap().id.user_edit("com.x.app");
+        assert_eq!(app.tab_stops().last(), Some(&Stop::Btn(Hit::Make)));
+        app.page = Page::Empty;
+        assert_eq!(
+            app.tab_stops(),
+            vec![Stop::Btn(Hit::PickConfig), Stop::Btn(Hit::PickFolder)]
+        );
+        app.page = Page::Working;
+        assert!(app.tab_stops().is_empty());
+    }
+
+    #[test]
+    fn 滑鼠按下就收掉鍵盤焦點框() {
+        let mut app = app_with_form();
+        app.kfocus = Some(Hit::Round);
+        app.mouse_down(1.0, 1.0);
+        assert_eq!(app.kfocus, None);
+        app.kfocus = Some(Hit::Round);
+        app.reset();
+        assert_eq!(app.kfocus, None, "換頁也清掉");
     }
 
     #[test]
