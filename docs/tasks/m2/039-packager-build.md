@@ -33,6 +33,10 @@
 
 - `Tab` 在輸入框之間換（系統的 `IsDialogMessage` 或自己在 `WM_KEYDOWN` 處理都可以，選一個寫進「結果」）、`Enter` 等於按主要按鈕、`Esc` 在完成頁等於「再做一個」。
 
+### 順手收掉
+
+- 038 按「製作安裝檔…」時用 `OutputDebugStringW` 印 `BuildConfig` 的那行（含本機路徑）拿掉，改成真的製作。
+
 ## 要改的檔案（不在這裡的不要碰）
 
 - `crates/packager/`
