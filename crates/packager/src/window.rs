@@ -75,6 +75,7 @@ struct Res {
     d2d: ID2D1Factory,
     fonts: Fonts,
     dash: ID2D1StrokeStyle,
+    round: ID2D1StrokeStyle,
     gfx: Option<Gfx>,
     wic: IWICImagingFactory,
     /// 系統輸入框（名稱、版本、發行者、可讀 ID）和它們現在用的字型
@@ -245,6 +246,7 @@ fn render(hwnd: HWND) {
                             rt,
                             brush,
                             dash: r.dash.clone(),
+                            round: r.round.clone(),
                             icon: None,
                             icon_ver: None,
                             warn: None,
@@ -1064,6 +1066,16 @@ fn run_inner(
             },
             None,
         )?;
+        // 完成頁的勾：兩端和轉角都圓的線
+        let round = d2d.CreateStrokeStyle(
+            &D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                ..Default::default()
+            },
+            None,
+        )?;
         let dark = forced_dark.unwrap_or_else(system_dark);
 
         let instance = GetModuleHandleW(None)?;
@@ -1147,6 +1159,7 @@ fn run_inner(
                 d2d,
                 fonts,
                 dash,
+                round,
                 gfx: None,
                 wic,
                 edits,

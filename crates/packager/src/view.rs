@@ -16,6 +16,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
+use windows_numerics::Vector2;
 
 use crate::form::Form;
 use crate::make::Built;
@@ -400,6 +401,82 @@ fn layout_with(page: Page, note_lines: usize, fail_lines: usize) -> Vec<(Hit, D2
     }
 }
 
+// ---------- 完成頁的彈出動畫 ----------
+
+/// 圖示從這個倍率彈到 1。
+const POP_FROM: f32 = 0.85;
+const POP_RESPONSE: f32 = 0.35;
+const POP_DAMPING: f32 = 0.8;
+/// 勾比圖示晚這麼多秒開始。
+const CHECK_DELAY: f32 = 0.12;
+const CHECK_RESPONSE: f32 = 0.3;
+const CHECK_DAMPING: f32 = 0.7;
+const FADE_RESPONSE: f32 = 0.25;
+const FADE_DAMPING: f32 = 1.0;
+/// 減少動態時的淡入長度（秒）。
+const REDUCED_FADE: f32 = 0.15;
+/// 動畫總長（秒）；過了這個時間全部都到位，不再推。
+pub const DONE_POP_END: f32 = 0.8;
+/// 完成頁的勾：圓直徑，圓心離圖示右下角往內多遠。
+const BADGE_D: f32 = 28.0;
+const BADGE_INSET: f32 = 6.0;
+
+/// 完成頁動畫在某個時間點的樣子。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DonePop {
+    pub icon_scale: f32,
+    pub icon_alpha: f32,
+    pub check_scale: f32,
+    pub check_alpha: f32,
+    /// 標題、檔名、大小、提醒、按鈕的透明度
+    pub text_alpha: f32,
+}
+
+/// 彈簧從 0 追到 1（初速 0）、經過 `t` 秒的位置；跟 `ui::spring::Spring` 同一組參數。
+fn spring_0_to_1(t: f32, response: f32, damping: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    let w = std::f32::consts::TAU / response;
+    if damping >= 1.0 {
+        1.0 - (1.0 + w * t) * (-w * t).exp()
+    } else {
+        let decay = damping * w;
+        let wd = w * (1.0 - damping * damping).sqrt();
+        1.0 - (-decay * t).exp() * ((wd * t).cos() + decay / wd * (wd * t).sin())
+    }
+}
+
+/// 完成頁動畫開始 `t` 秒後各部分該在哪。`reduced`（系統要求減少動態）時不縮放，只淡入。
+pub fn done_pop(t: f32, reduced: bool) -> DonePop {
+    if t >= DONE_POP_END {
+        return DonePop {
+            icon_scale: 1.0,
+            icon_alpha: 1.0,
+            check_scale: 1.0,
+            check_alpha: 1.0,
+            text_alpha: 1.0,
+        };
+    }
+    if reduced {
+        let a = (t / REDUCED_FADE).clamp(0.0, 1.0);
+        return DonePop {
+            icon_scale: 1.0,
+            icon_alpha: a,
+            check_scale: 1.0,
+            check_alpha: a,
+            text_alpha: a,
+        };
+    }
+    DonePop {
+        icon_scale: POP_FROM + (1.0 - POP_FROM) * spring_0_to_1(t, POP_RESPONSE, POP_DAMPING),
+        icon_alpha: 1.0,
+        check_scale: spring_0_to_1(t - CHECK_DELAY, CHECK_RESPONSE, CHECK_DAMPING).max(0.0),
+        check_alpha: 1.0,
+        text_alpha: spring_0_to_1(t, FADE_RESPONSE, FADE_DAMPING).clamp(0.0, 1.0),
+    }
+}
+
 /// 檔案大小轉成人看的字（1024 進位）。
 pub fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
@@ -465,6 +542,8 @@ pub struct App {
     /// 背景做完了，等進度條跑到底再換頁
     finishing: Option<Built>,
     built: Option<Built>,
+    /// 完成頁動畫播了幾秒；沒有值就是沒在播（已經播完或不在完成頁）
+    done_t: Option<f32>,
     /// 失敗頁的訊息
     fail: Option<String>,
 }
@@ -499,6 +578,7 @@ impl App {
             hint_until: None,
             finishing: None,
             built: None,
+            done_t: None,
             fail: None,
         }
     }
@@ -625,6 +705,8 @@ impl App {
         self.pressed = None;
         self.kfocus = None;
         self.lift = Spring::new(0.0, 0.15, 1.0);
+        // 動畫還在播就換頁：直接停
+        self.done_t = None;
     }
 
     /// 開始背景掃描，畫面換成「正在讀取…」。
@@ -835,6 +917,17 @@ impl App {
     fn step_dt(&mut self, dt: f32, now: Instant) {
         let mut moving = self.knob.run(dt, 0.002, self.reduced);
         moving |= self.lift.run(dt, 0.002, self.reduced);
+        if self.page == Page::Done
+            && let Some(t) = self.done_t
+        {
+            let t = t + dt;
+            if t >= DONE_POP_END {
+                self.done_t = None;
+            } else {
+                self.done_t = Some(t);
+                moving = true;
+            }
+        }
         if self.page == Page::Working {
             moving |= self.bar.run(dt, 0.0005, self.reduced);
             // 背景已經做完：進度條跑到底才換頁，不然小資料夾一閃就過去
@@ -842,6 +935,8 @@ impl App {
                 if self.bar.x >= 0.995 {
                     if let Some(b) = self.finishing.take() {
                         self.finish_to_done(b);
+                        // 完成頁的動畫從下一格開始推
+                        moving = true;
                     }
                 } else {
                     moving = true;
@@ -936,6 +1031,13 @@ impl App {
         self.built = Some(b);
         self.page = Page::Done;
         self.leave_page();
+        self.done_t = Some(0.0);
+        self.kick();
+    }
+
+    /// 完成頁現在的動畫狀態；沒在播就是最後的樣子。
+    fn done_now(&self) -> DonePop {
+        done_pop(self.done_t.unwrap_or(DONE_POP_END), self.reduced)
     }
 
     /// 製作中按了關閉：不關，顯示提示。回傳要不要擋掉這次關閉。
@@ -1024,13 +1126,25 @@ impl App {
         };
         let alpha = |c: D2D1_COLOR_F, a: f32| D2D1_COLOR_F { a, ..c };
         let hits = self.layout();
+        // 完成頁剛換過來時，文字和按鈕淡入
+        let pop = self.done_now();
+        let fade = if self.page == Page::Done {
+            pop.text_alpha
+        } else {
+            1.0
+        };
         // 鍵盤焦點框：2 DIP 的強調色，離元件 2 DIP；只有用 Tab 移過去才畫
         let ring = |r: D2D_RECT_F, radius: f32| {
             let o = 3.0; // 離 2 加上線寬的一半
             let rr = rect(r.left - o, r.top - o, r.right + o, r.bottom + o);
             // SAFETY: 一般 COM 呼叫
             unsafe {
-                rt.DrawRoundedRectangle(&rounded(rr, radius + o), color(t.accent), 2.0, None);
+                rt.DrawRoundedRectangle(
+                    &rounded(rr, radius + o),
+                    color(alpha(t.accent, fade)),
+                    2.0,
+                    None,
+                );
             }
         };
         // 按鈕：按下去的當下就變色，不是放開才變。灰掉的不理滑鼠
@@ -1046,7 +1160,7 @@ impl App {
             } else {
                 (if hot { t.btn2_hover } else { t.btn2 }, t.text)
             };
-            let a = if enabled { 1.0 } else { 0.4 };
+            let a = if enabled { 1.0 } else { 0.4 } * fade;
             let r2 = if down {
                 rect(r.left + 1.0, r.top + 0.5, r.right - 1.0, r.bottom - 0.5)
             } else {
@@ -1145,19 +1259,25 @@ impl App {
                 }
                 Page::Done => {
                     let l = done_layout(self.text_lines().0);
-                    self.draw_icon(g, l.icon, &t);
-                    draw_text("已製作安裝檔", &fonts.title, l.title, t.text);
+                    self.draw_icon_pop(g, l.icon, &t, pop.icon_scale, pop.icon_alpha);
+                    self.draw_badge(g, l.icon, &t, pop.check_scale, pop.check_alpha);
+                    draw_text("已製作安裝檔", &fonts.title, l.title, alpha(t.text, fade));
                     if let Some(b) = &self.built {
                         let file = b
                             .out
                             .file_name()
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or_default();
-                        draw_text(&file, &fonts.body, l.file, t.text);
-                        draw_text(&format_size(b.size), &fonts.body, l.size, t.sub);
+                        draw_text(&file, &fonts.body, l.file, alpha(t.text, fade));
+                        draw_text(
+                            &format_size(b.size),
+                            &fonts.body,
+                            l.size,
+                            alpha(t.sub, fade),
+                        );
                         if let (Some(n), Some(r)) = (&b.note, l.note) {
                             let shown = fonts.fit(n, &fonts.error, r.right - r.left, 2);
-                            draw_text(&shown, &fonts.error, r, t.orange);
+                            draw_text(&shown, &fonts.error, r, alpha(t.orange, fade));
                         }
                     }
                     button(Hit::Again, LABEL_AGAIN, false);
@@ -1187,29 +1307,86 @@ impl App {
 
     /// 畫預覽的圖示（沒算好之前先留空）。
     fn draw_icon(&self, g: &Gfx, r: D2D_RECT_F, t: &Theme) {
+        self.draw_icon_pop(g, r, t, 1.0, 1.0);
+    }
+
+    /// 畫圖示，以圖示中心為準縮放 `scale` 倍、透明度 `alpha`。
+    fn draw_icon_pop(&self, g: &Gfx, r: D2D_RECT_F, t: &Theme, scale: f32, alpha: f32) {
+        if alpha <= 0.0 {
+            return;
+        }
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        let (hw, hh) = (
+            (r.right - r.left) / 2.0 * scale,
+            (r.bottom - r.top) / 2.0 * scale,
+        );
+        let r = rect(cx - hw, cy - hh, cx + hw, cy + hh);
         match &g.icon {
             // SAFETY: 一般 COM 呼叫
             Some(bmp) => unsafe {
                 g.rt.DrawBitmap(
                     bmp,
                     Some(&r),
-                    1.0,
+                    alpha,
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     None,
                 );
             },
             // SAFETY: 一般 COM 呼叫
             None => unsafe {
-                g.brush.SetColor(&t.track);
+                g.brush.SetColor(&D2D1_COLOR_F {
+                    a: alpha,
+                    ..t.track
+                });
                 g.rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: r,
-                        radiusX: 20.0,
-                        radiusY: 20.0,
+                        radiusX: 20.0 * scale,
+                        radiusY: 20.0 * scale,
                     },
                     &g.brush,
                 );
             },
+        }
+    }
+
+    /// 完成頁圖示右下角的綠色勾（28 DIP 的圓，圓心離圖示角落往內 6 DIP）。
+    /// 畫法和安裝檔結果頁的勾一樣，只是縮小；`scale` 以圓心縮放。
+    fn draw_badge(&self, g: &Gfx, icon: D2D_RECT_F, t: &Theme, scale: f32, alpha: f32) {
+        if scale <= 0.001 || alpha <= 0.0 {
+            return;
+        }
+        let (cx, cy) = (icon.right - BADGE_INSET, icon.bottom - BADGE_INSET);
+        let radius = BADGE_D / 2.0 * scale;
+        // 安裝檔結果頁的勾是照 44 DIP 的圓畫的，這裡等比縮到 28
+        let k = BADGE_D / 44.0 * scale;
+        let p = |x: f32, y: f32| Vector2 {
+            X: cx + x * k,
+            Y: cy + y * k,
+        };
+        // SAFETY: 一般 COM 呼叫
+        unsafe {
+            g.brush.SetColor(&D2D1_COLOR_F {
+                a: alpha,
+                ..t.green
+            });
+            g.rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: p(0.0, 0.0),
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &g.brush,
+            );
+            g.brush.SetColor(&D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: alpha,
+            });
+            let w = 2.5 * k.max(0.01) * 1.4;
+            g.rt.DrawLine(p(-8.0, 0.5), p(-3.0, 5.5), &g.brush, w, &g.round);
+            g.rt.DrawLine(p(-3.0, 5.5), p(8.0, -5.5), &g.brush, w, &g.round);
         }
     }
 
@@ -1456,6 +1633,8 @@ pub struct Gfx {
     pub rt: ID2D1HwndRenderTarget,
     pub brush: ID2D1SolidColorBrush,
     pub dash: ID2D1StrokeStyle,
+    /// 兩端、轉角都圓的線（完成頁的勾）
+    pub round: ID2D1StrokeStyle,
     /// 圖示預覽，跟著 `App::preview_version` 重做；`icon_ver` 是做這張時的版本
     pub icon: Option<ID2D1Bitmap>,
     pub icon_ver: Option<u64>,
@@ -2030,8 +2209,68 @@ mod tests {
         }
         assert_eq!(app.page, Page::Done);
         assert!(app.built_path().is_some());
-        app.step_dt(1.0 / 60.0, t0);
-        assert!(!app.animating(), "換頁後動畫停下來");
+        assert!(app.animating(), "完成頁的動畫要接著推");
+        let mut frames = 0;
+        while app.animating() && frames < 600 {
+            app.step_dt(1.0 / 60.0, t0);
+            frames += 1;
+        }
+        assert!(!app.animating(), "動畫播完就停");
+        assert_eq!(app.done_now(), done_pop(DONE_POP_END, false));
+    }
+
+    #[test]
+    fn 完成頁動畫_換頁就停() {
+        let mut app = app_with_form();
+        app.page = Page::Working;
+        app.finish_to_done(made("x.exe"));
+        assert!(app.done_t.is_some());
+        app.reset();
+        assert!(app.done_t.is_none());
+        app.step_dt(1.0 / 60.0, Instant::now());
+        assert!(!app.animating());
+    }
+
+    #[test]
+    fn 完成頁動畫_一開始和播完() {
+        let p0 = done_pop(0.0, false);
+        assert!((p0.icon_scale - 0.85).abs() < 1e-6);
+        assert_eq!(p0.check_scale, 0.0);
+        assert_eq!(p0.text_alpha, 0.0);
+        // 勾比圖示晚 120 ms 才開始
+        assert_eq!(done_pop(0.12, false).check_scale, 0.0);
+        assert!(done_pop(0.16, false).check_scale > 0.0);
+        // 圖示會稍微衝過頭，但不會多太多
+        let peak = (0..200)
+            .map(|i| done_pop(i as f32 * 0.004, false).icon_scale)
+            .fold(0.0, f32::max);
+        assert!(peak > 1.0 && peak < 1.08, "{peak}");
+        // 夠久之後全部是 1
+        let end = done_pop(DONE_POP_END, false);
+        assert_eq!(end.icon_scale, 1.0);
+        assert_eq!(end.check_scale, 1.0);
+        assert_eq!(end.text_alpha, 1.0);
+        // 播完前一刻也已經貼近 1
+        let near = done_pop(DONE_POP_END - 0.001, false);
+        assert!((near.icon_scale - 1.0).abs() < 0.005);
+        assert!((near.check_scale - 1.0).abs() < 0.005);
+        assert!(near.text_alpha > 0.99);
+    }
+
+    #[test]
+    fn 完成頁動畫_減少動態只淡入() {
+        let p0 = done_pop(0.0, true);
+        assert_eq!(p0.icon_scale, 1.0);
+        assert_eq!(p0.check_scale, 1.0);
+        assert_eq!(p0.icon_alpha, 0.0);
+        assert_eq!(p0.text_alpha, 0.0);
+        let half = done_pop(0.075, true);
+        assert!((half.text_alpha - 0.5).abs() < 1e-5);
+        assert_eq!(half.icon_scale, 1.0);
+        let done = done_pop(0.15, true);
+        assert_eq!(done.icon_alpha, 1.0);
+        assert_eq!(done.check_alpha, 1.0);
+        assert_eq!(done.text_alpha, 1.0);
     }
 
     #[test]

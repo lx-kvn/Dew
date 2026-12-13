@@ -112,6 +112,7 @@ dependencies = [
  "builder",
  "ui",
  "windows",
+ "windows-numerics",
 ]
 
 [[package]]

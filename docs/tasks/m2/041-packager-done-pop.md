@@ -1,6 +1,6 @@
 # 041：完成頁的輕量完成動畫
 
-- 狀態：待做
+- 狀態：完成（commit 見 README 總表；順不順等使用者親手看）
 - 危險區：否
 - 建議模型：Sonnet
 - 審查：Opus（使用者親手看過才算數）
@@ -48,3 +48,35 @@ cargo build --release --locked -p packager
 
 - 不加音效、不做彩帶或滿版效果。
 - 不改 `crates/ui`、`crates/stub`、`crates/builder`。
+
+## 結果
+
+做了什麼（都在 `crates/packager/`）：
+
+- `view.rs` 新增不開視窗也能測的 `done_pop(t, reduced)`：給「動畫開始後第幾秒」，回傳圖示倍率、勾倍率、圖示／勾／文字的透明度。彈簧用閉式解（從 0 追 1、初速 0），參數跟 `ui::spring::Spring` 同一組 `w = 2π / response`。圖示 0.85 → 1（response 0.35、damping 0.8），勾晚 120 ms、0 → 1（response 0.3、damping 0.7；單子沒寫 response，我選 0.3），文字淡入（response 0.25、damping 1.0）。減少動態時全部只做 150 ms 淡入、不縮放。0.8 秒後直接是最終值（`DONE_POP_END`）。
+- `App.done_t`：`finish_to_done` 設成 0 秒並 `kick`，`step_dt` 累加 `dt`，過了 0.8 秒或換頁（`leave_page`）就清掉；沿用 039 一格一格推的迴圈，沒有 `SetTimer`。播的時候不擋輸入（按鈕照常能點、能按鍵）。失敗頁沒有動畫。
+- 畫：完成頁圖示改用 `draw_icon_pop`（以中心縮放、帶透明度），新增 `draw_badge`（28 DIP 綠圓，圓心離圖示右下角往內 6 DIP，白勾是安裝檔結果頁的勾等比縮到 28/44）。標題、檔名、大小、提醒、兩個按鈕（含焦點框）都乘上淡入的透明度。
+- `Gfx` 多一條 `round`（圓端點、圓轉角的線），在 `window.rs` 建。
+- 測試：0 ms 時圖示 0.85、勾 0、文字透明；勾 120 ms 才開始；圖示會衝過頭但小於 1.08；播完全部是 1；減少動態一開始就是 1 倍、只有透明度在變；換頁動畫就停；完成頁換過去後動畫接著推、播完就停（改了原本 039 那條測試）。
+
+手測（`../實驗/測試資料/haze-0.2.0`、`DewTest Haze`，用 `--open` 開一份測試設定檔、`--out` 指到 `../實驗/041-輸出/`；用腳本對 Dew.exe 自己的視窗送 Enter、連續 `PrintWindow` 拍；截圖在 `../實驗/041-截圖/`，沒進 repo；輸出資料夾做完已刪）：
+
+- 淺色：連拍看到圖示一開始比較小、勾從圓點長大並稍微衝過頭、文字和按鈕從透明淡入、播完後樣子跟靜態一致；截圖每格約 50 ms，所以動畫只拍到十幾格，看不出細節的順不順。
+- `Dew.exe`（release）631.5 KB。
+
+沒驗證：
+
+- **順不順、會不會太吵**：請使用者親手看。
+- 深色、減少動態（只有單元測試）、高 DPI。
+- 動畫進行中按「製作另一個」（只有測試，沒親手按）。
+
+想請 Opus 決定：
+
+- 為了畫圓點的座標型別（`windows_numerics::Vector2`），`crates/packager/Cargo.toml` 加了 `windows-numerics = "0.3"`（stub 也是這個版本），`Cargo.lock` 因此多一行。`windows` crate 開 `Foundation_Numerics` 也找不到那個型別，所以沒走那條路。
+- 勾的 response 0.3、勾外面沒加跟背景同色的細邊（圖示右下角剛好是淺色時，綠圓邊緣有點貼）。
+
+### Opus 審查（2026-12-14）
+
+- 看過 8 格連拍，三個檢查自己再跑一次都過。
+- 接受加 `windows-numerics = "0.3"`：空殼已經用同一版，`Cargo.lock` 沒有多拉新的套件進來。
+- 勾 response 0.3 接受；勾外面要不要加一圈背景色細邊，等使用者親手看過再說。
