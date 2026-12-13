@@ -1,6 +1,6 @@
 # 031：掃描來源資料夾、猜預設值
 
-- 狀態：待做
+- 狀態：完成（commit 見 README 總表）
 - 危險區：否
 - 建議模型：Sonnet
 - 審查：Opus
@@ -32,3 +32,20 @@
 
 - 不做畫面、不做設定檔。
 - 猜不到不要亂填：主程式猜不到就回 `None`，讓呼叫的人決定。
+
+## 結果
+
+公開的 API（`builder` 根）：
+
+- `scan(&Path) -> Result<Scan, BuildError>`：遞迴列檔，遇到 symlink／junction 回 `ReadSource`（路徑是相對來源資料夾的連結位置）。
+- `Scan { source, files: Vec<ScanFile{path,size}>, total_bytes, exes }`，路徑 `/` 分隔、依路徑排序。
+- `Scan::guess_main() -> Option<&str>`、`guess_name(main) -> String`、`guess_version(main) -> Option<String>`。
+- `exe_product_name(&Path)`、`exe_version(&Path)`：`ProductVersion` → `FileVersion` → 固定版本數字；字串都去前後空白、空的當沒有。
+- `default_output_name(name, version) -> String`。
+- 程式在 `crates/builder/src/scan.rs`，測試在 `src/scan/tests.rs`；`Cargo.toml` 加了 `Win32_Storage_FileSystem`。
+
+測試（13 個 + 1 個 `#[ignore]`）：列檔排序與大小、空資料夾、資料夾不存在、junction 被回報（建不起 junction 就跳過）、主程式猜測四條規則（避開 unins、資料夾名對得上、最上層再比大小、只有 setup 時仍猜它）、猜名稱退回檔名、讀系統 notepad 的版本資訊且無前後空白、複製的 notepad 走完整猜測流程、預設輸出檔名去非法字元。
+
+Haze（`cargo test -p builder -- --ignored`）：通過，主程式 `Haze.exe`、名稱 `Haze`、版本 `0.2.0`（資料夾不存在會跳過）。
+
+2026-12-14 Opus 審過。小幫手自己訂的介面（`guess_main` 回傳相對路徑、多了 `guess_version`、`exe_product_name`）都同意，033、034 照這個用。Opus 補了一個退路：版本資訊的字串先照 exe 登記的語言找，找不到再試 `040904b0`、`040904e4`、`000004b0`。有些 exe 登記的語言跟實際存字串的地方對不上，只照登記的找會讀不到名稱和版本。

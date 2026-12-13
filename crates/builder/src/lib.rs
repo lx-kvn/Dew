@@ -7,6 +7,7 @@ mod error;
 mod icon;
 mod id;
 mod name;
+mod scan;
 
 use std::cell::RefCell;
 use std::fs::{self, File};
@@ -18,6 +19,7 @@ use payload::{FileEntry, Manifest};
 pub use error::BuildError;
 pub use id::{IdError, app_id_from, normalize_readable_id, suggest_readable_id};
 pub use name::folder_from_name;
+pub use scan::{Scan, ScanFile, default_output_name, exe_product_name, exe_version, scan};
 
 /// 進度回報的間隔：大約每讀／寫這麼多位元組報一次（每個檔案結束也會報）。
 const REPORT_EVERY: u64 = 1 << 20;
