@@ -21,7 +21,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ILFree, SHOpenFolderAndSelectItems,
-    SHParseDisplayName, SIID_APPLICATION, SIID_WARNING,
+    SHParseDisplayName, SIID_APPLICATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
@@ -249,8 +249,6 @@ fn render(hwnd: HWND) {
                             round: r.round.clone(),
                             icon: None,
                             icon_ver: None,
-                            warn: None,
-                            warn_tried: false,
                         })
                     })
             };
@@ -266,14 +264,6 @@ fn render(hwnd: HWND) {
             let src = with_app(|a| a.preview_source()).unwrap_or(PreviewSource::Nothing);
             g.icon = icon_bitmap(&r.wic, g, dpi, src);
             g.icon_ver = Some(ver);
-        }
-        // 失敗頁的警告圖示：第一次需要時才做（48 DIP）
-        if !g.warn_tried && with_app(|a| a.page == Page::Failed).unwrap_or(false) {
-            g.warn_tried = true;
-            g.warn = image::stock_icon(&r.wic, SIID_WARNING).and_then(|bmp| {
-                let rt: ID2D1RenderTarget = g.rt.cast().ok()?;
-                image::to_d2d(&r.wic, &rt, &bmp, (dpi / 2.0).round() as u32, dpi).ok()
-            });
         }
         let g = &*g;
         // SAFETY: BeginDraw/EndDraw 成對
@@ -591,7 +581,10 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
         return false;
     }
     let key = VIRTUAL_KEY(msg.wParam.0 as u16);
-    if !matches!(key, VK_TAB | VK_RETURN | VK_ESCAPE | VK_SPACE | VK_DOWN) {
+    if !matches!(
+        key,
+        VK_TAB | VK_RETURN | VK_ESCAPE | VK_SPACE | VK_DOWN | VK_A
+    ) {
         return false;
     }
     let Some(edits) = with_res(|r| r.edits) else {
@@ -604,6 +597,18 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
     // SAFETY: 讀按鍵狀態
     let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 };
     let alt = down(VK_MENU);
+    // 系統的單行輸入框不認 Ctrl+A：自己全選。這裡回 true 就不會送 TranslateMessage，
+    // 所以不會產生 WM_CHAR 0x01，也就不會叮一聲
+    if key == VK_A {
+        if down(VK_CONTROL) && !alt && edits.contains(&msg.hwnd) {
+            // SAFETY: msg.hwnd 是本視窗的輸入框（上面檢查過）
+            unsafe {
+                SendMessageW(msg.hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            }
+            return true;
+        }
+        return false;
+    }
     // Alt 只有 Alt+↓ 要管；Ctrl 的組合鍵都不碰
     if down(VK_CONTROL) || (alt && key != VK_DOWN) {
         return false;

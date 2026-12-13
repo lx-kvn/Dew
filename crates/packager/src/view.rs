@@ -40,7 +40,7 @@ pub enum Hit {
     PickConfig,
     /// 「套用圓角」開關
     Round,
-    /// 選擇圖示…（選 PNG）
+    /// 選擇圖示（選 PNG）
     IconPng,
     /// 使用主程式圖示
     IconExe,
@@ -129,8 +129,8 @@ pub const BTN_GAP: f32 = 12.0;
 pub const BTN_MIN_W: f32 = 140.0;
 
 /// 按鈕上的字，版面算寬度和畫的時候都用同一份。
-pub const LABEL_PICK_FOLDER: &str = "選擇資料夾…";
-pub const LABEL_PICK_CONFIG: &str = "開啟設定檔…";
+pub const LABEL_PICK_FOLDER: &str = "選擇資料夾";
+pub const LABEL_PICK_CONFIG: &str = "開啟設定檔";
 pub const LABEL_AGAIN: &str = "製作另一個";
 pub const LABEL_REVEAL: &str = "在檔案總管中顯示";
 pub const LABEL_BACK: &str = "返回";
@@ -196,9 +196,9 @@ pub fn switch_track() -> D2D_RECT_F {
     rect(32.0, 160.0, 72.0, 184.0)
 }
 
-/// 填資料頁底下顯示資料夾名稱和檔案數的地方。
+/// 填資料頁底下顯示資料夾名稱、檔案數和安裝到哪個資料夾名的地方（最多三行）。
 pub fn info_rect() -> D2D_RECT_F {
-    rect(124.0, 396.0, 400.0, 432.0)
+    rect(124.0, 380.0, 400.0, 432.0)
 }
 
 /// 填資料頁的紅字（預覽失敗、拖進不能用的東西），在按鈕下面。
@@ -242,7 +242,7 @@ fn button_pair(y: f32, labels: [&str; 2]) -> (D2D_RECT_F, D2D_RECT_F) {
     )
 }
 
-/// 空白頁的兩個按鈕：（次要「開啟設定檔…」在左、主要「選擇資料夾…」在右）。
+/// 空白頁的兩個按鈕：（次要「開啟設定檔」在左、主要「選擇資料夾」在右）。
 pub fn empty_buttons() -> (D2D_RECT_F, D2D_RECT_F) {
     button_pair(240.0, [LABEL_PICK_CONFIG, LABEL_PICK_FOLDER])
 }
@@ -401,19 +401,22 @@ fn layout_with(page: Page, note_lines: usize, fail_lines: usize) -> Vec<(Hit, D2
     }
 }
 
-// ---------- 完成頁的彈出動畫 ----------
+// ---------- 製作中 → 完成頁的接場動畫 ----------
 
-/// 圖示從這個倍率彈到 1。
-const POP_FROM: f32 = 0.85;
-const POP_RESPONSE: f32 = 0.35;
-const POP_DAMPING: f32 = 0.8;
-/// 勾比圖示晚這麼多秒開始。
-const CHECK_DELAY: f32 = 0.12;
-const CHECK_RESPONSE: f32 = 0.3;
-const CHECK_DAMPING: f32 = 0.7;
+/// 圖示從製作中的位置滑到完成頁的位置（96 DIP 不縮放）。
+const SLIDE_RESPONSE: f32 = 0.4;
+const SLIDE_DAMPING: f32 = 1.0;
+/// 製作中才有的東西（標題、進度條、小字、提示）淡出多久（秒）。
+const WORK_FADE: f32 = 0.15;
+/// 完成頁的文字和按鈕從這個時間開始淡入。
+const TEXT_DELAY: f32 = WORK_FADE;
 const FADE_RESPONSE: f32 = 0.25;
 const FADE_DAMPING: f32 = 1.0;
-/// 減少動態時的淡入長度（秒）。
+/// 勾等圖示差不多到位才開始。
+const CHECK_DELAY: f32 = 0.3;
+const CHECK_RESPONSE: f32 = 0.3;
+const CHECK_DAMPING: f32 = 0.7;
+/// 減少動態時的交叉淡入淡出長度（秒）。
 const REDUCED_FADE: f32 = 0.15;
 /// 動畫總長（秒）；過了這個時間全部都到位，不再推。
 pub const DONE_POP_END: f32 = 0.8;
@@ -421,14 +424,16 @@ pub const DONE_POP_END: f32 = 0.8;
 const BADGE_D: f32 = 28.0;
 const BADGE_INSET: f32 = 6.0;
 
-/// 完成頁動畫在某個時間點的樣子。
+/// 接場動畫在某個時間點的樣子。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DonePop {
-    pub icon_scale: f32,
-    pub icon_alpha: f32,
+    /// 圖示在製作中位置（0）到完成頁位置（1）之間的哪裡
+    pub icon_pos: f32,
+    /// 製作中才有的東西（標題、進度條、小字、提示）的透明度
+    pub work_alpha: f32,
     pub check_scale: f32,
     pub check_alpha: f32,
-    /// 標題、檔名、大小、提醒、按鈕的透明度
+    /// 完成頁的標題、檔名、大小、提醒、按鈕的透明度
     pub text_alpha: f32,
 }
 
@@ -447,12 +452,13 @@ fn spring_0_to_1(t: f32, response: f32, damping: f32) -> f32 {
     }
 }
 
-/// 完成頁動畫開始 `t` 秒後各部分該在哪。`reduced`（系統要求減少動態）時不縮放，只淡入。
+/// 動畫開始 `t` 秒後各部分該在哪。`reduced`（系統要求減少動態）時圖示直接在完成頁的位置，
+/// 其他東西只做 150 ms 的交叉淡入淡出。
 pub fn done_pop(t: f32, reduced: bool) -> DonePop {
     if t >= DONE_POP_END {
         return DonePop {
-            icon_scale: 1.0,
-            icon_alpha: 1.0,
+            icon_pos: 1.0,
+            work_alpha: 0.0,
             check_scale: 1.0,
             check_alpha: 1.0,
             text_alpha: 1.0,
@@ -461,20 +467,31 @@ pub fn done_pop(t: f32, reduced: bool) -> DonePop {
     if reduced {
         let a = (t / REDUCED_FADE).clamp(0.0, 1.0);
         return DonePop {
-            icon_scale: 1.0,
-            icon_alpha: a,
+            icon_pos: 1.0,
+            work_alpha: 1.0 - a,
             check_scale: 1.0,
             check_alpha: a,
             text_alpha: a,
         };
     }
     DonePop {
-        icon_scale: POP_FROM + (1.0 - POP_FROM) * spring_0_to_1(t, POP_RESPONSE, POP_DAMPING),
-        icon_alpha: 1.0,
+        icon_pos: spring_0_to_1(t, SLIDE_RESPONSE, SLIDE_DAMPING),
+        work_alpha: (1.0 - t / WORK_FADE).clamp(0.0, 1.0),
         check_scale: spring_0_to_1(t - CHECK_DELAY, CHECK_RESPONSE, CHECK_DAMPING).max(0.0),
         check_alpha: 1.0,
-        text_alpha: spring_0_to_1(t, FADE_RESPONSE, FADE_DAMPING).clamp(0.0, 1.0),
+        text_alpha: spring_0_to_1(t - TEXT_DELAY, FADE_RESPONSE, FADE_DAMPING).clamp(0.0, 1.0),
     }
+}
+
+/// 兩個矩形之間，`p`（0～1）的位置（圖示從這裡滑到那裡）。
+fn lerp_rect(a: D2D_RECT_F, b: D2D_RECT_F, p: f32) -> D2D_RECT_F {
+    let f = |x: f32, y: f32| x + (y - x) * p;
+    rect(
+        f(a.left, b.left),
+        f(a.top, b.top),
+        f(a.right, b.right),
+        f(a.bottom, b.bottom),
+    )
 }
 
 /// 檔案大小轉成人看的字（1024 進位）。
@@ -1126,7 +1143,7 @@ impl App {
         };
         let alpha = |c: D2D1_COLOR_F, a: f32| D2D1_COLOR_F { a, ..c };
         let hits = self.layout();
-        // 完成頁剛換過來時，文字和按鈕淡入
+        // 完成頁剛換過來時，文字和按鈕淡入，製作中的東西淡出
         let pop = self.done_now();
         let fade = if self.page == Page::Done {
             pop.text_alpha
@@ -1176,6 +1193,54 @@ impl App {
             }
         };
 
+        // 製作中頁的標題、進度條、小字、關閉提示（圖示另外畫），整組乘上透明度 `a`。
+        // 完成頁的接場動畫也用它把這些淡出
+        let draw_work = |l: &WorkLayout, a: f32| {
+            let title = self
+                .pending
+                .as_ref()
+                .map(|(c, v)| format!("正在製作「{}」{}", c.name.trim(), v))
+                .unwrap_or_default();
+            draw_text(&title, &fonts.title, l.title, alpha(t.text, a));
+            let bar = l.bar;
+            // SAFETY: 一般 COM 呼叫
+            unsafe {
+                rt.FillRoundedRectangle(&rounded(bar, 3.0), color(alpha(t.track, a)));
+                let w = (bar.right - bar.left) * self.bar.x.clamp(0.0, 1.0);
+                if w >= 1.0 {
+                    let fill = rect(bar.left, bar.top, bar.left + w, bar.bottom);
+                    rt.FillRoundedRectangle(
+                        &rounded(fill, 3.0f32.min(w / 2.0)),
+                        color(alpha(t.accent, a)),
+                    );
+                }
+            }
+            // builder 的總量是讀兩遍來源（算雜湊、再寫進去），直接顯示會是資料夾的兩倍，
+            // 使用者看不懂；照比例換回資料夾大小
+            let (done, total) = self.bytes;
+            let (done, total) = match &self.source {
+                Some(scan) if total > 0 => (
+                    (done as u128 * scan.total_bytes as u128 / total as u128) as u64,
+                    scan.total_bytes,
+                ),
+                _ => (done, total),
+            };
+            draw_text(
+                &format!("已處理 {}／{}", format_size(done), format_size(total)),
+                &fonts.body,
+                l.bytes,
+                alpha(t.sub, a),
+            );
+            if self.hint_until.is_some() {
+                draw_text(
+                    "製作完成前無法關閉。",
+                    &fonts.body,
+                    l.hint,
+                    alpha(t.orange, a),
+                );
+            }
+        };
+
         // SAFETY: 以下都是一般 COM 呼叫（BeginDraw/EndDraw 由呼叫的人成對處理）
         unsafe {
             rt.Clear(Some(&t.bg));
@@ -1221,46 +1286,18 @@ impl App {
                 Page::Working => {
                     let l = work_layout();
                     self.draw_icon(g, l.icon, &t);
-                    let title = self
-                        .pending
-                        .as_ref()
-                        .map(|(c, v)| format!("正在製作「{}」{}", c.name.trim(), v))
-                        .unwrap_or_default();
-                    draw_text(&title, &fonts.title, l.title, t.text);
-                    let bar = l.bar;
-                    rt.FillRoundedRectangle(&rounded(bar, 3.0), color(t.track));
-                    let w = (bar.right - bar.left) * self.bar.x.clamp(0.0, 1.0);
-                    if w >= 1.0 {
-                        let fill = rect(bar.left, bar.top, bar.left + w, bar.bottom);
-                        rt.FillRoundedRectangle(
-                            &rounded(fill, 3.0f32.min(w / 2.0)),
-                            color(t.accent),
-                        );
-                    }
-                    // builder 的總量是讀兩遍來源（算雜湊、再寫進去），直接顯示會是資料夾的兩倍，
-                    // 使用者看不懂；照比例換回資料夾大小
-                    let (done, total) = self.bytes;
-                    let (done, total) = match &self.source {
-                        Some(scan) if total > 0 => (
-                            (done as u128 * scan.total_bytes as u128 / total as u128) as u64,
-                            scan.total_bytes,
-                        ),
-                        _ => (done, total),
-                    };
-                    draw_text(
-                        &format!("已處理 {}／{}", format_size(done), format_size(total)),
-                        &fonts.body,
-                        l.bytes,
-                        t.sub,
-                    );
-                    if self.hint_until.is_some() {
-                        draw_text("製作完成前無法關閉。", &fonts.body, l.hint, t.orange);
-                    }
+                    draw_work(&l, 1.0);
                 }
                 Page::Done => {
                     let l = done_layout(self.text_lines().0);
-                    self.draw_icon_pop(g, l.icon, &t, pop.icon_scale, pop.icon_alpha);
-                    self.draw_badge(g, l.icon, &t, pop.check_scale, pop.check_alpha);
+                    let from = work_layout();
+                    // 圖示從製作中的位置滑過來；製作中的字和進度條淡出
+                    let icon = lerp_rect(from.icon, l.icon, pop.icon_pos);
+                    if self.done_t.is_some() && pop.work_alpha > 0.002 {
+                        draw_work(&from, pop.work_alpha);
+                    }
+                    self.draw_icon(g, icon, &t);
+                    self.draw_badge(g, icon, &t, pop.check_scale, pop.check_alpha);
                     draw_text("已製作安裝檔", &fonts.title, l.title, alpha(t.text, fade));
                     if let Some(b) = &self.built {
                         let file = b
@@ -1285,15 +1322,7 @@ impl App {
                 }
                 Page::Failed => {
                     let l = fail_layout(self.text_lines().1);
-                    if let Some(w) = &g.warn {
-                        rt.DrawBitmap(
-                            w,
-                            Some(&l.icon),
-                            1.0,
-                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                            None,
-                        );
-                    }
+                    self.draw_cross(g, l.icon, &t);
                     draw_text("無法製作安裝檔", &fonts.title, l.title, t.text);
                     if let Some(m) = &self.fail {
                         let shown = fonts.fit(m, &fonts.msg, MSG_W, MSG_LINES);
@@ -1305,48 +1334,57 @@ impl App {
         }
     }
 
-    /// 畫預覽的圖示（沒算好之前先留空）。
+    /// 畫圖示（沒算好之前先留空）。
     fn draw_icon(&self, g: &Gfx, r: D2D_RECT_F, t: &Theme) {
-        self.draw_icon_pop(g, r, t, 1.0, 1.0);
-    }
-
-    /// 畫圖示，以圖示中心為準縮放 `scale` 倍、透明度 `alpha`。
-    fn draw_icon_pop(&self, g: &Gfx, r: D2D_RECT_F, t: &Theme, scale: f32, alpha: f32) {
-        if alpha <= 0.0 {
-            return;
-        }
-        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-        let (hw, hh) = (
-            (r.right - r.left) / 2.0 * scale,
-            (r.bottom - r.top) / 2.0 * scale,
-        );
-        let r = rect(cx - hw, cy - hh, cx + hw, cy + hh);
         match &g.icon {
             // SAFETY: 一般 COM 呼叫
             Some(bmp) => unsafe {
                 g.rt.DrawBitmap(
                     bmp,
                     Some(&r),
-                    alpha,
+                    1.0,
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     None,
                 );
             },
             // SAFETY: 一般 COM 呼叫
             None => unsafe {
-                g.brush.SetColor(&D2D1_COLOR_F {
-                    a: alpha,
-                    ..t.track
-                });
+                g.brush.SetColor(&t.track);
                 g.rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: r,
-                        radiusX: 20.0 * scale,
-                        radiusY: 20.0 * scale,
+                        radiusX: 20.0,
+                        radiusY: 20.0,
                     },
                     &g.brush,
                 );
             },
+        }
+    }
+
+    /// 失敗頁的圖示：紅色圓形加白色叉，畫法跟安裝檔失敗頁的叉一樣（那邊是 44 DIP），等比放大到 `r` 的大小。
+    fn draw_cross(&self, g: &Gfx, r: D2D_RECT_F, t: &Theme) {
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        let radius = (r.right - r.left) / 2.0;
+        let k = (r.right - r.left) / 44.0;
+        let p = |x: f32, y: f32| Vector2 {
+            X: cx + x * k,
+            Y: cy + y * k,
+        };
+        // SAFETY: 一般 COM 呼叫
+        unsafe {
+            g.brush.SetColor(&t.red);
+            g.rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: p(0.0, 0.0),
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &g.brush,
+            );
+            g.brush.SetColor(&rgb_white());
+            g.rt.DrawLine(p(-6.0, -6.0), p(6.0, 6.0), &g.brush, 2.5 * k, &g.round);
+            g.rt.DrawLine(p(-6.0, 6.0), p(6.0, -6.0), &g.brush, 2.5 * k, &g.round);
         }
     }
 
@@ -1487,7 +1525,7 @@ impl App {
             rect(82.0, sw.top, 160.0, sw.bottom),
             t.text,
         );
-        button(Hit::IconPng, "選擇圖示…", false);
+        button(Hit::IconPng, "選擇圖示", false);
         button(Hit::IconExe, "使用主程式圖示", false);
 
         // 打字欄位：框自己畫，字由系統輸入框處理
@@ -1584,20 +1622,33 @@ impl App {
         // 底下：重選、資料夾資訊、製作
         let (folder, stats) = self.source_lines();
         let info = info_rect();
+        let info_w = info.right - info.left;
         draw_text(
             &folder,
             &fonts.field,
             rect(info.left, info.top, info.right, info.top + 18.0),
             t.text,
         );
-        draw_text(
-            &stats,
-            &fonts.label,
-            rect(info.left, info.top + 18.0, info.right, info.bottom),
-            t.sub,
-        );
+        // 「N 個檔案，共 X」後面接「安裝到「資料夾名」」，一行放不下就換到第二行
+        let install = format!("安裝到「{}」", form.folder_name());
+        let joined = format!("{stats}　{install}");
+        let line = |i: usize| {
+            rect(
+                info.left,
+                info.top + 19.0 + 16.0 * i as f32,
+                info.right,
+                info.top + 35.0 + 16.0 * i as f32,
+            )
+        };
+        if fonts.fits_one_line(&joined, &fonts.hint, info_w) {
+            draw_text(&joined, &fonts.hint, line(0), t.sub);
+        } else {
+            draw_text(&stats, &fonts.hint, line(0), t.sub);
+            let shown = fonts.fit(&install, &fonts.hint, info_w, 1);
+            draw_text(&shown, &fonts.hint, line(1), t.sub);
+        }
         button(Hit::Reset, "換資料夾", false);
-        button(Hit::Make, "製作安裝檔…", true);
+        button(Hit::Make, "製作安裝檔", true);
 
         let error = self.error.clone().or(match &self.preview {
             Preview::Failed(e) => Some(e.clone()),
@@ -1633,14 +1684,11 @@ pub struct Gfx {
     pub rt: ID2D1HwndRenderTarget,
     pub brush: ID2D1SolidColorBrush,
     pub dash: ID2D1StrokeStyle,
-    /// 兩端、轉角都圓的線（完成頁的勾）
+    /// 兩端、轉角都圓的線（完成頁的勾、失敗頁的叉）
     pub round: ID2D1StrokeStyle,
     /// 圖示預覽，跟著 `App::preview_version` 重做；`icon_ver` 是做這張時的版本
     pub icon: Option<ID2D1Bitmap>,
     pub icon_ver: Option<u64>,
-    /// 失敗頁的警告圖示（48 DIP）；`warn_tried` 是試過做了（沒有系統圖示時不要每格重試）
-    pub warn: Option<ID2D1Bitmap>,
-    pub warn_tried: bool,
 }
 
 pub struct Fonts {
@@ -1713,6 +1761,12 @@ impl Fonts {
 }
 
 impl Fonts {
+    /// 這段字在寬 `width` 裡排得進一行嗎（`f` 要是可以換行的字型）。
+    pub fn fits_one_line(&self, s: &str, f: &IDWriteTextFormat, width: f32) -> bool {
+        let (_, line_h) = text::measure(&self.dw, "Ag字", f, width);
+        line_h > 0.0 && text::measure(&self.dw, s, f, width).1 <= line_h + 0.5
+    }
+
     /// 字太長排不進 `max_lines` 行就截斷，結尾加「…」。
     pub fn fit(&self, s: &str, f: &IDWriteTextFormat, width: f32, max_lines: usize) -> String {
         // 中英文混排的一行比純中文高一點，用混排的量
@@ -2086,6 +2140,21 @@ mod tests {
     }
 
     #[test]
+    fn 一行放不放得下() {
+        // SAFETY: 建 DirectWrite 工廠的一般呼叫
+        let dw: IDWriteFactory =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.unwrap();
+        let fonts = Fonts::new(&dw).unwrap();
+        let w = info_rect().right - info_rect().left;
+        assert!(fonts.fits_one_line("5 個檔案，共 1.0 MB　安裝到「Haze」", &fonts.hint, w));
+        let long = format!(
+            "5 個檔案，共 1.0 MB　安裝到「{}」",
+            "Very Long Name ".repeat(6)
+        );
+        assert!(!fonts.fits_one_line(&long, &fonts.hint, w));
+    }
+
+    #[test]
     fn 估行數_最少一行最多不超過上限() {
         assert_eq!(est_lines("短", 400.0, 3), 1);
         assert_eq!(est_lines(&"字".repeat(40), 400.0, 3), 2);
@@ -2234,43 +2303,72 @@ mod tests {
     #[test]
     fn 完成頁動畫_一開始和播完() {
         let p0 = done_pop(0.0, false);
-        assert!((p0.icon_scale - 0.85).abs() < 1e-6);
+        assert_eq!(p0.icon_pos, 0.0, "圖示一開始在製作中的位置");
+        assert_eq!(p0.work_alpha, 1.0);
         assert_eq!(p0.check_scale, 0.0);
         assert_eq!(p0.text_alpha, 0.0);
-        // 勾比圖示晚 120 ms 才開始
-        assert_eq!(done_pop(0.12, false).check_scale, 0.0);
-        assert!(done_pop(0.16, false).check_scale > 0.0);
-        // 圖示會稍微衝過頭，但不會多太多
+        // 圖示一路往完成頁的位置滑，不會衝過頭
+        let mut last = 0.0;
+        for i in 0..200 {
+            let p = done_pop(i as f32 * 0.004, false).icon_pos;
+            assert!(p >= last && p <= 1.0, "{p}");
+            last = p;
+        }
+        // 製作中的東西 0.15 秒內淡完
+        assert_eq!(done_pop(0.15, false).work_alpha, 0.0);
+        assert!(done_pop(0.075, false).work_alpha > 0.4);
+        // 製作中的字淡完（0.15 秒）才開始淡入，兩頁標題不會疊出重影
+        assert_eq!(done_pop(0.15, false).text_alpha, 0.0);
+        assert!(done_pop(0.2, false).text_alpha > 0.0);
+        // 勾在 0.3 秒前是 0
+        assert_eq!(done_pop(0.29, false).check_scale, 0.0);
+        assert_eq!(done_pop(0.3, false).check_scale, 0.0);
+        assert!(done_pop(0.34, false).check_scale > 0.0);
+        // 勾會稍微衝過頭，但不會多太多
         let peak = (0..200)
-            .map(|i| done_pop(i as f32 * 0.004, false).icon_scale)
+            .map(|i| done_pop(i as f32 * 0.004, false).check_scale)
             .fold(0.0, f32::max);
-        assert!(peak > 1.0 && peak < 1.08, "{peak}");
-        // 夠久之後全部是 1
+        assert!(peak > 1.0 && peak < 1.2, "{peak}");
+        // 夠久之後全部到位
         let end = done_pop(DONE_POP_END, false);
-        assert_eq!(end.icon_scale, 1.0);
+        assert_eq!(end.icon_pos, 1.0);
+        assert_eq!(end.work_alpha, 0.0);
         assert_eq!(end.check_scale, 1.0);
         assert_eq!(end.text_alpha, 1.0);
-        // 播完前一刻也已經貼近 1
+        // 播完前一刻也已經貼近最後的樣子
         let near = done_pop(DONE_POP_END - 0.001, false);
-        assert!((near.icon_scale - 1.0).abs() < 0.005);
+        assert!((near.icon_pos - 1.0).abs() < 0.005);
         assert!((near.check_scale - 1.0).abs() < 0.005);
         assert!(near.text_alpha > 0.99);
     }
 
     #[test]
-    fn 完成頁動畫_減少動態只淡入() {
+    fn 完成頁動畫_減少動態只交叉淡入淡出() {
         let p0 = done_pop(0.0, true);
-        assert_eq!(p0.icon_scale, 1.0);
+        assert_eq!(p0.icon_pos, 1.0, "圖示直接在完成頁的位置");
+        assert_eq!(p0.work_alpha, 1.0);
         assert_eq!(p0.check_scale, 1.0);
-        assert_eq!(p0.icon_alpha, 0.0);
+        assert_eq!(p0.check_alpha, 0.0);
         assert_eq!(p0.text_alpha, 0.0);
         let half = done_pop(0.075, true);
         assert!((half.text_alpha - 0.5).abs() < 1e-5);
-        assert_eq!(half.icon_scale, 1.0);
+        assert!((half.work_alpha - 0.5).abs() < 1e-5);
+        assert_eq!(half.icon_pos, 1.0);
         let done = done_pop(0.15, true);
-        assert_eq!(done.icon_alpha, 1.0);
+        assert_eq!(done.work_alpha, 0.0);
         assert_eq!(done.check_alpha, 1.0);
         assert_eq!(done.text_alpha, 1.0);
+    }
+
+    #[test]
+    fn 圖示的位置在兩頁之間() {
+        let (w, d) = (work_layout().icon, done_layout(0).icon);
+        assert_eq!(width(&w), width(&d), "兩頁的圖示一樣大，不縮放");
+        assert_eq!(lerp_rect(w, d, 0.0).top, w.top);
+        assert_eq!(lerp_rect(w, d, 1.0).top, d.top);
+        let mid = lerp_rect(w, d, 0.5);
+        assert!((mid.top - (w.top + d.top) / 2.0).abs() < 1e-3);
+        assert_eq!(width(&mid), width(&w));
     }
 
     #[test]
