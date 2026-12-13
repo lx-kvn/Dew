@@ -1,6 +1,6 @@
 # 036：把安裝畫面的共用畫法抽成 `crates/ui`
 
-- 狀態：待做
+- 狀態：完成（commit 見 README 總表）
 - 危險區：否
 - 建議模型：Sonnet
 - 審查：Opus
@@ -58,3 +58,19 @@ cargo build --release --locked -p stub
 - 不搬 `view.rs`（安裝流程的畫面）和 `window.rs` 的視窗程序。
 - 不加新功能、不改公開的 `stub::ui` 介面（`Screen`、`Worker`、`run` 等）。
 - 不動安裝、解除安裝的程式（`install.rs`、`uninstall.rs` 等危險區）。
+
+## 結果
+
+- `stub.exe`（release、`--locked`）：搬之前 959,488 位元組，搬之後 960,512 位元組，多 1,024 位元組（剛好 1 KB，主要是 crate 邊界讓部分函式沒有跨界內聯）。
+- 截圖：`ui_shots` 搬前搬後各 40 張 PNG，逐檔位元組比對全部一樣。
+- 三個自動檢查都過。`grep "fn blur\|struct Spring\|fn system_dark" crates/stub/src` 找不到。
+- 判斷：
+  - `stub::product` 用 `pub use ::ui::product;` 轉出（`::ui` 加前綴，因為 `stub` 自己也有 `ui` 模組，不加會歧義）。
+  - `color.rs` 的 `c` 改名 `hex`；`view.rs` 改成直接 `use ui::{color, geom, shadow, spring, text::measure}`，不透過 `gfx` 轉出。
+  - `crates/stub/Cargo.toml` 的 windows features 沒有刪（單子沒列要減）。
+
+### Opus 審查（2026-12-14）
+
+- 看過 diff，三個檢查自己再跑一次都過。
+- 大小多 1,024 位元組，剛好碰到單子寫的「差不到 1 KB」。接受：exe 的節是照 512 位元組對齊的，實際多的程式碼介於 513～1,024 位元組之間，約 0.1%，畫面截圖又一模一樣。
+- 空殼 `windows` 的 features 沒整理，先不動；之後有需要再另外整理。

@@ -10,8 +10,12 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::gfx::*;
-use super::spring::Spring;
 use super::{Cause, Mode, Outcome, Screen};
+use ui::color::*;
+use ui::geom::*;
+use ui::shadow::*;
+use ui::spring::Spring;
+use ui::text::measure;
 
 pub const W: f32 = 600.0;
 pub const H: f32 = 420.0;

@@ -14,17 +14,17 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result};
 
 use super::gfx::{Fonts, Gfx, IconSources};
 use super::view::{Action, App, H, Hit, ICON, W};
 use super::{Mode, Outcome, Screen, Worker};
 use crate::product::PRODUCT_NAME;
+use ui::system::{ms_since_process_start, system_dark, system_reduced_motion};
 
 const WM_PROGRESS: u32 = WM_APP + 1;
 const WM_DONE: u32 = WM_APP + 2;
@@ -73,19 +73,6 @@ pub struct RunOptions {
     pub frame_log: Option<PathBuf>,
 }
 
-fn ms_since_process_start() -> f64 {
-    use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
-    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-    let ft = |f: FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
-    let (mut c, mut e, mut k, mut u) = Default::default();
-    // SAFETY: 輸出參數都是本函式擁有的，GetCurrentProcess 是不用關閉的假代碼
-    let now = unsafe {
-        let _ = GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u);
-        GetSystemTimePreciseAsFileTime()
-    };
-    ft(now).saturating_sub(ft(c)) as f64 / 10_000.0
-}
-
 fn log_line(path: &Option<PathBuf>, line: &str) {
     if let Some(p) = path
         && let Ok(mut f) = std::fs::OpenOptions::new()
@@ -95,40 +82,6 @@ fn log_line(path: &Option<PathBuf>, line: &str) {
     {
         let _ = writeln!(f, "{line}");
     }
-}
-
-/// 系統是不是深色模式（「應用程式」那個設定）。
-fn system_dark() -> bool {
-    let mut v = 1u32;
-    let mut n = size_of::<u32>() as u32;
-    // SAFETY: 輸出參數是本函式擁有的，大小正確
-    let r = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-            w!("AppsUseLightTheme"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some(&mut v as *mut u32 as _),
-            Some(&mut n),
-        )
-    };
-    r.is_ok() && v == 0
-}
-
-/// 系統的「顯示動畫」關掉時，當作要求減少動態。
-fn system_reduced_motion() -> bool {
-    let mut on = BOOL(1);
-    // SAFETY: 輸出參數是本函式擁有的
-    let ok = unsafe {
-        SystemParametersInfoW(
-            SPI_GETCLIENTAREAANIMATION,
-            0,
-            Some(&mut on as *mut BOOL as _),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-    };
-    ok.is_ok() && !on.as_bool()
 }
 
 // ---------- 共用資源 ----------

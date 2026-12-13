@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/payload", "crates/stub", "crates/builder"]
+members = ["crates/payload", "crates/stub", "crates/ui", "crates/builder"]
 exclude = ["experiments"] # 實驗各自是獨立的 workspace
 resolver = "3"
 

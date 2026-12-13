@@ -96,7 +96,7 @@
 
 | # | 標題 | 危險區 | 建議模型 | 審查 | 狀態 |
 |---|---|---|---|---|---|
-| [036](m2/036-shared-ui-crate.md) | 把安裝畫面的共用畫法抽成 `crates/ui` | 否 | Sonnet | Opus | 待做 |
+| [036](m2/036-shared-ui-crate.md) | 把安裝畫面的共用畫法抽成 `crates/ui` | 否 | Sonnet | Opus | 完成 |
 | [037](m2/037-packager-window.md) | 打包工具 `Dew.exe` 的視窗和第一頁 | 否 | Sonnet | Opus | 待做 |
 | [038](m2/038-packager-form.md) | 打包工具的填資料頁 | 否 | Sonnet | Opus | 待做 |
 | [039](m2/039-packager-build.md) | 打包工具的製作和完成頁 | 否 | Sonnet | Opus | 待做 |
