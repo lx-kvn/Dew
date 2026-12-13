@@ -35,11 +35,18 @@ const BOX_W: f32 = 400.0;
 const LINE_H: f32 = 18.0;
 const BOX_PAD: f32 = 10.0;
 const BOX_MAX_LINES: f32 = 5.0;
-/// 結果符號彈出：從 POP_FROM 倍開始，damping < 1 讓它過頭一點（最大到 1.04 倍）再回來。
-/// 這是剛丟進去的東西「有了結果」，算是接續使用者的動作，所以給一點彈性；換頁本身還是淡入。
-const POP_FROM: f32 = 0.5;
-const POP_RESPONSE: f32 = 0.38;
-const POP_DAMPING: f32 = 0.62;
+/// 結果符號放大：從 POP_FROM 倍長到原本大小，不過頭（2026-12-13 改）。
+/// 原本從 0.5 倍彈出、過頭到 1.04 倍，使用者覺得「拖泥帶水」：結果是放手好幾秒之後才出來的，
+/// 已經不是接續手勢的動量，照 Apple 的原則不該彈；NN/g 也說換頁 200–300 ms 就夠。
+const POP_FROM: f32 = 0.85;
+const POP_RESPONSE: f32 = 0.3;
+const POP_DAMPING: f32 = 1.0;
+/// 換頁的速度：臨界阻尼，大約 0.3 秒停穩（0.18 秒就到 95%）。
+const FADE_RESPONSE: f32 = 0.24;
+/// 換頁是「先淡出、再淡入」（Material 的 fade through）：舊的一頁在進度到這裡之前就消失……
+const FADE_OUT_END: f32 = 0.35;
+/// ……新的一頁從這裡才開始淡入。兩頁幾乎不會同時半透明疊在一起，那個重疊就是拖泥帶水的來源。
+const FADE_IN_START: f32 = 0.25;
 /// 解除安裝：圖示收進回收筒後先等這麼久，這段時間可以按「復原」（舊專案的做法，任務單 025）。
 /// 沒有確認視窗：容易被盲目點過去，也跟「只留拖曳手勢」的方向矛盾。
 const GRACE_SECS: f32 = 4.0;
@@ -319,7 +326,7 @@ impl App {
             reduced,
             page: Page::Drag(Drag::new(mode)),
             prev: None,
-            fade: Spring::new(1.0, 0.32, 1.0),
+            fade: Spring::new(1.0, FADE_RESPONSE, 1.0),
             mode,
             hover: Hit::None,
             pressed: None,
@@ -1155,9 +1162,11 @@ impl App {
             rt.Clear(Some(&t.bg));
             let f = self.fade.x.clamp(0.0, 1.0);
             if let Some(prev) = &self.prev {
-                self.with_layer(g, 1.0 - f, Matrix3x2::identity(), |a| {
+                let out = (1.0 - f / FADE_OUT_END).max(0.0);
+                self.with_layer(g, out, Matrix3x2::identity(), |a| {
                     self.draw_page(g, &t, prev, a)
                 });
+                let f = ((f - FADE_IN_START) / (1.0 - FADE_IN_START)).clamp(0.0, 1.0);
                 // 新的一頁從 98% 長到 100%（減少動態時不縮放）
                 let s = if self.reduced { 1.0 } else { 0.98 + 0.02 * f };
                 let m = Matrix3x2::scale_around(
