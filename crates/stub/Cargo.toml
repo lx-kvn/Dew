@@ -40,7 +40,9 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
-# 打包小工具有單元測試（任務單 029），讓 cargo test 也跑它。
+# 打包小工具的實際程式在 builder（任務單 030）。
+[dev-dependencies]
+builder = { path = "../builder" }
+
 [[example]]
 name = "make_installer"
-test = true

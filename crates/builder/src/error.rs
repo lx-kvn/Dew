@@ -1,0 +1,45 @@
+use std::fmt;
+use std::io;
+
+/// 打包失敗的原因。訊息都講到是哪個檔案出事。
+#[derive(Debug)]
+pub enum BuildError {
+    /// 輸出檔在來源資料夾裡面。
+    OutputInsideSource { out: String, source: String },
+    /// 讀來源資料夾或裡面的檔案失敗。
+    ReadSource { path: String, source: io::Error },
+    /// 讀圖示 PNG 失敗。
+    ReadIcon { path: String, source: io::Error },
+    /// 從主程式挖圖示失敗。
+    ExtractIcon(String),
+    /// 讀空殼 exe 失敗。
+    ReadStub { path: String, source: io::Error },
+    /// 來源檔案加起來太大。
+    TooLarge,
+    /// 清單不合格。
+    Manifest(payload::PayloadError),
+    /// 寫輸出檔失敗（含建立、改名）。
+    WriteOutput { path: String, source: io::Error },
+    /// 寫負載失敗。
+    Payload(payload::PayloadError),
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OutputInsideSource { out, source } => {
+                write!(f, "輸出檔 {out} 在來源資料夾 {source} 裡面，會把自己打進去")
+            }
+            Self::ReadSource { path, source } => write!(f, "讀 {path} 失敗：{source}"),
+            Self::ReadIcon { path, source } => write!(f, "讀圖示 {path} 失敗：{source}"),
+            Self::ExtractIcon(e) => write!(f, "從主程式挖圖示失敗：{e}"),
+            Self::ReadStub { path, source } => write!(f, "讀空殼 {path} 失敗：{source}"),
+            Self::TooLarge => write!(f, "來源檔案加起來太大"),
+            Self::Manifest(e) => write!(f, "打包設定不合格：{e}"),
+            Self::WriteOutput { path, source } => write!(f, "寫輸出檔 {path} 失敗：{source}"),
+            Self::Payload(e) => write!(f, "寫負載失敗：{e}"),
+        }
+    }
+}
+
+impl std::error::Error for BuildError {}
