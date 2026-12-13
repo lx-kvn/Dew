@@ -5,6 +5,7 @@
 
 mod error;
 mod icon;
+mod id;
 mod name;
 
 use std::cell::RefCell;
@@ -15,6 +16,7 @@ use std::path::{Path, PathBuf};
 use payload::{FileEntry, Manifest};
 
 pub use error::BuildError;
+pub use id::{IdError, app_id_from, normalize_readable_id, suggest_readable_id};
 pub use name::folder_from_name;
 
 /// 進度回報的間隔：大約每讀／寫這麼多位元組報一次（每個檔案結束也會報）。

@@ -85,7 +85,7 @@
 |---|---|---|---|---|---|
 | [030](m2/030-builder-crate.md) | 打包核心程式庫：把 make_installer 搬成 `builder` crate | 否 | Sonnet | Opus | 完成 |
 | [031](m2/031-scan-and-guess.md) | 掃描來源資料夾、猜預設值 | 否 | Sonnet | Opus | 待做 |
-| [032](m2/032-readable-id.md) | 可讀 ID：檢查、建議值、算出 App ID | 否 | Opus | — | 待做 |
+| [032](m2/032-readable-id.md) | 可讀 ID：檢查、建議值、算出 App ID | 否 | Opus | — | 完成 |
 | [033](m2/033-build-config.md) | 打包設定檔（`.dew.json`）讀寫 | 否 | Sonnet | Opus | 待做 |
 | [034](m2/034-builder-cli.md) | 打包命令列 `dew-builder` | 否 | Sonnet | Opus | 待做 |
 

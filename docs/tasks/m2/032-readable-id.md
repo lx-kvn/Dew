@@ -1,6 +1,6 @@
 # 032：可讀 ID：檢查、建議值、算出 App ID
 
-- 狀態：待做
+- 狀態：完成（commit 見 README 總表）
 - 危險區：否（不刪東西）。但算法一旦發佈就永遠不能改，改了等於所有程式換身分，所以由 Opus 寫
 - 建議模型：Opus
 - 審查：Opus 自己
@@ -33,3 +33,21 @@
 
 - 不改 ADR-0011 的算法或規則；覺得規則有問題就停下來回報。
 - 不做設定檔、不做畫面。
+
+## 結果
+
+2026-12-14，Opus 寫。程式在 `crates/builder/src/id.rs`，公開 `normalize_readable_id`、`app_id_from`、`suggest_readable_id`、`IdError`。
+
+- SHA-256 用 `BCryptHash` 配系統內建的 `BCRYPT_SHA256_ALG_HANDLE`（Windows 10 起有），不用開關演算法、不加套件。
+- `app_id_from` 收到沒整理過的可讀 ID 會 panic，不默默幫忙整理：同一個程式寫法不同就算出不同的 App ID，這種錯要在開發時就炸出來。
+- 建議值湊出來超過 100 字元時回傳 `None`。
+- **固定測試值的核對方法**：同樣的字串 `dew-app-id-v1:<可讀 ID>` 用 PowerShell 的 `[System.Security.Cryptography.SHA256]` 和 Python 的 `hashlib.sha256` 各算一次，取前 32 個十六進位字元，兩邊跟 Rust 三方一致：
+
+  | 可讀 ID | App ID |
+  |---|---|
+  | `com.lai.haze` | `9744fed1a04543de324ad9d3a7a36899` |
+  | `com.dewtest.haze` | `dd195fb3339c3fbd880646003e8e261a` |
+  | `a.b` | `141dc3d9879acd309a8833ab41dce613` |
+  | `org.example.my-app-2` | `ad3d9012c386dee6bb51bcc3ea0fa342` |
+
+- 順手修了 030 的漏洞：`builder` 單獨編譯（`-p builder`）會缺 `Win32_System_Com_StructuredStorage`（WIC 的 `CreateNewFrame` 要用），之前在 workspace 裡靠 `stub` 開了同一個功能才沒發現。
