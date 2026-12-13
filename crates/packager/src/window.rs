@@ -1,6 +1,6 @@
 //! 視窗和訊息迴圈：建視窗、每個螢幕各自的 DPI、深淺色、拖放、背景掃描的通知。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -11,26 +11,45 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
+use windows::Win32::UI::Shell::{
+    DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, SIID_APPLICATION,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 
 use crate::dialog;
-use crate::view::{App, Fonts, Gfx, H, Hit, Loaded, W};
+use crate::view::{
+    App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, Page, PreviewSource, W, edit_rect, field_box,
+};
+use ui::color::{DARK, LIGHT};
+use ui::image;
 use ui::product::PRODUCT_NAME;
 use ui::system::system_dark;
 
 /// 背景掃描做完，結果放在 [`INBOX`]。
 const WM_LOADED: u32 = WM_APP + 1;
+/// 背景算好圖示預覽，結果放在 [`ICON_INBOX`]。
+const WM_ICON: u32 = WM_APP + 2;
+const TIMER_ANIM: usize = 1;
+/// 打字欄位的控制項 ID 從這個開始（名稱、版本、發行者、可讀 ID）。
+const EDIT_ID: usize = 100;
+const EDIT_COUNT: usize = 4;
 
 /// 背景執行緒把結果放這裡，再用 `PostMessageW` 叫視窗來拿。
 /// 讀取中不收新的東西，所以同時最多只有一份。
 static INBOX: Mutex<Option<Loaded>> = Mutex::new(None);
+
+/// 預覽算好的結果：第幾次要的，加上 PNG（沒圖示是 `None`）或錯誤訊息。
+type IconResult = (u64, std::result::Result<Option<Vec<u8>>, String>);
+/// 只留最新一次要的；舊的比較慢算完也不會蓋掉新的。
+static ICON_INBOX: Mutex<Option<IconResult>> = Mutex::new(None);
 
 // ---------- 共用資源 ----------
 
@@ -39,6 +58,11 @@ struct Res {
     fonts: Fonts,
     dash: ID2D1StrokeStyle,
     gfx: Option<Gfx>,
+    wic: IWICImagingFactory,
+    /// 系統輸入框（名稱、版本、發行者、可讀 ID）和它們現在用的字型
+    edits: [HWND; EDIT_COUNT],
+    font: HFONT,
+    font_dpi: f32,
     first_frame: bool,
     /// 命令列強制了深淺色就不跟系統
     forced_dark: Option<bool>,
@@ -47,6 +71,8 @@ struct Res {
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static RES: RefCell<Option<Res>> = const { RefCell::new(None) };
+    /// 輸入框的顏色：(背景刷子, 字色, 底色)。`WM_CTLCOLOREDIT` 隨時會來，所以不放在要借用的狀態裡
+    static EDIT_STYLE: Cell<(isize, u32, u32)> = const { Cell::new((0, 0, 0)) };
 }
 
 /// 借一下狀態。**裡面不能開對話框或送會回到 wndproc 的訊息**，不然會重複借用。
@@ -127,6 +153,7 @@ fn begin(hwnd: HWND, path: PathBuf) {
     if with_app(|a| a.start_loading(name)).is_none() {
         return;
     }
+    place_edits(hwnd);
     invalidate(hwnd);
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
@@ -198,6 +225,8 @@ fn render(hwnd: HWND) {
                             rt,
                             brush,
                             dash: r.dash.clone(),
+                            icon: None,
+                            icon_ver: None,
                         })
                     })
             };
@@ -206,7 +235,15 @@ fn render(hwnd: HWND) {
                 Err(_) => return,
             }
         }
-        let g = r.gfx.as_ref().unwrap();
+        let g = r.gfx.as_mut().unwrap();
+        // 預覽內容換了就重做圖（跟 DPI 有關，所以放在畫圖資源裡）
+        let ver = with_app(|a| a.preview_version).unwrap_or(0);
+        if g.icon_ver != Some(ver) {
+            let src = with_app(|a| a.preview_source()).unwrap_or(PreviewSource::Nothing);
+            g.icon = icon_bitmap(&r.wic, g, dpi, src);
+            g.icon_ver = Some(ver);
+        }
+        let g = &*g;
         // SAFETY: BeginDraw/EndDraw 成對
         let res = unsafe {
             g.rt.BeginDraw();
@@ -234,6 +271,24 @@ fn render(hwnd: HWND) {
     });
 }
 
+/// 把預覽的 PNG（或 Windows 一般的程式圖示）縮成剛好 96 DIP 的圖。
+fn icon_bitmap(
+    wic: &IWICImagingFactory,
+    g: &Gfx,
+    dpi: f32,
+    src: PreviewSource,
+) -> Option<ID2D1Bitmap> {
+    let rt: ID2D1RenderTarget = g.rt.cast().ok()?;
+    let bmp = match src {
+        PreviewSource::Nothing => return None,
+        PreviewSource::Png(bytes) => image::png(wic, &bytes),
+        PreviewSource::Stock => None,
+    }
+    .or_else(|| image::stock_icon(wic, SIID_APPLICATION))?;
+    // 96 DIP 換成螢幕上的像素，縮到剛好才銳利
+    image::to_d2d(wic, &rt, &bmp, dpi.round() as u32, dpi).ok()
+}
+
 fn invalidate(hwnd: HWND) {
     // SAFETY: 本視窗
     unsafe {
@@ -252,6 +307,217 @@ fn set_dark_titlebar(hwnd: HWND, dark: bool) {
             &v as *const BOOL as _,
             size_of::<BOOL>() as u32,
         );
+    }
+}
+
+// ---------- 系統輸入框 ----------
+
+fn colorref(c: D2D1_COLOR_F) -> COLORREF {
+    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    COLORREF(ch(c.r) | (ch(c.g) << 8) | (ch(c.b) << 16))
+}
+
+/// 輸入框的顏色跟著深淺色走。
+fn apply_theme(dark: bool) {
+    let t = if dark { DARK } else { LIGHT };
+    // SAFETY: 一般 GDI 呼叫；舊的刷子換掉後才刪
+    unsafe {
+        let brush = CreateSolidBrush(colorref(t.box_bg));
+        let old = EDIT_STYLE
+            .with(|s| s.replace((brush.0 as isize, colorref(t.text).0, colorref(t.box_bg).0)));
+        if old.0 != 0 {
+            let _ = DeleteObject(HGDIOBJ(old.0 as _));
+        }
+    }
+    let edits = with_res(|r| r.edits).unwrap_or_default();
+    for e in edits.into_iter().filter(|e| !e.0.is_null()) {
+        // SAFETY: e 是本視窗的子視窗
+        unsafe {
+            let _ = InvalidateRect(Some(e), None, true);
+        }
+    }
+}
+
+/// 輸入框用的字型，大小跟著 DPI。
+fn make_font(family: &str, dpi: f32) -> HFONT {
+    let mut lf = LOGFONTW {
+        lfHeight: -((13.0 * dpi / 96.0).round() as i32),
+        lfWeight: 400,
+        lfQuality: CLEARTYPE_QUALITY,
+        ..Default::default()
+    };
+    for (d, c) in lf.lfFaceName.iter_mut().zip(family.encode_utf16()) {
+        *d = c;
+    }
+    // SAFETY: lf 是本函式擁有的、已填好
+    unsafe { CreateFontIndirectW(&lf) }
+}
+
+fn edit_text(e: HWND) -> String {
+    // SAFETY: e 是本視窗的子視窗；buf 的長度就是傳進去的長度，多留一格放結尾的 0
+    unsafe {
+        let n = GetWindowTextLengthW(e);
+        let mut buf = vec![0u16; n.max(0) as usize + 1];
+        let got = GetWindowTextW(e, &mut buf);
+        String::from_utf16_lossy(&buf[..got.max(0) as usize])
+    }
+}
+
+/// 輸入框只在填資料頁出現，位置對齊自己畫的框；DPI 變了字型也跟著換。
+/// 藏起有焦點的輸入框之前先把焦點移走，不然會留著焦點框。
+fn place_edits(hwnd: HWND) {
+    let Some((dpi, show)) = with_app(|a| (a.dpi, a.page == Page::Form)) else {
+        return;
+    };
+    let Some((edits, family, font_dpi)) = with_res(|r| (r.edits, r.fonts.family, r.font_dpi))
+    else {
+        return;
+    };
+    if (font_dpi - dpi).abs() > f32::EPSILON {
+        let new = make_font(family, dpi);
+        for e in edits {
+            // SAFETY: e 是本視窗的子視窗；字型在換掉之前都不會刪
+            unsafe {
+                SendMessageW(e, WM_SETFONT, Some(WPARAM(new.0 as usize)), Some(LPARAM(1)));
+            }
+        }
+        if let Some(old) = with_res(|r| {
+            r.font_dpi = dpi;
+            std::mem::replace(&mut r.font, new)
+        }) {
+            // SAFETY: 輸入框已經改用新字型
+            unsafe {
+                let _ = DeleteObject(old.into());
+            }
+        }
+    }
+    let px = |v: f32| (v * dpi / 96.0).round() as i32;
+    for (i, e) in edits.iter().enumerate() {
+        let r = edit_rect(i);
+        // SAFETY: e 是本視窗的子視窗；先移走焦點再藏起來
+        unsafe {
+            if !show && GetFocus() == *e {
+                let _ = SetFocus(Some(hwnd));
+            }
+            let _ = SetWindowPos(
+                *e,
+                None,
+                px(r.left),
+                px(r.top),
+                px(r.right - r.left),
+                px(r.bottom - r.top),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = ShowWindow(*e, if show { SW_SHOW } else { SW_HIDE });
+        }
+    }
+}
+
+/// 把狀態裡的字填進輸入框（字一樣的不碰，免得游標跳走）。
+/// 填的時候輸入框會回頭通知，所以不能在借著狀態時做。
+fn sync_edits(hwnd: HWND) {
+    let Some(texts) = with_app(|a| std::array::from_fn::<_, EDIT_COUNT, _>(|i| a.field_text(i)))
+    else {
+        return;
+    };
+    let Some(edits) = with_res(|r| r.edits) else {
+        return;
+    };
+    for (e, text) in edits.iter().zip(texts) {
+        if edit_text(*e) != text {
+            // SAFETY: e 是本視窗的子視窗；字串活到呼叫結束
+            unsafe {
+                let _ = SetWindowTextW(*e, &HSTRING::from(text));
+            }
+        }
+    }
+    invalidate(hwnd);
+}
+
+// ---------- 動作 ----------
+
+fn start_anim(hwnd: HWND) {
+    // SAFETY: 本視窗；重複設定同一個計時器只會重設間隔
+    unsafe {
+        SetTimer(Some(hwnd), TIMER_ANIM, 16, None);
+    }
+}
+
+/// 在背景算預覽（套圓角要一點時間），算好用 `WM_ICON` 通知。
+fn request_preview(hwnd: HWND) {
+    let Some(req) = with_app(|a| a.preview_request()).flatten() else {
+        invalidate(hwnd);
+        return;
+    };
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let result = builder::icon_png(&req.source, &req.main, &req.icon, req.round)
+            .map_err(|e| e.to_string());
+        if let Ok(mut slot) = ICON_INBOX.lock() {
+            // 只收比手上的新（或一樣新）的
+            if slot.as_ref().is_none_or(|(g, _)| *g <= req.gen_id) {
+                *slot = Some((req.gen_id, result));
+            }
+        }
+        // SAFETY: 視窗已經關掉的話 PostMessage 只會失敗，不會出事
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd_raw as _)), WM_ICON, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+/// 點主程式的框：用系統選單列出所有 exe。
+fn pick_main(hwnd: HWND) {
+    let Some((exes, cur, dpi)) = with_app(|a| {
+        let exes = a
+            .source
+            .as_ref()
+            .map(|s| s.exes.clone())
+            .unwrap_or_default();
+        let cur = a
+            .form
+            .as_ref()
+            .and_then(|f| exes.iter().position(|e| *e == f.main));
+        (exes, cur, a.dpi)
+    }) else {
+        return;
+    };
+    if exes.is_empty() {
+        return;
+    }
+    let b = field_box(MAIN_Y);
+    // SAFETY: 選單是本函式建立、用完就刪；字串活到 AppendMenuW 結束
+    let picked = unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        for (i, e) in exes.iter().enumerate() {
+            let flags = if Some(i) == cur {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            };
+            let _ = AppendMenuW(menu, flags, i + 1, &HSTRING::from(e.as_str()));
+        }
+        let mut pt = POINT {
+            x: (b.left * dpi / 96.0).round() as i32,
+            y: (b.bottom * dpi / 96.0).round() as i32 + 2,
+        };
+        let _ = ClientToScreen(hwnd, &mut pt);
+        // 選單開著時會處理訊息，所以呼叫的人不能借著狀態
+        let id = TrackPopupMenuEx(
+            menu,
+            (TPM_RETURNCMD | TPM_LEFTALIGN).0,
+            pt.x,
+            pt.y,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        id.0 as usize
+    };
+    if picked > 0 {
+        with_app(|a| a.choose_main(picked - 1));
+        sync_edits(hwnd);
+        request_preview(hwnd);
     }
 }
 
@@ -284,8 +550,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             })
             .is_some();
             if grab {
-                // SAFETY: 本視窗
-                unsafe { SetCapture(hwnd) };
+                // SAFETY: 本視窗；點到空白處就把焦點從輸入框拿回來
+                unsafe {
+                    SetCapture(hwnd);
+                    let _ = SetFocus(Some(hwnd));
+                }
             }
             invalidate(hwnd);
             LRESULT(0)
@@ -331,12 +600,43 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let _ = ReleaseCapture();
             }
             invalidate(hwnd);
-            if clicked == Some(Hit::PickFolder) {
-                // 對話框開著時會處理訊息，所以一定要在 with_app 外面
-                if let Some(path) = dialog::pick_folder(hwnd) {
-                    begin(hwnd, path);
+            // 對話框和選單開著時會處理訊息，所以以下都要在 with_app 外面做
+            match clicked {
+                Some(Hit::PickFolder) => {
+                    if let Some(path) = dialog::pick_folder(hwnd) {
+                        begin(hwnd, path);
+                    }
                 }
+                Some(Hit::Round) => {
+                    with_app(|a| a.toggle_round());
+                    start_anim(hwnd);
+                    request_preview(hwnd);
+                }
+                Some(Hit::IconPng) => {
+                    if let Some(path) = dialog::pick_png(hwnd) {
+                        with_app(|a| a.set_png_icon(&path));
+                        request_preview(hwnd);
+                    }
+                }
+                Some(Hit::IconExe) => {
+                    with_app(|a| a.use_exe_icon());
+                    request_preview(hwnd);
+                }
+                Some(Hit::MainExe) => pick_main(hwnd),
+                Some(Hit::Make) => {
+                    // 真的製作是 039；這裡只把組好的設定印到除錯輸出
+                    if let Some(line) = with_app(|a| a.request_make()).flatten() {
+                        // SAFETY: 字串活到呼叫結束
+                        unsafe { OutputDebugStringW(&HSTRING::from(format!("{line}\n"))) };
+                    }
+                }
+                Some(Hit::Reset) => {
+                    with_app(|a| a.reset());
+                    place_edits(hwnd);
+                }
+                None => {}
             }
+            invalidate(hwnd);
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
@@ -359,9 +659,79 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             let loaded = INBOX.lock().ok().and_then(|mut slot| slot.take());
             if let Some(l) = loaded {
                 with_app(|a| a.finish_loading(l));
+                sync_edits(hwnd);
+                place_edits(hwnd);
+                request_preview(hwnd);
             }
             invalidate(hwnd);
             LRESULT(0)
+        }
+        WM_ICON => {
+            let done = ICON_INBOX.lock().ok().and_then(|mut slot| slot.take());
+            if let Some((gen_id, result)) = done {
+                with_app(|a| a.finish_preview(gen_id, result));
+            }
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TIMER_ANIM => {
+            let more = with_app(|a| a.step()).unwrap_or(false);
+            if !more {
+                // SAFETY: 本視窗的計時器
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_ANIM);
+                }
+            }
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let id = wp.0 & 0xffff;
+            let code = ((wp.0 >> 16) & 0xffff) as u32;
+            if (EDIT_ID..EDIT_ID + EDIT_COUNT).contains(&id) {
+                let i = id - EDIT_ID;
+                // 輸入框改字、失去焦點都會馬上回頭通知；這時狀態可能正被借著，借不到就略過
+                match code {
+                    EN_SETFOCUS => {
+                        with_app(|a| a.focus_field = Some(i));
+                    }
+                    EN_KILLFOCUS => {
+                        with_app(|a| {
+                            if a.focus_field == Some(i) {
+                                a.focus_field = None;
+                            }
+                        });
+                    }
+                    EN_CHANGE => {
+                        let edit = with_res(|r| r.edits[i]);
+                        if let Some(edit) = edit {
+                            let text = edit_text(edit);
+                            // 打字的欄位只能是名稱、發行者、可讀 ID 會牽動別的欄位
+                            let refill = with_app(|a| a.user_typed(i, &text)).unwrap_or(false);
+                            if refill {
+                                sync_edits(hwnd);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_CTLCOLOREDIT => {
+            let (brush, text, bg) = EDIT_STYLE.with(Cell::get);
+            if brush == 0 {
+                // SAFETY: 其他處理交給系統
+                return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+            }
+            let hdc = HDC(wp.0 as _);
+            // SAFETY: hdc 是系統給的
+            unsafe {
+                SetTextColor(hdc, COLORREF(text));
+                SetBkColor(hdc, COLORREF(bg));
+            }
+            LRESULT(brush)
         }
         WM_SETTINGCHANGE => {
             // 使用者切了系統的深淺色。命令列強制的就不理
@@ -369,6 +739,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let dark = system_dark();
                 with_app(|a| a.dark = dark);
                 set_dark_titlebar(hwnd, dark);
+                apply_theme(dark);
                 invalidate(hwnd);
             }
             // SAFETY: 其他處理交給系統
@@ -393,6 +764,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
+            // 輸入框跟著重新擺位置、換字型
+            place_edits(hwnd);
             LRESULT(0)
         }
         WM_SIZE => {
@@ -420,7 +793,19 @@ pub fn run(dark: Option<bool>, open: Option<PathBuf>) -> Result<()> {
     let ran = run_inner(dark, open);
     // 先放掉所有 COM 物件，再收掉 COM
     APP.with(|a| a.borrow_mut().take());
-    RES.with(|r| r.borrow_mut().take());
+    if let Some(r) = RES.with(|r| r.borrow_mut().take()) {
+        // SAFETY: 視窗已經關了，輸入框不會再用這個字型
+        unsafe {
+            let _ = DeleteObject(r.font.into());
+        }
+    }
+    let (brush, _, _) = EDIT_STYLE.with(|s| s.replace((0, 0, 0)));
+    if brush != 0 {
+        // SAFETY: 視窗已經關了
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(brush as _));
+        }
+    }
     // SAFETY: 跟上面成功的 CoInitializeEx 成對，畫面用的 COM 物件都已放掉
     unsafe { CoUninitialize() };
     ran
@@ -451,8 +836,8 @@ fn run_inner(forced_dark: Option<bool>, open: Option<PathBuf>) -> Result<()> {
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             ..Default::default()
         });
-        // 不能拉大小、不能最大化
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        // 不能拉大小、不能最大化。WS_CLIPCHILDREN：自己畫的時候不要蓋掉上面的輸入框
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
         let dpi = GetDpiForSystem();
         let (w, h) = outer_size(style, dpi);
         let mut area = RECT::default();
@@ -490,6 +875,33 @@ fn run_inner(forced_dark: Option<bool>, open: Option<PathBuf>) -> Result<()> {
             &cloak as *const BOOL as _,
             size_of::<BOOL>() as u32,
         );
+        // 系統輸入框：沒有框，背景和字色在 WM_CTLCOLOREDIT 照主題給
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let font = make_font(fonts.family, real_dpi as f32);
+        let mut edits = [HWND::default(); EDIT_COUNT];
+        for (i, e) in edits.iter_mut().enumerate() {
+            *e = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("EDIT"),
+                None,
+                WS_CHILD | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                0,
+                0,
+                10,
+                10,
+                Some(hwnd),
+                Some(HMENU((EDIT_ID + i) as _)),
+                Some(instance.into()),
+                None,
+            )?;
+            SendMessageW(
+                *e,
+                WM_SETFONT,
+                Some(WPARAM(font.0 as usize)),
+                Some(LPARAM(1)),
+            );
+        }
         APP.with(|a| *a.borrow_mut() = Some(App::new(real_dpi as f32, dark)));
         RES.with(|r| {
             *r.borrow_mut() = Some(Res {
@@ -497,10 +909,16 @@ fn run_inner(forced_dark: Option<bool>, open: Option<PathBuf>) -> Result<()> {
                 fonts,
                 dash,
                 gfx: None,
+                wic,
+                edits,
+                font,
+                font_dpi: real_dpi as f32,
                 first_frame: true,
                 forced_dark,
             })
         });
+        apply_theme(dark);
+        place_edits(hwnd);
         if real_dpi != dpi {
             // 視窗出生的螢幕跟系統的主螢幕 DPI 不同：照實際的重算大小
             let (w, h) = outer_size(style, real_dpi);

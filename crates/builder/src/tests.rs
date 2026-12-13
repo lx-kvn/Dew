@@ -266,3 +266,30 @@ fn 圖示讀不懂就套不了圓角() {
     assert!(!out.exists());
     assert!(!out.with_file_name("setup.exe.dew-tmp").exists());
 }
+
+#[test]
+fn icon_png_沒圖示回_none() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    assert_eq!(
+        icon_png(&src, "app.exe", &IconSource::None, true).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn icon_png_套圓角回_256_的圖_不套就原檔() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let png = png_with_alpha(64, 64);
+    let png_path = t.0.join("icon.png");
+    fs::write(&png_path, &png).unwrap();
+    let source = IconSource::Png(png_path);
+    let rounded = icon_png(&src, "app.exe", &source, true).unwrap().unwrap();
+    let img = icon::decode_png(&rounded).unwrap();
+    assert_eq!((img.w, img.h), (256, 256));
+    assert_eq!(
+        icon_png(&src, "app.exe", &source, false).unwrap(),
+        Some(png)
+    );
+}

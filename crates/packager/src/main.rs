@@ -3,9 +3,10 @@
 
 //! 打包工具 `Dew.exe`：把一個程式的資料夾打包成安裝檔的畫面。
 //!
-//! 檔案拆法：`window` 是視窗和訊息迴圈，`view` 是狀態、版面和畫畫，`dialog` 是系統的選資料夾對話框。
+//! 檔案拆法：`window` 是視窗和訊息迴圈，`form` 是填資料頁的欄位和規則，`view` 是狀態、版面和畫畫，`dialog` 是系統的選資料夾對話框。
 
 mod dialog;
+mod form;
 mod view;
 mod window;
 

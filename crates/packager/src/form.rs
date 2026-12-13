@@ -1,0 +1,346 @@
+//! 填資料頁的欄位值和規則。不碰視窗，所以不用開視窗就能測。
+
+use std::path::{Path, PathBuf};
+
+use builder::{
+    BuildConfig, IconSource, IdError, Scan, folder_from_name, normalize_readable_id,
+    suggest_readable_id,
+};
+
+/// 可讀 ID 欄位：使用者沒動過之前，改名稱或發行者就跟著重算；動過就不再動。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdField {
+    pub text: String,
+    /// 使用者親手改過，或本來就是設定檔存的
+    pub touched: bool,
+}
+
+impl IdField {
+    /// 名稱或發行者變了：沒動過的話照建議重算（想不出來就清空）。回傳字有沒有變。
+    pub fn follow(&mut self, publisher: &str, name: &str) -> bool {
+        if self.touched {
+            return false;
+        }
+        let next = suggest_readable_id(publisher, name).unwrap_or_default();
+        let changed = next != self.text;
+        self.text = next;
+        changed
+    }
+
+    /// 使用者自己打了字。
+    pub fn user_edit(&mut self, text: &str) {
+        self.text = text.to_string();
+        self.touched = true;
+    }
+}
+
+/// 五個要使用者看的欄位加上圖示選項。
+#[derive(Clone, Debug)]
+pub struct Form {
+    pub name: String,
+    pub version: String,
+    pub publisher: String,
+    pub id: IdField,
+    /// 相對來源資料夾、用 `/` 分隔；資料夾裡沒有 exe 時是空的
+    pub main: String,
+    /// `main` 真的是來源資料夾裡的檔案
+    pub main_ok: bool,
+    pub icon: IconSource,
+    pub round_icon: bool,
+    source: PathBuf,
+    /// 設定檔存的安裝資料夾名；沒有就從名稱取
+    folder_name: Option<String>,
+    /// 名稱是設定檔的或使用者打的，換主程式時就不重猜
+    name_touched: bool,
+}
+
+impl Form {
+    /// 掃描結果加上（有的話）設定檔，算出每個欄位的預設值。版本一律從主程式讀。
+    pub fn new(scan: &Scan, config: Option<&BuildConfig>) -> Self {
+        let main = match config {
+            Some(c) => c.main_exe.clone(),
+            None => scan.guess_main().unwrap_or_default().to_string(),
+        };
+        let main_ok = scan.files.iter().any(|f| f.path == main);
+        let name = match config {
+            Some(c) => c.name.clone(),
+            None => guess_name(scan, &main),
+        };
+        let publisher = config.map(|c| c.publisher.clone()).unwrap_or_default();
+        let id = match config {
+            Some(c) => IdField {
+                text: c.readable_id.clone(),
+                touched: true,
+            },
+            None => IdField {
+                text: suggest_readable_id(&publisher, &name).unwrap_or_default(),
+                touched: false,
+            },
+        };
+        Self {
+            version: guess_version(scan, &main, main_ok),
+            name,
+            publisher,
+            id,
+            main,
+            main_ok,
+            icon: config.map_or(IconSource::FromMainExe, |c| c.icon.clone()),
+            round_icon: config.is_some_and(|c| c.round_icon),
+            source: scan.source.clone(),
+            folder_name: config.map(|c| c.folder_name.clone()),
+            name_touched: config.is_some(),
+        }
+    }
+
+    pub fn source_dir(&self) -> &Path {
+        &self.source
+    }
+
+    pub fn set_name(&mut self, s: &str) {
+        self.name = s.to_string();
+        self.name_touched = true;
+        self.id.follow(&self.publisher, &self.name);
+    }
+
+    pub fn set_publisher(&mut self, s: &str) {
+        self.publisher = s.to_string();
+        self.id.follow(&self.publisher, &self.name);
+    }
+
+    /// 換主程式：版本重讀；名稱沒被動過就重猜，可讀 ID 沒動過就跟著重算。
+    pub fn set_main(&mut self, scan: &Scan, main: &str) {
+        self.main = main.to_string();
+        self.main_ok = scan.files.iter().any(|f| f.path == self.main);
+        self.version = guess_version(scan, &self.main, self.main_ok);
+        if !self.name_touched {
+            self.name = guess_name(scan, &self.main);
+        }
+        self.id.follow(&self.publisher, &self.name);
+    }
+
+    /// 可讀 ID 不合格的原因。沒動過又是空的（還沒輪到使用者填）不算，免得一打開就一片紅。
+    pub fn id_error(&self) -> Option<IdError> {
+        if !self.id.touched && self.id.text.trim().is_empty() {
+            return None;
+        }
+        normalize_readable_id(&self.id.text).err()
+    }
+
+    /// 「製作安裝檔」能不能按。
+    pub fn can_make(&self) -> bool {
+        !self.name.trim().is_empty()
+            && !self.version.trim().is_empty()
+            && normalize_readable_id(&self.id.text).is_ok()
+            && self.main_ok
+    }
+
+    /// 把目前的值組成打包設定和版本字串。欄位不合格回 `None`。
+    pub fn build_config(&self) -> Option<(BuildConfig, String)> {
+        if !self.can_make() {
+            return None;
+        }
+        let name = self.name.trim().to_string();
+        let folder_name = self
+            .folder_name
+            .clone()
+            .or_else(|| folder_from_name(&name))
+            .unwrap_or_else(|| "App".to_string());
+        let config = BuildConfig {
+            readable_id: normalize_readable_id(&self.id.text).ok()?,
+            name,
+            publisher: self.publisher.trim().to_string(),
+            folder_name,
+            main_exe: self.main.clone(),
+            icon: self.icon.clone(),
+            round_icon: self.round_icon,
+            source: self.source.clone(),
+        };
+        Some((config, self.version.trim().to_string()))
+    }
+}
+
+fn guess_name(scan: &Scan, main: &str) -> String {
+    if main.is_empty() {
+        // 資料夾裡沒有 exe：用資料夾名
+        return scan
+            .source
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+    }
+    scan.guess_name(main)
+}
+
+fn guess_version(scan: &Scan, main: &str, main_ok: bool) -> String {
+    if !main_ok {
+        return String::new();
+    }
+    scan.guess_version(main).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use builder::ScanFile;
+
+    /// 假的掃描結果：檔案不存在，所以名稱從檔名猜、版本讀不到。
+    fn scan(exes: &[&str]) -> Scan {
+        Scan {
+            source: PathBuf::from("Nope").join("my-folder"),
+            files: exes
+                .iter()
+                .map(|p| ScanFile {
+                    path: (*p).to_string(),
+                    size: 10,
+                })
+                .collect(),
+            total_bytes: 10 * exes.len() as u64,
+            exes: exes.iter().map(|p| (*p).to_string()).collect(),
+        }
+    }
+
+    fn config(id: &str) -> BuildConfig {
+        BuildConfig {
+            readable_id: id.to_string(),
+            name: "Haze".into(),
+            publisher: "Lai".into(),
+            folder_name: "HazeDir".into(),
+            main_exe: "Haze.exe".into(),
+            icon: IconSource::None,
+            round_icon: true,
+            source: PathBuf::from("Nope"),
+        }
+    }
+
+    #[test]
+    fn 沒有設定檔時從主程式猜預設值() {
+        let f = Form::new(&scan(&["Haze.exe"]), None);
+        assert_eq!(f.name, "Haze");
+        assert_eq!(f.main, "Haze.exe");
+        assert!(f.main_ok);
+        assert_eq!(f.version, "");
+        assert_eq!(f.publisher, "");
+        // 發行者是空的，想不出可讀 ID
+        assert_eq!(f.id.text, "");
+        assert!(!f.id.touched);
+        assert_eq!(f.icon, IconSource::FromMainExe);
+        assert!(!f.round_icon);
+    }
+
+    #[test]
+    fn 可讀_id_沒動過就跟著名稱和發行者重算() {
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        f.set_publisher("Lai");
+        assert_eq!(f.id.text, "com.lai.haze");
+        f.set_name("Cloud Nine");
+        assert_eq!(f.id.text, "com.lai.cloud-nine");
+        f.set_name("");
+        assert_eq!(f.id.text, "", "想不出來就清空");
+    }
+
+    #[test]
+    fn 可讀_id_使用者改過就不再動() {
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        f.set_publisher("Lai");
+        f.id.user_edit("org.mine.haze");
+        assert!(f.id.touched);
+        f.set_name("Other");
+        f.set_publisher("Someone");
+        assert_eq!(f.id.text, "org.mine.haze");
+        // 改成空的也算改過
+        f.id.user_edit("");
+        f.set_name("Again");
+        assert_eq!(f.id.text, "");
+    }
+
+    #[test]
+    fn 設定檔的欄位照填且可讀_id_不重算() {
+        let cfg = config("com.lai.haze");
+        let mut f = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+        assert_eq!(f.name, "Haze");
+        assert_eq!(f.publisher, "Lai");
+        assert_eq!(f.id.text, "com.lai.haze");
+        assert!(f.id.touched);
+        assert_eq!(f.icon, IconSource::None);
+        assert!(f.round_icon);
+        f.set_name("Renamed");
+        assert_eq!(f.id.text, "com.lai.haze");
+    }
+
+    #[test]
+    fn 換主程式時沒動過的名稱會重猜_動過的不會() {
+        let s = scan(&["Haze.exe", "Tool.exe"]);
+        let mut f = Form::new(&s, None);
+        f.set_main(&s, "Tool.exe");
+        assert_eq!(f.name, "Tool");
+        f.set_name("Mine");
+        f.set_main(&s, "Haze.exe");
+        assert_eq!(f.name, "Mine");
+        assert_eq!(f.main, "Haze.exe");
+    }
+
+    #[test]
+    fn 能不能製作的條件() {
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        f.version = "1.0".into();
+        f.id.user_edit("com.lai.haze");
+        assert!(f.can_make());
+        f.version = "  ".into();
+        assert!(!f.can_make(), "版本空白");
+        f.version = "1.0".into();
+        f.name = " ".into();
+        assert!(!f.can_make(), "名稱空白");
+        f.name = "Haze".into();
+        f.id.user_edit("Bad ID");
+        assert!(!f.can_make(), "可讀 ID 不合格");
+        f.id.user_edit("com.lai.haze");
+        f.main_ok = false;
+        assert!(!f.can_make(), "主程式不在資料夾裡");
+    }
+
+    #[test]
+    fn 可讀_id_的錯誤只在填了字或動過之後才顯示() {
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        assert_eq!(f.id_error(), None, "沒動過又是空的");
+        f.id.user_edit("");
+        assert_eq!(f.id_error(), Some(IdError::Empty));
+        f.id.user_edit("Bad ID");
+        assert!(matches!(f.id_error(), Some(IdError::BadChar(' '))));
+        f.id.user_edit("com.lai.haze");
+        assert_eq!(f.id_error(), None);
+    }
+
+    #[test]
+    fn 組出打包設定和版本() {
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        assert!(f.build_config().is_none(), "版本和可讀 ID 都還空著");
+        f.version = " 0.2.0 ".into();
+        f.set_publisher("Lai");
+        let (cfg, version) = f.build_config().unwrap();
+        assert_eq!(version, "0.2.0");
+        assert_eq!(cfg.readable_id, "com.lai.haze");
+        assert_eq!(cfg.name, "Haze");
+        assert_eq!(cfg.publisher, "Lai");
+        assert_eq!(cfg.folder_name, "Haze");
+        assert_eq!(cfg.main_exe, "Haze.exe");
+        assert_eq!(cfg.source, PathBuf::from("Nope").join("my-folder"));
+
+        // 名稱取不出資料夾名就用 App；設定檔的資料夾名優先
+        f.set_name("霧");
+        f.id.user_edit("com.lai.fog");
+        assert_eq!(f.build_config().unwrap().0.folder_name, "App");
+        let cfg = config("com.lai.haze");
+        let mut g = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+        g.version = "1".into();
+        assert_eq!(g.build_config().unwrap().0.folder_name, "HazeDir");
+    }
+
+    #[test]
+    fn 資料夾裡沒有_exe_時用資料夾名且不能製作() {
+        let f = Form::new(&scan(&[]), None);
+        assert_eq!(f.main, "");
+        assert!(!f.main_ok);
+        assert_eq!(f.name, "my-folder");
+        assert!(!f.can_make());
+    }
+}

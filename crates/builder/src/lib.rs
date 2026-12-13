@@ -121,22 +121,7 @@ pub fn build(
         });
     }
 
-    let icon_png = match &plan.icon {
-        IconSource::None => None,
-        IconSource::Png(p) => Some(fs::read(p).map_err(|e| BuildError::ReadIcon {
-            path: p.display().to_string(),
-            source: e,
-        })?),
-        IconSource::FromMainExe => {
-            let mut main = plan.source.clone();
-            main.extend(plan.main_exe.split('/'));
-            icon::from_exe(&main).map_err(|e| BuildError::ExtractIcon(e.to_string()))?
-        }
-    };
-    let icon_png = match icon_png {
-        Some(png) if plan.round_icon => Some(round_png(&png)?),
-        other => other,
-    };
+    let icon_png = icon_png(&plan.source, &plan.main_exe, &plan.icon, plan.round_icon)?;
     let icon_png_len = icon_png.as_ref().map(Vec::len);
 
     let manifest = Manifest {
@@ -188,6 +173,33 @@ pub fn build(
         output_size,
         icon_png_len,
     })
+}
+
+/// 決定要放進安裝檔的圖示 PNG：`build` 用它，打包畫面的預覽也用它，所以看到的就是會放進去的那張。
+/// `source` 是來源資料夾，`main_exe` 是相對它、用 `/` 分隔的主程式。
+/// 沒有圖示（`IconSource::None`，或從主程式挖不到）回 `Ok(None)`；`round` 是要不要套 G3 圓角。
+pub fn icon_png(
+    source: &Path,
+    main_exe: &str,
+    icon: &IconSource,
+    round: bool,
+) -> Result<Option<Vec<u8>>, BuildError> {
+    let png = match icon {
+        IconSource::None => None,
+        IconSource::Png(p) => Some(fs::read(p).map_err(|e| BuildError::ReadIcon {
+            path: p.display().to_string(),
+            source: e,
+        })?),
+        IconSource::FromMainExe => {
+            let mut main = source.to_path_buf();
+            main.extend(main_exe.split('/'));
+            icon::from_exe(&main).map_err(|e| BuildError::ExtractIcon(e.to_string()))?
+        }
+    };
+    match png {
+        Some(png) if round => Ok(Some(round_png(&png)?)),
+        other => Ok(other),
+    }
 }
 
 /// 解碼、切圓角、再編碼回 PNG。
