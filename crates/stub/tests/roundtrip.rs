@@ -97,7 +97,11 @@ impl Fixture {
     fn installed() -> Fixture {
         let t = TestEnv::new();
         let files: [(&str, &[u8]); 2] = [("app.exe", APP_EXE), ("data/readme.txt", README)];
-        let manifest = manifest_for(&files);
+        let mut manifest = manifest_for(&files);
+        // 打包時放了圖示：安裝會存成解除安裝資料夾的 icon.png，拆的時候要一起不見（任務單 026）。
+        let mut png = payload::PNG_SIGNATURE.to_vec();
+        png.extend_from_slice(b"roundtrip icon");
+        manifest.icon_png = Some(png.clone());
         let pkg = t.root.join("Pkg");
         fs::create_dir_all(&pkg).unwrap();
         fs::create_dir_all(&t.env.programs_dir).unwrap();
@@ -127,6 +131,7 @@ impl Fixture {
         );
         let ud = uninstall_dir(&t.env, &manifest.app_id);
         assert!(ud.join("uninstall.exe").is_file());
+        assert_eq!(fs::read(ud.join("icon.png")).unwrap(), png);
         assert!(install_dir.join("app.exe").is_file());
         let f = Fixture {
             installer,

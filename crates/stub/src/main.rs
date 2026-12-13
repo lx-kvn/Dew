@@ -773,11 +773,15 @@ fn uninstall_screen(env: &Env, journal_path: &Path) -> Result<Screen, String> {
         .filter(|s| !s.trim().is_empty())
         .or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "這個程式".into());
-    // 圖示從主程式挖（安裝時沒有把 PNG 存下來，2026-12-13 使用者決定）。只認安裝資料夾裡的。
-    let icon = reg_string(&key, "DisplayIcon")
-        .map(PathBuf::from)
-        .filter(|p| plain(p) && p.starts_with(dir))
-        .map_or(AppIcon::Stock, AppIcon::Exe);
+    // 圖示：先用安裝時存下的那張（打包時放的，跟安裝畫面同一張，任務單 026）；
+    // 沒有或不對勁（舊版裝的、打包時沒放圖）就從主程式挖，只認安裝資料夾裡的；再不行用一般圖示。
+    let icon = match stored_icon(&roots) {
+        Some(png) => AppIcon::Png(png),
+        None => reg_string(&key, "DisplayIcon")
+            .map(PathBuf::from)
+            .filter(|p| plain(p) && p.starts_with(dir))
+            .map_or(AppIcon::Stock, AppIcon::Exe),
+    };
     Ok(Screen {
         mode: UiMode::Uninstall,
         name,
@@ -786,6 +790,28 @@ fn uninstall_screen(env: &Env, journal_path: &Path) -> Result<Screen, String> {
         icon,
         already_installed: false,
     })
+}
+
+/// 解除安裝資料夾裡安裝時存下的圖示。要在解除安裝資料夾裡、是一般檔案（不是資料夾或連結）、
+/// 不超過清單允許的大小、開頭是 PNG。任何一項不符或讀不到就 `None`，換下一個來源，
+/// 不讓解除安裝因為圖示失敗。內容能不能解碼交給畫圖那邊，解不開會退回一般圖示。
+fn stored_icon(roots: &AllowedRoots) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let path = roots.uninstall_dir().join(install::ICON_PNG);
+    roots.check_in_uninstall_dir(&path).ok()?;
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > payload::MAX_ICON_LEN as u64 {
+        return None;
+    }
+    // 檢查完到讀之間檔案可能變大：最多讀上限多一個 byte，超過就不要。
+    let mut data = Vec::new();
+    File::open(&path)
+        .ok()?
+        .take(payload::MAX_ICON_LEN as u64 + 1)
+        .read_to_end(&mut data)
+        .ok()?;
+    (data.len() <= payload::MAX_ICON_LEN && data.starts_with(&payload::PNG_SIGNATURE))
+        .then_some(data)
 }
 
 /// 讀登錄表的字串值（REG_SZ、REG_EXPAND_SZ，不展開）。沒有或不是字串就 `None`。
@@ -921,6 +947,41 @@ fn say_done(r: &UninstallReport, say: &mut dyn FnMut(&str)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 解除安裝畫面的圖示_只認合格的_icon_png() {
+        use stub::env::testing::TestEnv;
+        let t = TestEnv::new();
+        let app_id = "0123456789abcdef0123456789abcdef";
+        let roots =
+            AllowedRoots::for_run(&t.env, &t.root.join("Programs").join("Foo"), app_id).unwrap();
+        let udir = roots.uninstall_dir();
+        std::fs::create_dir_all(&udir).unwrap();
+        let icon = udir.join(install::ICON_PNG);
+        let png = |n: usize| {
+            let mut v = payload::PNG_SIGNATURE.to_vec();
+            v.resize(n, 7);
+            v
+        };
+
+        assert_eq!(stored_icon(&roots), None, "沒有這個檔");
+
+        std::fs::write(&icon, png(100)).unwrap();
+        assert_eq!(stored_icon(&roots), Some(png(100)));
+
+        std::fs::write(&icon, png(payload::MAX_ICON_LEN)).unwrap();
+        assert!(stored_icon(&roots).is_some(), "剛好上限可以");
+
+        std::fs::write(&icon, png(payload::MAX_ICON_LEN + 1)).unwrap();
+        assert_eq!(stored_icon(&roots), None, "太大");
+
+        std::fs::write(&icon, b"GIF89a not a png").unwrap();
+        assert_eq!(stored_icon(&roots), None, "不是 PNG 開頭");
+
+        std::fs::remove_file(&icon).unwrap();
+        std::fs::create_dir(&icon).unwrap();
+        assert_eq!(stored_icon(&roots), None, "是資料夾");
+    }
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()

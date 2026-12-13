@@ -1,6 +1,6 @@
 # 026：解除安裝畫面用打包時放的那張圖示
 
-- 狀態：待做
+- 狀態：完成（見 git log：`feat(install)` 任務單 026）
 - 危險區：是（安裝時多寫一個檔案進日誌、解除安裝要拆掉它）
 - 建議模型：Opus
 - 審查：—（Opus 自己寫）
@@ -51,3 +51,41 @@ cargo test --locked
 - 不要改 `icon.png` 以外的安裝順序，也不要動 024 定好的拆除順序。
 - 不要在空殼本體裡加 PNG 編碼或圓角處理：圖示怎麼做是打包工具的事，空殼只負責存、讀、畫。
 - 不要在測試裡跑沒有 `--test-env` 的安裝或解除安裝。
+
+## 結果
+
+2026-12-13 Opus 寫完、使用者手測過。
+
+### 安裝
+
+- `install.rs` 多了常數 `ICON_PNG = "icon.png"`，第 9b 步在寫完 uninstall.exe 後寫圖示。
+- 寫法抽成 `write_new_file`：先記 `CreateFile`（大小、CRC32），再 `create_new` 寫入、`sync_all`。清單沒圖示就不寫、不記。
+- 新的停靠點 `after_icon`，加進 `POINTS`。所有「停在每一點回滾」的測試都會經過它。
+- 測試用的 `Setup` 預設帶一張假 PNG（`test_icon()`），另外有 `Setup::without_icon()`。`assert_installed` 會檢查 `icon.png` 跟清單一模一樣，沒圖示時檢查不存在。
+
+### 拆
+
+- 不用寫新程式：`icon.png` 在解除安裝資料夾裡，照 024 的分法算「入口」，跟 uninstall.exe 一起在本體拆完後才拆。
+- `入口在本體全部拆完之後才拆`、`拆到一半停下` 這些測試現在都包含它。roundtrip 的安裝檔也加了圖示：裝完有 `icon.png`，拆完解除安裝資料夾整個不見。
+
+### 解除安裝畫面
+
+- `main.rs` 新增 `stored_icon()`，條件全部符合才用 `AppIcon::Png`：
+  - 過 `check_in_uninstall_dir`
+  - `symlink_metadata` 是一般檔案
+  - 不超過 `MAX_ICON_LEN`
+  - 開頭是 `PNG_SIGNATURE`
+- 讀的時候最多讀上限多 1 byte，避免檢查完到讀之間檔案變大。
+- 不符合就照舊從主程式挖，再不行用一般圖示。
+- 測試 `解除安裝畫面的圖示_只認合格的_icon_png`：沒有檔、合格、剛好上限、超過上限、不是 PNG、是資料夾。
+
+### 單子外多改的
+
+- `install/tests.rs` 的 `安裝目錄只有程式本身的檔案`：解除安裝資料夾的預期內容多了 `icon.png`。
+- ADR-0009 的「解除安裝資料夾裡放什麼」補上 `icon.png`。
+
+### 手測（Opus＋使用者）
+
+- 用一張一看就不同的測試圖示打包 Haze（橘色圓角方塊寫「26」），在測試環境裝。
+- 解除安裝資料夾裡有 `icon.png`、`uninstall.exe`、日誌，`icon.png` 跟打包用的圖逐 byte 相同。
+- 使用者看過：安裝畫面和解除安裝畫面都是同一張橘色「26」。

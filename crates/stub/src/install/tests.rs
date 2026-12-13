@@ -19,13 +19,14 @@ use crate::ops::registry::{open, read_value_in};
 pub(crate) const APP_ID: &str = "0123456789abcdef0123456789abcdef";
 const STUB_LEN: usize = 0x400;
 /// 全部的停靠點（`after_commit` 另外測，因為那時安裝已經完成）。
-const POINTS: [&str; 8] = [
+const POINTS: [&str; 9] = [
     "after_pending",
     "after_dir",
     "after_uninstall_dir",
     "after_begin",
     "after_files",
     "after_uninstall_exe",
+    "after_icon",
     "after_registry",
     "before_commit",
 ];
@@ -35,6 +36,15 @@ pub(crate) struct Setup {
     pub(crate) exe: PathBuf,
     pub(crate) dir: PathBuf,
     pub(crate) files: Vec<(String, Vec<u8>)>,
+    /// 清單裡的圖示（預設有一張，`without_icon` 沒有）。
+    pub(crate) icon: Option<Vec<u8>>,
+}
+
+/// 測試用的圖示：PNG 開頭加一點內容就好，安裝只檢查開頭和大小，不解碼。
+pub(crate) fn test_icon() -> Vec<u8> {
+    let mut v = payload::PNG_SIGNATURE.to_vec();
+    v.extend_from_slice(b"fake icon for tests");
+    v
 }
 
 impl Setup {
@@ -52,26 +62,49 @@ impl Setup {
         Setup::with_files(files)
     }
 
+    /// 打包時沒放圖示。
+    pub(crate) fn without_icon() -> Setup {
+        let mut s = Setup::new();
+        s.icon = None;
+        s.rebuild();
+        s
+    }
+
     pub(crate) fn with_files(files: Vec<(String, Vec<u8>)>) -> Setup {
         let t = TestEnv::new();
         // 開始功能表資料夾正式環境裡一定在。程式資料夾不一定（新電腦可能還沒有），
         // 這裡先建好；沒有的情況另外測（`程式資料夾還不存在也裝得起來`）。
         fs::create_dir_all(&t.env.start_menu_dir).unwrap();
         fs::create_dir_all(&t.env.programs_dir).unwrap();
-        let refs: Vec<(&str, &[u8])> = files
-            .iter()
-            .map(|(p, d)| (p.as_str(), d.as_slice()))
-            .collect();
-        let manifest = manifest_for(&refs);
-        let contents: Vec<&[u8]> = files.iter().map(|(_, d)| d.as_slice()).collect();
         let exe = t.root.join("setup.exe");
-        write_installer(&exe, &fake_exe(), &manifest, &contents, payload::Codec::Xz);
-        Setup {
+        let s = Setup {
             dir: t.env.programs_dir.join("Foo"),
             exe,
             t,
             files,
-        }
+            icon: Some(test_icon()),
+        };
+        s.rebuild();
+        s
+    }
+
+    /// 照 `files`、`icon` 重寫安裝檔。
+    fn rebuild(&self) {
+        let refs: Vec<(&str, &[u8])> = self
+            .files
+            .iter()
+            .map(|(p, d)| (p.as_str(), d.as_slice()))
+            .collect();
+        let mut manifest = manifest_for(&refs);
+        manifest.icon_png = self.icon.clone();
+        let contents: Vec<&[u8]> = self.files.iter().map(|(_, d)| d.as_slice()).collect();
+        write_installer(
+            &self.exe,
+            &fake_exe(),
+            &manifest,
+            &contents,
+            payload::Codec::Xz,
+        );
     }
 
     fn go(&self, hooks: &Hooks) -> Result<InstallReport, InstallError> {
@@ -277,6 +310,11 @@ pub(crate) fn assert_installed(s: &Setup, report: &InstallReport) {
     let stub = fs::read(&s.exe).unwrap();
     assert_eq!(un.len(), STUB_LEN);
     assert_eq!(un[..], stub[..STUB_LEN]);
+    // 打包時放的圖示原封不動存一份（任務單 026）；沒放就沒有這個檔。
+    match &s.icon {
+        Some(png) => assert_eq!(&fs::read(s.udir().join(ICON_PNG)).unwrap(), png),
+        None => assert!(!s.udir().join(ICON_PNG).exists()),
+    }
 
     let key = s.key();
     assert_eq!(reg_string(&key, "DisplayName").unwrap(), "測試程式");
@@ -870,7 +908,10 @@ fn 安裝目錄只有程式本身的檔案() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     udir.sort();
-    assert_eq!(udir, [journal::FILE_NAME, UNINSTALL_EXE]);
+    // 解除安裝資料夾：日誌、打包時放的圖示（任務單 026）、uninstall.exe。
+    let mut want = [journal::FILE_NAME, ICON_PNG, UNINSTALL_EXE];
+    want.sort();
+    assert_eq!(udir, want);
 }
 
 #[test]
@@ -1251,4 +1292,44 @@ fn check_裝完但標記沒刪掉_算裝過() {
         s.plain(),
         Err(InstallError::AlreadyInstalled { .. })
     ));
+}
+
+// ---- 任務單 026：打包時放的圖示存一份給解除安裝畫面 ----
+
+#[test]
+fn 有圖示_存成_icon_png_日誌有記() {
+    let s = Setup::new();
+    let report = s.plain().unwrap();
+    assert_installed(&s, &report);
+    let icon = s.udir().join(ICON_PNG);
+    let png = test_icon();
+    let runs = journal::read(&s.udir().join(journal::FILE_NAME)).unwrap();
+    assert!(runs[0].ops.iter().any(|o| matches!(o,
+        Op::CreateFile { path, size, crc32 }
+            if *path == icon && *size == png.len() as u64 && *crc32 == crc32fast::hash(&png))));
+}
+
+#[test]
+fn 沒圖示_不寫也不記() {
+    let s = Setup::without_icon();
+    let report = s.plain().unwrap();
+    assert_installed(&s, &report);
+    let runs = journal::read(&s.udir().join(journal::FILE_NAME)).unwrap();
+    assert!(!runs[0].ops.iter().any(|o| matches!(o,
+        Op::CreateFile { path, .. } if path.ends_with(ICON_PNG))));
+}
+
+#[test]
+fn 停在寫完圖示之後_回滾連圖示一起收掉() {
+    let s = Setup::new();
+    let hooks = Hooks {
+        fail_point: Some("after_icon"),
+        ..Hooks::default()
+    };
+    match s.go(&hooks) {
+        Err(InstallError::RolledBack { report, .. }) => assert!(report.is_clean()),
+        other => panic!("{other:?}"),
+    }
+    assert!(!s.udir().exists(), "解除安裝資料夾還在");
+    assert!(!s.dir.exists());
 }

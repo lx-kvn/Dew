@@ -45,7 +45,7 @@
 | [021](021-uninstall-with-ui.md) | 解除安裝身分接上畫面 | 是 | Opus | — | 完成 |
 | [024](024-uninstall-in-use.md) | 程式還開著時解除安裝：先檢查、失敗也能再拆一次 | 是 | Opus | 使用者手測 | 完成 |
 | [025](025-uninstall-grace-undo.md) | 解除安裝放進回收筒後，給 4 秒可以反悔 | 否 | Sonnet | Opus＋使用者手測 | 完成 |
-| [026](026-uninstall-stored-icon.md) | 解除安裝畫面用打包時放的那張圖示 | 是 | Opus | — | 待做 |
+| [026](026-uninstall-stored-icon.md) | 解除安裝畫面用打包時放的那張圖示 | 是 | Opus | 使用者手測 | 完成 |
 | [027](027-bigger-icons.md) | 圖示從 90 放大到 128，兩邊往左右拉開 | 否 | Opus | 使用者看實際視窗挑的 | 完成 |
 | [023](023-resting-icon-shadow.md) | 圖示平常也有影子，由程式畫 | 否 | Sonnet | Opus 看截圖 | 完成 |
 | [022](022-m1-acceptance.md) | M1 驗收：正式環境裝拆一次、量體積和開啟時間 | 否 | Opus | — | 待做 |

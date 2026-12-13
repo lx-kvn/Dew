@@ -55,6 +55,9 @@ pub const TEST_REG_PREFIX: &str = r"Software\DewTest\";
 /// uninstall.exe 的檔名（放在解除安裝資料夾裡，ADR-0009）。
 pub const UNINSTALL_EXE: &str = "uninstall.exe";
 
+/// 打包時放的圖示存在解除安裝資料夾的檔名，解除安裝畫面優先用它（任務單 026）。
+pub const ICON_PNG: &str = "icon.png";
+
 /// 裝好了。
 #[derive(Debug)]
 pub struct InstallReport {
@@ -677,7 +680,7 @@ fn marker_for(ctx: &Ctx, run: Option<String>) -> Marker {
 /// 步驟 4～12。失敗就直接回傳錯誤，寫日誌的 writer 隨函式結束關掉；回滾由呼叫的人做。
 ///
 /// 測試停靠點：`after_pending`、`after_dir`、`after_uninstall_dir`、`after_begin`、`after_files`、
-/// `after_uninstall_exe`、`after_registry`、`before_commit`（commit 之後還有 `after_commit`）。
+/// `after_uninstall_exe`、`after_icon`、`after_registry`、`before_commit`（commit 之後還有 `after_commit`）。
 fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     #[cfg(test)]
     let hooks = ctx.hooks;
@@ -789,6 +792,14 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     ctx.say("已寫入 uninstall.exe");
     ctx.stop_point("after_uninstall_exe")?;
 
+    // 9b. 打包時放的圖示，給解除安裝畫面用（任務單 026）。清單沒有就不寫、不記。
+    //     它在解除安裝資料夾裡，拆的時候算「入口」，跟 uninstall.exe 一起最後拆（024）。
+    if let Some(png) = &manifest.icon_png {
+        write_new_file(&mut w, &udir.join(ICON_PNG), png, "寫圖示")?;
+        ctx.say("已寫入圖示");
+    }
+    ctx.stop_point("after_icon")?;
+
     // 10. 登錄表。
     let main_exe = relative_path(ctx.install_dir, &manifest.main_exe);
     let key = ctx.roots.uninstall_key();
@@ -884,6 +895,29 @@ fn write_uninstall_exe(
     if crc2 != crc {
         return Err(step_msg(S, "安裝檔在讀取途中被改過"));
     }
+    Ok(())
+}
+
+/// 寫一個全新的小檔案：先記日誌，再用 `create_new` 寫（已經有同名檔就失敗，不蓋掉別人的）。
+fn write_new_file(
+    w: &mut JournalWriter,
+    dest: &Path,
+    data: &[u8],
+    what: &'static str,
+) -> Result<(), InstallError> {
+    w.record(&[Op::CreateFile {
+        path: dest.to_path_buf(),
+        size: data.len() as u64,
+        crc32: crc32fast::hash(data),
+    }])
+    .map_err(step(what))?;
+    let mut out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .map_err(step(what))?;
+    out.write_all(data).map_err(step(what))?;
+    out.sync_all().map_err(step(what))?;
     Ok(())
 }
 
