@@ -173,11 +173,11 @@ fn layout(page: Page, custom_icon: bool) -> Vec<(Hit, D2D_RECT_F)> {
         Page::Done => vec![
             (
                 Hit::Again,
-                rect(W / 2.0 - 156.0, 320.0, W / 2.0 - 56.0, 352.0),
+                rect(W / 2.0 - 128.0, 320.0, W / 2.0 - 28.0, 352.0),
             ),
             (
                 Hit::Reveal,
-                rect(W / 2.0 - 44.0, 320.0, W / 2.0 + 100.0, 352.0),
+                rect(W / 2.0 - 16.0, 320.0, W / 2.0 + 128.0, 352.0),
             ),
         ],
     }
@@ -672,7 +672,7 @@ impl App {
                 }
                 Page::Working | Page::Done => {
                     icon(rect(W / 2.0 - 48.0, 88.0, W / 2.0 + 48.0, 184.0));
-                    let name = self.field_text(0);
+                    let name = self.field_text(0).trim().to_string();
                     let title = if self.page == Page::Working {
                         format!("正在製作「{name}」的安裝檔")
                     } else {

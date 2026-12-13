@@ -185,7 +185,8 @@ fn version_string(exe: &Path, key: &str) -> Option<String> {
         }
         let s = std::slice::from_raw_parts(ptr as *const u16, len as usize);
         let s = s.split(|&c| c == 0).next().unwrap_or(&[]);
-        Some(String::from_utf16_lossy(s))
+        // 有些程式的版本資訊後面補了一串空白（使用者實測：名稱後面多一大段空格）
+        Some(String::from_utf16_lossy(s).trim().to_string())
     }
 }
 
