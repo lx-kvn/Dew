@@ -15,9 +15,9 @@ use super::{Cause, Mode, Outcome, Screen};
 
 pub const W: f32 = 600.0;
 pub const H: f32 = 420.0;
-pub const ICON: f32 = 90.0;
-const HOME: (f32, f32) = (170.0, 196.0);
-const TARGET: (f32, f32) = (430.0, 196.0);
+pub const ICON: f32 = 128.0;
+const HOME: (f32, f32) = (150.0, 196.0);
+const TARGET: (f32, f32) = (450.0, 196.0);
 /// 關閉放右上角：Windows 的使用者習慣在那裡找關閉（熟悉感優先於照搬 macOS）
 const CLOSE: (f32, f32) = (W - 28.0, 28.0);
 /// 命中判定往外撐幾 px（舊專案的值）。
@@ -1321,11 +1321,13 @@ impl App {
         // 路徑平常收起來（畫面保持乾淨），滑到資料夾上或拖曳中才出現
         let pa = d.path.x.clamp(0.0, 1.0) * a;
         if install && pa > 0.002 {
+            // 置中在資料夾下面，但不能貼到視窗右緣（圖示拉開到 450 之後，±150 會頂到 600）
+            let half = 150.0_f32.min(W - 16.0 - TARGET.0);
             self.text(
                 g,
                 &self.s.install_path,
                 &self.fonts.sub,
-                rect(TARGET.0 - 150.0, ly + 22.0, TARGET.0 + 150.0, ly + 38.0),
+                rect(TARGET.0 - half, ly + 22.0, TARGET.0 + half, ly + 38.0),
                 t.sub,
                 pa,
             );
