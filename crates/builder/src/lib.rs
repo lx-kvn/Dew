@@ -3,6 +3,7 @@
 //! 命令列和畫面共用這一份。`build` 先把整包寫到輸出旁邊的暫存檔，全部成功才改名蓋過去，
 //! 失敗時不留寫一半的 exe，也不動原本存在的同名輸出檔。
 
+mod config;
 mod error;
 mod icon;
 mod id;
@@ -16,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use payload::{FileEntry, Manifest};
 
+pub use config::{BuildConfig, ConfigError};
 pub use error::BuildError;
 pub use id::{IdError, app_id_from, normalize_readable_id, suggest_readable_id};
 pub use name::folder_from_name;
@@ -42,7 +44,7 @@ pub struct Plan {
 }
 
 /// 程式圖示從哪來。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IconSource {
     /// 不放圖示。
     None,

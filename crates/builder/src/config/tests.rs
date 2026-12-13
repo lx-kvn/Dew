@@ -1,0 +1,274 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use super::*;
+
+/// 測試自己的暫存資料夾，結束時刪掉。
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "DewConfigTest-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn sample(root: &Path) -> BuildConfig {
+    BuildConfig {
+        readable_id: "com.lai.haze".into(),
+        name: "Haze".into(),
+        publisher: "Lai".into(),
+        folder_name: "Haze".into(),
+        main_exe: "Haze.exe".into(),
+        icon: IconSource::Png(root.join("assets").join("icon.png")),
+        round_icon: true,
+        source: root.join("dist").join("haze-0.2.0"),
+    }
+}
+
+#[test]
+fn 存了再讀回來一樣() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    for icon in [
+        IconSource::None,
+        IconSource::FromMainExe,
+        IconSource::Png(root.join("assets").join("icon.png")),
+    ] {
+        let mut c = sample(&root);
+        c.icon = icon;
+        let file = root.join("Haze.dew.json");
+        c.save(&file).unwrap();
+        assert_eq!(BuildConfig::load(&file).unwrap(), c);
+        assert!(!temp_path(&file).exists(), "暫存檔要清掉");
+    }
+}
+
+#[test]
+fn 存檔格式和欄位順序() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let mut c = sample(&root);
+    c.round_icon = false;
+    c.icon = IconSource::FromMainExe;
+    let file = root.join("Haze.dew.json");
+    c.save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    let expect = "{\n  \"format\": 1,\n  \"readable_id\": \"com.lai.haze\",\n  \"name\": \"Haze\",\n  \"publisher\": \"Lai\",\n  \"folder_name\": \"Haze\",\n  \"main_exe\": \"Haze.exe\",\n  \"icon\": {\n    \"kind\": \"from_main_exe\"\n  },\n  \"round_icon\": false,\n  \"source\": \"dist/haze-0.2.0\"\n}\n";
+    assert_eq!(text, expect);
+}
+
+#[test]
+fn 相對路徑存成斜線分隔() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    sample(&root).save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"source\": \"dist/haze-0.2.0\""), "{text}");
+    assert!(text.contains("\"path\": \"assets/icon.png\""), "{text}");
+}
+
+#[test]
+fn 設定檔連同來源搬家後路徑還對() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let a = root.join("a");
+    fs::create_dir_all(a.join("dist/haze-0.2.0")).unwrap();
+    fs::create_dir_all(a.join("assets")).unwrap();
+    sample(&a).save(&a.join("Haze.dew.json")).unwrap();
+    // 整個資料夾搬到別處。
+    let b = root.join("b").join("deeper");
+    fs::create_dir_all(b.parent().unwrap()).unwrap();
+    fs::rename(&a, &b).unwrap();
+    let loaded = BuildConfig::load(&b.join("Haze.dew.json")).unwrap();
+    assert_eq!(loaded, sample(&b));
+    assert!(loaded.source.is_dir());
+}
+
+#[test]
+fn 來源在設定檔外面時用兩個點() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let cfg_dir = root.join("proj").join("cfg");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    let mut c = sample(&root);
+    c.icon = IconSource::None;
+    c.source = root.join("other").join("src");
+    let file = cfg_dir.join("x.dew.json");
+    c.save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"source\": \"../../other/src\""), "{text}");
+    assert_eq!(BuildConfig::load(&file).unwrap(), c);
+}
+
+#[test]
+fn 不同磁碟算不出相對路徑就存絕對路徑() {
+    assert_eq!(relative(Path::new("C:\\a\\b"), Path::new("D:\\x\\y")), None);
+    assert_eq!(
+        relative(Path::new("C:\\a\\b"), Path::new("c:\\A\\b\\c\\d")).as_deref(),
+        Some("c/d")
+    );
+    assert_eq!(
+        relative(Path::new("C:\\a\\b"), Path::new("C:\\a\\b")).as_deref(),
+        Some(".")
+    );
+    assert_eq!(
+        relative(Path::new("C:\\a\\b"), Path::new("C:\\a\\x")).as_deref(),
+        Some("../x")
+    );
+    // 讀進來的絕對路徑照用。
+    let t = TempDir::new();
+    let dir = std::path::absolute(&t.0).unwrap();
+    let file = dir.join("x.dew.json");
+    fs::write(
+        &file,
+        "{\"format\":1,\"readable_id\":\"a.b\",\"name\":\"N\",\"folder_name\":\"N\",\
+         \"main_exe\":\"n.exe\",\"icon\":{\"kind\":\"none\"},\"source\":\"D:\\\\elsewhere\\\\src\"}",
+    )
+    .unwrap();
+    let c = BuildConfig::load(&file).unwrap();
+    assert_eq!(c.source, PathBuf::from("D:\\elsewhere\\src"));
+}
+
+#[test]
+fn 格式不是_1_被拒絕() {
+    let t = TempDir::new();
+    let file = t.0.join("x.dew.json");
+    // 新版的檔案欄位可能完全不同，也要報「比較新」而不是欄位錯誤。
+    fs::write(&file, "{\"format\": 2, \"something\": 1}").unwrap();
+    let e = BuildConfig::load(&file).unwrap_err();
+    assert!(matches!(e, ConfigError::NewerFormat(2)), "{e}");
+    assert!(e.to_string().contains("比較新的 Dew"), "{e}");
+    fs::write(&file, "{\"format\": 0}").unwrap();
+    assert!(matches!(
+        BuildConfig::load(&file).unwrap_err(),
+        ConfigError::BadFormat(0)
+    ));
+}
+
+#[test]
+fn 壞掉的_json_講得出行號() {
+    let t = TempDir::new();
+    let file = t.0.join("x.dew.json");
+    fs::write(&file, "{\n  \"format\": 1,\n  \"name\": ,\n}\n").unwrap();
+    let e = BuildConfig::load(&file).unwrap_err();
+    assert!(matches!(e, ConfigError::Parse { .. }), "{e}");
+    let msg = e.to_string();
+    assert!(msg.contains("第 3 行"), "{msg}");
+    assert!(msg.contains("x.dew.json"), "{msg}");
+}
+
+#[test]
+fn 缺欄位講得出缺哪個() {
+    let t = TempDir::new();
+    let file = t.0.join("x.dew.json");
+    fs::write(&file, "{\"format\": 1, \"readable_id\": \"a.b\"}").unwrap();
+    let msg = BuildConfig::load(&file).unwrap_err().to_string();
+    assert!(msg.contains("name"), "{msg}");
+}
+
+#[test]
+fn 讀不到檔案() {
+    let t = TempDir::new();
+    let e = BuildConfig::load(&t.0.join("nope.dew.json")).unwrap_err();
+    assert!(matches!(e, ConfigError::Read { .. }), "{e}");
+}
+
+#[test]
+fn 可讀_id_讀進來會整理也會檢查() {
+    let t = TempDir::new();
+    let file = t.0.join("x.dew.json");
+    let body = |id: &str| {
+        format!(
+            "{{\"format\":1,\"readable_id\":\"{id}\",\"name\":\"N\",\"folder_name\":\"N\",\
+             \"main_exe\":\"n.exe\",\"icon\":{{\"kind\":\"none\"}},\"source\":\"s\"}}"
+        )
+    };
+    fs::write(&file, body(" Com.Lai.Haze ")).unwrap();
+    assert_eq!(
+        BuildConfig::load(&file).unwrap().readable_id,
+        "com.lai.haze"
+    );
+    fs::write(&file, body("haze")).unwrap();
+    assert!(matches!(
+        BuildConfig::load(&file).unwrap_err(),
+        ConfigError::BadId(IdError::NoDot)
+    ));
+}
+
+#[test]
+fn 不認得的欄位讀時忽略存時不保留() {
+    let t = TempDir::new();
+    let file = t.0.join("x.dew.json");
+    fs::write(
+        &file,
+        "{\"format\":1,\"readable_id\":\"a.b\",\"name\":\"N\",\"folder_name\":\"N\",\
+         \"main_exe\":\"n.exe\",\"icon\":{\"kind\":\"none\",\"extra\":1},\"source\":\"s\",\
+         \"future_field\":true}",
+    )
+    .unwrap();
+    let c = BuildConfig::load(&file).unwrap();
+    assert_eq!(c.publisher, "");
+    assert!(!c.round_icon);
+    c.save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("future_field") && !text.contains("extra"));
+}
+
+#[test]
+fn 存檔拒絕不合格的可讀_id且不動原檔() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("x.dew.json");
+    fs::write(&file, "舊內容").unwrap();
+    let mut c = sample(&root);
+    c.readable_id = "haze".into();
+    assert!(matches!(c.save(&file), Err(ConfigError::BadId(_))));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "舊內容");
+    assert!(!temp_path(&file).exists());
+}
+
+#[test]
+fn 存檔失敗不留暫存檔() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    // 目標是個資料夾，改名會失敗。
+    let file = root.join("x.dew.json");
+    fs::create_dir(&file).unwrap();
+    assert!(matches!(
+        sample(&root).save(&file),
+        Err(ConfigError::Write { .. })
+    ));
+    assert!(!temp_path(&file).exists());
+}
+
+#[test]
+fn to_plan_照搬並算出_app_id() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let c = sample(&root);
+    let p = c.to_plan("0.2.0").unwrap();
+    assert_eq!(p.app_id, "9744fed1a04543de324ad9d3a7a36899");
+    assert_eq!(p.app_version, "0.2.0");
+    assert_eq!(p.app_name, "Haze");
+    assert_eq!(p.publisher, "Lai");
+    assert_eq!(p.folder_name, "Haze");
+    assert_eq!(p.main_exe, "Haze.exe");
+    assert_eq!(p.source, c.source);
+    assert!(matches!(p.icon, IconSource::Png(ref x) if *x == root.join("assets").join("icon.png")));
+    let mut bad = c;
+    bad.readable_id = "x".into();
+    assert!(matches!(bad.to_plan("1"), Err(ConfigError::BadId(_))));
+}

@@ -1,6 +1,6 @@
 # 033：打包設定檔（`.dew.json`）讀寫
 
-- 狀態：待做
+- 狀態：完成（commit 見 README 總表）
 - 危險區：否
 - 建議模型：Sonnet
 - 審查：Opus
@@ -48,3 +48,27 @@
 
 - 不做命令列、不做畫面。
 - 不在設定檔裡存 App ID 本身（只存可讀 ID）。
+
+## 結果
+
+實際公開的 API（`crates/builder/src/config.rs`，從 crate 根匯出）：
+
+- `BuildConfig { readable_id, name, publisher, folder_name, main_exe, icon: IconSource, round_icon, source: PathBuf }`
+- `BuildConfig::load(&Path) -> Result<BuildConfig, ConfigError>`、`save(&self, &Path) -> Result<(), ConfigError>`、`to_plan(&self, version: &str) -> Result<Plan, ConfigError>`
+- `ConfigError`（自己的型別，`Display` 繁體中文）：`Read`、`Write`、`Parse`（訊息含行號）、`NewerFormat(n)`、`BadFormat(0)`、`BadId(IdError)`、`BadPath`
+- 順手改 `lib.rs`：`IconSource` 加 `PartialEq, Eq`（比較設定用）。`build` 沒動；暫存檔路徑沿用 `temp_path`（`.dew-tmp`）。
+- 新增相依：`serde`（derive）、`serde_json`，版本同 `payload`。
+
+規則：
+
+- 不認得的欄位：讀時忽略（頂層和 `icon` 裡都是），存時不保留。
+- 先只讀 `format`：大於 1 回「這個設定檔是比較新的 Dew 做的」（即使新版欄位對不上也是這個訊息）；等於 0 回 `BadFormat`；缺 `format` 當格式錯誤。
+- `publisher`、`round_icon` 缺少時當成空字串、`false`；其他欄位缺了就報錯並講出欄位名。
+- `readable_id` 讀進來、存出去、`to_plan` 時都過 `normalize_readable_id`（讀進來存整理後的）；存檔不合格就拒絕且不動原檔。
+- 路徑：讀進來一律轉絕對路徑（相對的接在設定檔所在資料夾後面，`/` 分隔，並消掉 `..`）；存檔時兩邊轉絕對後算相對路徑（可有 `..`，比對不分大小寫），不同磁碟才存絕對路徑；相同資料夾存 `.`。
+- 存檔：縮排兩格、欄位順序固定、結尾換行；寫同資料夾 `.dew-tmp` 暫存檔、`sync_all` 後改名，失敗刪暫存檔。
+- `to_plan` 的版本字串原樣放進 `Plan.app_version`，不檢查。
+
+測試（`crates/builder/src/config/tests.rs`）：存了再讀回來一樣（三種圖示）、存檔格式和欄位順序（整份文字比對）、相對路徑用 `/`、設定檔連同來源搬家後還對、來源在設定檔外面時用 `..`、不同磁碟存絕對路徑（含 `relative` 的幾個例子）、`format: 2` 和 `format: 0` 被拒、壞 JSON 訊息含行號和檔名、缺欄位講出欄位名、讀不到檔、可讀 ID 讀進來整理並檢查、不認得的欄位忽略且不保留、存檔拒絕壞 ID 且不動原檔、存檔失敗不留暫存檔、`to_plan` 照搬並算出 App ID（用 032 的固定值）。
+
+2026-12-14 Opus 審過。小幫手的判斷（`format` 先單獨讀、缺 `publisher`／`round_icon` 給預設、三個地方都檢查可讀 ID、同資料夾存 `.`）都同意。Opus 改了一處：JSON 壞掉時位置用中文講在前面（「第 3 行第 10 個字附近」），serde 的英文原文放在括號裡，測試改成比對「第 3 行」。
