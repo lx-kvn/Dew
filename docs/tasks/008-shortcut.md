@@ -64,3 +64,11 @@ Sonnet 實作，Opus 審過 diff、跑過三個檢查，補了保留名稱。
 - 名稱：單子的換字規則之外，控制字元也換、頭尾空白去掉；Windows 保留名稱（`CON`、`NUL`、`COM1`、`LPT9.app`……）在第一個 `.` 前面加 `_`（Opus 補的）。
 - 名稱整個變空字串：簽名沒有 `folder_name`，所以改用 `target` 所在資料夾的名字（就是安裝資料夾名），再不行用檔名、最後 `App`。
 - 測試 7 個；`min` 版 stub.exe 還是 97 KB（main 還沒用到這些）。
+
+## 後記：stub 測試平行跑會整支崩掉（2026-12-13）
+
+- 現象：`cargo test --locked -p stub --lib` 常常以 0xc0000409 結束、沒有任何訊息；一次跑一個測試就全過。
+- 原因：放棄執行的不是我們的程式，是系統的 `Windows.FileExplorer.Common.dll`（透過 `ucrtbase.dll` 的 `abort`）。建捷徑每次都 `CoInitializeEx`／`CoUninitialize`，測試很多執行緒同時做，COM 反覆把外殼的 DLL 卸掉又載回來（當掉瞬間的快照裡已經卸了 13 次）。十份快照死法一樣，死在哪個測試每次不同，共通點是都會建捷徑。
+- 修法：測試版用 `CoIncrementMTAUsage` 讓整個行程期間 COM 一直開著（`ops/shortcut.rs` 的 `keep_com_loaded`）。
+- 安裝檔本身不改：畫面那條執行緒全程開著 COM，一次執行只建一個捷徑。
+- 查法（下次沒訊息的崩潰可以照做）：事件檢視器「應用程式」紀錄看是哪個模組；`%LOCALAPPDATA%\CrashDumps` 的快照裡，執行緒名稱就是測試名稱。

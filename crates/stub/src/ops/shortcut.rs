@@ -27,8 +27,26 @@ struct ComGuard {
     owned: bool,
 }
 
+/// 測試版才有：整個行程期間讓 COM 一直開著。
+///
+/// 測試是很多執行緒同時建捷徑，最後一個 `CoUninitialize` 會讓 COM 把外殼的 DLL 卸掉、
+/// 下一個人又載回來；反覆幾次後 `Windows.FileExplorer.Common.dll` 會自己 `abort`，
+/// 整支測試程式以 0xc0000409 結束（任務單 008 後記）。安裝檔本身不會這樣：畫面那條執行緒
+/// 從頭到尾都開著 COM，一次執行也只建一個捷徑。
+#[cfg(test)]
+fn keep_com_loaded() {
+    use windows::Win32::System::Com::CoIncrementMTAUsage;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: 只是把 COM 的使用次數加一；故意不配對，行程結束時一起收掉。
+        unsafe { CoIncrementMTAUsage() }.expect("CoIncrementMTAUsage");
+    });
+}
+
 impl ComGuard {
     fn init() -> io::Result<ComGuard> {
+        #[cfg(test)]
+        keep_com_loaded();
         // SAFETY: 單純初始化目前執行緒的 COM；成功（含 S_FALSE）就要配一次 CoUninitialize。
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         if hr.is_ok() {
