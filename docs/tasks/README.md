@@ -87,7 +87,9 @@
 | [031](m2/031-scan-and-guess.md) | 掃描來源資料夾、猜預設值 | 否 | Sonnet | Opus | 完成 |
 | [032](m2/032-readable-id.md) | 可讀 ID：檢查、建議值、算出 App ID | 否 | Opus | — | 完成 |
 | [033](m2/033-build-config.md) | 打包設定檔（`.dew.json`）讀寫 | 否 | Sonnet | Opus | 完成 |
-| [034](m2/034-builder-cli.md) | 打包命令列 `dew-builder` | 否 | Sonnet | Opus | 待做 |
+| [034](m2/034-builder-cli.md) | 打包命令列 `dew-builder` | 否 | Sonnet | Opus | 完成 |
+
+`make_installer` 在 034 被 `dew-builder` 取代（M1 單子裡提到它的地方是歷史紀錄，不改）。
 
 ## 全部單子共用的規定
 

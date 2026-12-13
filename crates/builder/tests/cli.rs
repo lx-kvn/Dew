@@ -1,0 +1,219 @@
+//! `dew-builder` 命令列的整合測試（任務單 034）。空殼用測試程式自己（真的 exe、沒有負載）。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "DewBuilderCliTest-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn cli(args: &[&dyn AsRef<std::ffi::OsStr>]) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_dew-builder"));
+    for a in args {
+        c.arg(a.as_ref());
+    }
+    c.output().unwrap()
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn make_source(root: &Path) -> PathBuf {
+    let src = root.join("MyApp");
+    fs::create_dir_all(src.join("data")).unwrap();
+    fs::write(src.join("myapp.exe"), b"fake exe bytes").unwrap();
+    fs::write(src.join("data/a.txt"), b"hello").unwrap();
+    src
+}
+
+fn stub() -> PathBuf {
+    std::env::current_exe().unwrap()
+}
+
+#[test]
+fn init_再_build_產出讀得回來的安裝檔() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+
+    let o = cli(&[
+        &"init",
+        &src,
+        &"-o",
+        &cfg,
+        &"--id",
+        &"com.dewtest.myapp",
+        &"--name",
+        &"DewTest MyApp",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).contains("com.dewtest.myapp"));
+    assert!(cfg.is_file());
+
+    let out = t.0.join("setup.exe");
+    let o = cli(&[
+        &"build",
+        &cfg,
+        &"--version",
+        &"1.2.3",
+        &"-o",
+        &out,
+        &"--stub",
+        &stub(),
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+
+    let p = payload::open(&out).unwrap().expect("要有負載");
+    let m = p.manifest();
+    assert_eq!(m.app_id, builder::app_id_from("com.dewtest.myapp"));
+    assert_eq!(m.app_name, "DewTest MyApp");
+    assert_eq!(m.app_version, "1.2.3");
+    assert_eq!(m.main_exe, "myapp.exe");
+    assert_eq!(m.files.len(), 2);
+
+    // 同一個設定檔再 build 一次，App ID 一樣。
+    let out2 = t.0.join("setup2.exe");
+    let o = cli(&[
+        &"build",
+        &cfg,
+        &"--version",
+        &"1.2.4",
+        &"-o",
+        &out2,
+        &"--stub",
+        &stub(),
+    ]);
+    assert_eq!(o.status.code(), Some(0));
+    let p2 = payload::open(&out2).unwrap().unwrap();
+    assert_eq!(p2.manifest().app_id, m.app_id);
+}
+
+#[test]
+fn build_沒給輸出就放在設定檔旁邊_source_可以換() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+
+    let src2 = t.0.join("MyApp2");
+    fs::create_dir_all(&src2).unwrap();
+    fs::write(src2.join("myapp.exe"), b"fake exe bytes 2").unwrap();
+    let o = cli(&[
+        &"build",
+        &cfg,
+        &"--source",
+        &src2,
+        &"--version",
+        &"2.0",
+        &"--stub",
+        &stub(),
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let out = t.0.join(builder::default_output_name("myapp", "2.0"));
+    let p = payload::open(&out).unwrap().expect("輸出要在設定檔旁邊");
+    assert_eq!(p.manifest().files.len(), 1);
+}
+
+#[test]
+fn init_設定檔已存在就失敗且不覆蓋() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    fs::write(&cfg, b"keep me").unwrap();
+    let o = cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o.stderr).contains("已經存在"));
+    assert_eq!(fs::read(&cfg).unwrap(), b"keep me");
+}
+
+#[test]
+fn init_建議不出可讀_id_就失敗並提示用_id() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[&"init", &src, &"-o", &cfg]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o.stderr).contains("--id"));
+    assert!(!cfg.exists());
+}
+
+#[test]
+fn init_找不到主程式就失敗() {
+    let t = TempDir::new();
+    let src = t.0.join("Empty");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("readme.txt"), b"x").unwrap();
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.empty"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o.stderr).contains("--main"));
+}
+
+#[test]
+fn build_讀不出版本就失敗並提示用_version() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+    let o = cli(&[&"build", &cfg, &"--stub", &stub()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o.stderr).contains("--version"));
+}
+
+#[test]
+fn 找不到空殼就失敗() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+    let o = cli(&[
+        &"build",
+        &cfg,
+        &"--version",
+        &"1",
+        &"--stub",
+        &t.0.join("nope.exe"),
+    ]);
+    assert_eq!(o.status.code(), Some(1));
+}
+
+#[test]
+fn 使用錯誤結束代碼是_2() {
+    let t = TempDir::new();
+    assert_eq!(cli(&[]).status.code(), Some(2));
+    assert_eq!(cli(&[&"frobnicate"]).status.code(), Some(2));
+    assert_eq!(cli(&[&"init", &t.0]).status.code(), Some(2), "缺 -o");
+    assert_eq!(
+        cli(&[&"build", &t.0, &"--bogus"]).status.code(),
+        Some(2),
+        "不認得的選項"
+    );
+    assert_eq!(cli(&[&"build", &t.0, &"--version"]).status.code(), Some(2));
+}
+
+#[test]
+fn help_印用法並成功() {
+    let o = cli(&[&"--help"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(text(&o.stdout).contains("dew-builder init"));
+}

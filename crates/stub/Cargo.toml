@@ -39,10 +39,3 @@ features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
-
-# 打包小工具的實際程式在 builder（任務單 030）。
-[dev-dependencies]
-builder = { path = "../builder" }
-
-[[example]]
-name = "make_installer"
