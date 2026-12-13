@@ -8,6 +8,7 @@ mod error;
 mod icon;
 mod id;
 mod name;
+mod round;
 mod scan;
 
 use std::cell::RefCell;
@@ -41,6 +42,8 @@ pub struct Plan {
     /// 用 `/` 分隔、相對 `source`。
     pub main_exe: String,
     pub icon: IconSource,
+    /// 圖示要不要切成 Apple 範本的 G3 圓角（任務單 035）。沒有圖示時不管它。
+    pub round_icon: bool,
 }
 
 /// 程式圖示從哪來。
@@ -130,6 +133,10 @@ pub fn build(
             icon::from_exe(&main).map_err(|e| BuildError::ExtractIcon(e.to_string()))?
         }
     };
+    let icon_png = match icon_png {
+        Some(png) if plan.round_icon => Some(round_png(&png)?),
+        other => other,
+    };
     let icon_png_len = icon_png.as_ref().map(Vec::len);
 
     let manifest = Manifest {
@@ -181,6 +188,13 @@ pub fn build(
         output_size,
         icon_png_len,
     })
+}
+
+/// 解碼、切圓角、再編碼回 PNG。
+fn round_png(png: &[u8]) -> Result<Vec<u8>, BuildError> {
+    let err = |e: windows::core::Error| BuildError::RoundIcon(e.to_string());
+    let img = icon::decode_png(png).map_err(err)?;
+    icon::encode_png(&round::round(&img)).map_err(err)
 }
 
 /// 暫存檔：跟輸出檔放同一個資料夾（改名才不會跨磁碟），檔名後面加 `.dew-tmp`。

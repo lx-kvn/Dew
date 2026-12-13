@@ -51,6 +51,7 @@ fn plan(src: &Path) -> Plan {
         folder_name: "DewTest".into(),
         main_exe: "app.exe".into(),
         icon: IconSource::None,
+        round_icon: false,
     }
 }
 
@@ -204,4 +205,64 @@ fn 安裝資料夾名從程式名稱取() {
     assert_eq!(f("con").as_deref(), None);
     assert_eq!(f("COM1.txt").as_deref(), None);
     assert_eq!(f("Console").as_deref(), Some("Console"));
+}
+
+fn png_with_alpha(w: u32, h: u32) -> Vec<u8> {
+    icon::encode_png(&icon::Rgba {
+        w,
+        h,
+        px: [200, 100, 50, 255].repeat((w * h) as usize),
+    })
+    .unwrap()
+}
+
+#[test]
+fn 套圓角後清單裡是_256_的圓角圖() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let out = t.0.join("setup.exe");
+    let png_path = t.0.join("icon.png");
+    fs::write(&png_path, png_with_alpha(64, 64)).unwrap();
+    let mut p = plan(&src);
+    p.icon = IconSource::Png(png_path.clone());
+    p.round_icon = true;
+    let s = build(&p, &stub(), &out, &mut no_progress()).unwrap();
+    let opened = payload::open(&out).unwrap().unwrap();
+    let png = opened.manifest().icon_png.clone().unwrap();
+    assert_eq!(s.icon_png_len, Some(png.len()));
+    let img = icon::decode_png(&png).unwrap();
+    assert_eq!((img.w, img.h), (256, 256));
+    assert_eq!(img.px[3], 0, "角落透明");
+    assert_eq!(
+        img.px[((128 * 256 + 128) * 4 + 3) as usize],
+        255,
+        "中央不透明"
+    );
+
+    // 不套圓角時原檔照放，不重新編碼
+    p.round_icon = false;
+    build(&p, &stub(), &out, &mut no_progress()).unwrap();
+    let opened = payload::open(&out).unwrap().unwrap();
+    assert_eq!(
+        opened.manifest().icon_png,
+        Some(fs::read(&png_path).unwrap())
+    );
+}
+
+#[test]
+fn 圖示讀不懂就套不了圓角() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let out = t.0.join("setup.exe");
+    let mut png = payload::PNG_SIGNATURE.to_vec();
+    png.extend_from_slice(&[0u8; 32]);
+    let png_path = t.0.join("icon.png");
+    fs::write(&png_path, &png).unwrap();
+    let mut p = plan(&src);
+    p.icon = IconSource::Png(png_path);
+    p.round_icon = true;
+    let err = build(&p, &stub(), &out, &mut no_progress()).unwrap_err();
+    assert!(matches!(err, BuildError::RoundIcon(_)), "{err}");
+    assert!(!out.exists());
+    assert!(!out.with_file_name("setup.exe.dew-tmp").exists());
 }

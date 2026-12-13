@@ -217,3 +217,57 @@ fn help_印用法並成功() {
     assert_eq!(o.status.code(), Some(0));
     assert!(text(&o.stdout).contains("dew-builder init"));
 }
+
+/// 1×1 的 PNG（RGBA 一個藍點）。
+const TINY_PNG: [u8; 70] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xe0, 0x6a, 0xf9, 0xff,
+    0x1f, 0x00, 0x04, 0xb6, 0x02, 0x8d, 0x93, 0x50, 0xa5, 0x09, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+#[test]
+fn init_round_icon_打包出_256_的圓角圖示() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let icon = t.0.join("icon.png");
+    fs::write(&icon, TINY_PNG).unwrap();
+    let o = cli(&[
+        &"init",
+        &src,
+        &"-o",
+        &cfg,
+        &"--id",
+        &"com.dewtest.myapp",
+        &"--icon",
+        &icon,
+        &"--round-icon",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).contains("圓角"));
+    assert!(
+        fs::read_to_string(&cfg)
+            .unwrap()
+            .contains("\"round_icon\": true")
+    );
+
+    let out = t.0.join("setup.exe");
+    let o = cli(&[
+        &"build",
+        &cfg,
+        &"--version",
+        &"1.0",
+        &"-o",
+        &out,
+        &"--stub",
+        &stub(),
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).contains("套了圓角"), "{}", text(&o.stdout));
+    let p = payload::open(&out).unwrap().unwrap();
+    let png = p.manifest().icon_png.clone().unwrap();
+    // PNG 檔頭後面的 IHDR：寬、高在第 16～23 位元組
+    assert_eq!(&png[16..24], &[0, 0, 1, 0, 0, 0, 1, 0], "切完是 256×256");
+}

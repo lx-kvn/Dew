@@ -12,6 +12,8 @@ pub enum BuildError {
     ReadIcon { path: String, source: io::Error },
     /// 從主程式挖圖示失敗。
     ExtractIcon(String),
+    /// 套圓角失敗（多半是圖示 PNG 讀不懂）。
+    RoundIcon(String),
     /// 讀空殼 exe 失敗。
     ReadStub { path: String, source: io::Error },
     /// 來源檔案加起來太大。
@@ -33,6 +35,7 @@ impl fmt::Display for BuildError {
             Self::ReadSource { path, source } => write!(f, "讀 {path} 失敗：{source}"),
             Self::ReadIcon { path, source } => write!(f, "讀圖示 {path} 失敗：{source}"),
             Self::ExtractIcon(e) => write!(f, "從主程式挖圖示失敗：{e}"),
+            Self::RoundIcon(e) => write!(f, "套圓角失敗，圖示可能不是正常的 PNG：{e}"),
             Self::ReadStub { path, source } => write!(f, "讀空殼 {path} 失敗：{source}"),
             Self::TooLarge => write!(f, "來源檔案加起來太大"),
             Self::Manifest(e) => write!(f, "打包設定不合格：{e}"),

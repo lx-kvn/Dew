@@ -72,7 +72,7 @@ pub struct BuildConfig {
     /// 用 `/` 分隔、相對來源資料夾。
     pub main_exe: String,
     pub icon: IconSource,
-    /// 先只存、不處理（G3 圓角是 M2 第 3 步）。
+    /// 圖示要不要套 G3 圓角（任務單 035）。
     pub round_icon: bool,
     pub source: PathBuf,
 }
@@ -200,6 +200,7 @@ impl BuildConfig {
             folder_name: self.folder_name.clone(),
             main_exe: self.main_exe.clone(),
             icon: self.icon.clone(),
+            round_icon: self.round_icon,
         })
     }
 }

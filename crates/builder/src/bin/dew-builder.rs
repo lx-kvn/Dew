@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! dew-builder init  <來源資料夾> -o <設定檔> [--id <可讀 ID>] [--name …] [--publisher …]
-//!                   [--main …] [--icon <PNG>] [--folder <安裝資料夾名>]
+//!                   [--main …] [--icon <PNG>] [--round-icon] [--folder <安裝資料夾名>]
 //! dew-builder build <設定檔> [--source <來源資料夾>] [--version <版本>] [-o <輸出 exe>] [--stub <空殼 exe>]
 //! ```
 //!
@@ -17,10 +17,12 @@ use builder::{BuildConfig, IconSource, Progress};
 const USAGE: &str = "\
 用法：
   dew-builder init  <來源資料夾> -o <設定檔> [--id <可讀 ID>] [--name <名稱>] [--publisher <發行者>]
-                    [--main <主程式相對路徑>] [--icon <PNG>] [--folder <安裝資料夾名>]
+                    [--main <主程式相對路徑>] [--icon <PNG>] [--round-icon]
+                    [--folder <安裝資料夾名>]
   dew-builder build <設定檔> [--source <來源資料夾>] [--version <版本>] [-o <輸出 exe>] [--stub <空殼 exe>]
 
 init   掃描來源資料夾、猜好值，寫出設定檔（已經存在就不覆蓋）。
+       --round-icon 把圖示切成 Apple 的圓角方形（預設不切）。
 build  讀設定檔，把來源資料夾打包成安裝檔。
 
 結束代碼：成功 0、打包失敗 1、使用錯誤 2。";
@@ -55,6 +57,13 @@ fn take_opt(a: &mut Vec<String>, flags: &[&str]) -> Result<Option<String>, Fail>
     Ok(found)
 }
 
+/// 拿掉開關 `flag`（不接值），回傳有沒有給。
+fn take_flag(a: &mut Vec<String>, flag: &str) -> bool {
+    let before = a.len();
+    a.retain(|x| x != flag);
+    a.len() != before
+}
+
 /// 剩下的引數必須剛好是 `n` 個位置引數，而且不能還有 `-` 開頭的（不認得的選項）。
 fn positionals(a: Vec<String>, n: usize, what: &str) -> Result<Vec<String>, Fail> {
     if let Some(x) = a.iter().find(|x| x.starts_with('-')) {
@@ -78,6 +87,7 @@ fn init(mut a: Vec<String>) -> Result<(), Fail> {
     let main_arg = take_opt(&mut a, &["--main"])?;
     let icon_arg = take_opt(&mut a, &["--icon"])?;
     let folder_arg = take_opt(&mut a, &["--folder"])?;
+    let round_icon = take_flag(&mut a, "--round-icon");
     let pos = positionals(a, 1, "來源資料夾")?;
     let Some(out) = out else {
         return usage("init 要用 -o 指定設定檔");
@@ -138,7 +148,7 @@ fn init(mut a: Vec<String>) -> Result<(), Fail> {
         folder_name,
         main_exe: main,
         icon,
-        round_icon: false,
+        round_icon,
         source,
     };
     config
@@ -157,6 +167,9 @@ fn init(mut a: Vec<String>) -> Result<(), Fail> {
         IconSource::None => println!("  圖示       ：不放"),
         IconSource::Png(p) => println!("  圖示       ：{}", p.display()),
         IconSource::FromMainExe => println!("  圖示       ：從主程式挖"),
+    }
+    if config.round_icon && config.icon != IconSource::None {
+        println!("  圓角       ：切成 Apple 的圓角方形");
     }
     println!("  來源資料夾 ：{}", config.source.display());
     println!("把這個檔案跟程式碼放一起，可讀 ID 定了就不要改（改了會被當成另一個程式）。");
@@ -183,9 +196,6 @@ fn build(mut a: Vec<String>) -> Result<(), Fail> {
     let mut config = BuildConfig::load(&config_path).or_else(|e| failed(e.to_string()))?;
     if let Some(s) = source_arg {
         config.source = absolute(&s)?;
-    }
-    if config.round_icon {
-        println!("圓角還沒做，這次先不套");
     }
 
     let version = match version_arg {
@@ -255,6 +265,7 @@ fn build(mut a: Vec<String>) -> Result<(), Fail> {
     }
     let summary = result.or_else(|e| failed(e.to_string()))?;
     match summary.icon_png_len {
+        Some(n) if plan.round_icon => println!("圖示：PNG {n} bytes（套了圓角）"),
         Some(n) => println!("圖示：PNG {n} bytes"),
         None => println!("沒有圖示可放，安裝畫面會用一般的程式圖示"),
     }
