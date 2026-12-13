@@ -1,0 +1,16 @@
+[package]
+name = "dew-pack-slint"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "exp07-slint"
+path = "src/main.rs"
+
+[dependencies]
+common = { path = "../common" }
+windows.workspace = true
+# 打包工具不在使用者電腦上跑，體積不是重點，用預設功能（Windows 上是 winit + femtovg，GPU 畫）
+slint = { version = "=1.18.1", features = ["unstable-winit-030"] }
