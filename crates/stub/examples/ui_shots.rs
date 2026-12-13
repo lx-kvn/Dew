@@ -126,6 +126,7 @@ fn main() -> ExitCode {
             &uninstall,
             Scene::Result(Outcome::UninstallFailed { removed: true }),
         ),
+        ("18-uninstall-grace", &uninstall, Scene::Grace),
     ];
 
     let shooter = match Shooter::new() {

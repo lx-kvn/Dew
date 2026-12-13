@@ -28,6 +28,9 @@ const MAGNET_STRENGTH: f32 = 0.20;
 const PICKUP: f32 = 1.06;
 const HOVER: f32 = 1.08;
 const ABSORB: f32 = 0.34;
+/// 復原時回收筒「吐出來」的彈跳：往外推的速度。約 75 ms 鼓到 1.08 倍（跟滑鼠移上去一樣大），
+/// 彈回來時稍微縮過頭一點，半秒內停好
+const SPIT_KICK: f32 = 2.6;
 const BOX_W: f32 = 400.0;
 const LINE_H: f32 = 18.0;
 const BOX_PAD: f32 = 10.0;
@@ -37,6 +40,15 @@ const BOX_MAX_LINES: f32 = 5.0;
 const POP_FROM: f32 = 0.5;
 const POP_RESPONSE: f32 = 0.38;
 const POP_DAMPING: f32 = 0.62;
+/// 解除安裝：圖示收進回收筒後先等這麼久，這段時間可以按「復原」（舊專案的做法，任務單 025）。
+/// 沒有確認視窗：容易被盲目點過去，也跟「只留拖曳手勢」的方向矛盾。
+const GRACE_SECS: f32 = 4.0;
+/// 倒數結束時進度條到 25%，真正的進度接在 25%～100%。
+const GRACE_BAR: f32 = 0.25;
+/// 倒數期間進度條底下的按鈕（Windows 繁中的用詞）
+const UNDO_LABEL: &str = "復原";
+/// 「復原」按鈕的位置：進度條（y 328～332）下方
+const UNDO_TOP: f32 = 352.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
@@ -80,6 +92,14 @@ pub struct Drag {
     hovering: bool,
     absorbed: bool,
     absorb_d0: f32,
+    /// 解除安裝收下之後的倒數：已經過了幾秒。`None` ＝ 沒在倒數（還沒收下，或已經開始做）
+    grace: Option<f32>,
+    /// 「復原」按鈕的透明度
+    undo: Spring,
+    /// 復原時圖示從目的地淡入回來（1 ＝ 完全顯示）
+    revive: Spring,
+    /// 復原時回收筒「吐出來」的彈跳，乘在回收筒的縮放上（平常是 1）
+    spit: Spring,
     done: Option<Outcome>,
     done_at: Option<Instant>,
 }
@@ -103,6 +123,11 @@ impl Drag {
             hovering: false,
             absorbed: false,
             absorb_d0: 1.0,
+            grace: None,
+            undo: Spring::new(0.0, 0.2, 1.0),
+            revive: Spring::new(1.0, 0.3, 1.0),
+            // 阻尼小於 1：會稍微縮過頭再回來，才有彈一下的感覺
+            spit: Spring::new(1.0, 0.4, 0.5),
             done: None,
             done_at: None,
         }
@@ -113,7 +138,7 @@ impl Drag {
     }
 
     fn icon_alpha(&self) -> f32 {
-        match self.phase {
+        let base = match self.phase {
             Phase::Absorbing => {
                 let (px, py) = self.pos();
                 let d = ((TARGET.0 - px).powi(2) + (TARGET.1 - py).powi(2)).sqrt();
@@ -122,7 +147,8 @@ impl Drag {
             }
             Phase::Working => 0.0,
             _ => 1.0,
-        }
+        };
+        base * self.revive.x.clamp(0.0, 1.0)
     }
 }
 
@@ -213,6 +239,15 @@ struct InfoLayout {
     msg_h: f32,
     box_r: Option<D2D_RECT_F>,
     buttons: Vec<D2D_RECT_F>,
+}
+
+/// 畫一顆按鈕時的樣式和狀態。
+#[derive(Clone, Copy)]
+struct BtnStyle {
+    primary: bool,
+    hot: bool,
+    down: bool,
+    focused: bool,
 }
 
 fn btn(label: &str, act: Act, primary: bool) -> Btn {
@@ -455,6 +490,21 @@ impl App {
         self.page = Page::Drag(d);
     }
 
+    /// 截圖用：解除安裝倒數中、進度條約 15%、看得到「復原」。
+    pub fn shot_grace(&mut self) {
+        let mut d = Drag::new(self.mode);
+        d.phase = Phase::Working;
+        d.absorbed = true;
+        d.ghost.x = 0.16;
+        d.bar_vis.x = 1.0;
+        d.bar.x = 0.15;
+        d.bar.target = 0.15;
+        d.undo.x = 1.0;
+        d.undo.target = 1.0;
+        d.grace = Some(1.0);
+        self.page = Page::Drag(d);
+    }
+
     /// 截圖用：用 Tab 把焦點移到第一個按鈕。
     pub fn shot_focus(&mut self) {
         self.tab();
@@ -472,11 +522,18 @@ impl App {
                     Phase::Idle => false,
                     Phase::Dragging | Phase::Returning | Phase::Absorbing => true,
                     // 等 Worker 回報時睡著；有進度更新或做完了才動
+                    // 倒數中要一直算時間，不能睡著
                     Phase::Working => {
-                        d.done.is_some() || !d.bar_vis.at_rest(0.002) || !d.bar.at_rest(0.002)
+                        d.done.is_some()
+                            || d.grace.is_some()
+                            || !d.bar_vis.at_rest(0.002)
+                            || !d.bar.at_rest(0.002)
                     }
                 };
                 moving
+                    || !d.spit.at_rest(0.002)
+                    || !d.undo.at_rest(0.002)
+                    || !d.revive.at_rest(0.002)
                     || !d.path.at_rest(0.002)
                     || !d.tgt.at_rest(0.002)
                     || !d.ghost.at_rest(0.002)
@@ -491,8 +548,16 @@ impl App {
 
     pub fn tick(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_tick).as_secs_f32().min(1.0 / 30.0);
+        let elapsed = (now - self.last_tick).as_secs_f32();
         self.last_tick = now;
+        self.advance(elapsed);
+    }
+
+    /// 往前走 `elapsed` 秒。動畫一格最多算 1/30 秒（掉幀時不讓彈簧發散），
+    /// 但倒數是給人反悔的真實時間，用沒截過的 `elapsed` 累加。
+    fn advance(&mut self, elapsed: f32) {
+        let now = Instant::now();
+        let dt = elapsed.min(1.0 / 30.0);
         let instant = self.reduced;
 
         if self.prev.is_some() {
@@ -503,6 +568,7 @@ impl App {
         }
 
         let mut finish: Option<Outcome> = None;
+        let mut start = false;
         match &mut self.page {
             Page::Info(i) => {
                 i.box_h.run(dt, 0.3, instant);
@@ -517,6 +583,35 @@ impl App {
                 d.scale.run(dt, 0.002, instant);
                 d.bar_vis.run(dt, 0.002, instant);
                 d.bar.run(dt, 0.002, instant);
+                d.revive.run(dt, 0.002, instant);
+                d.spit.run(dt, 0.002, instant);
+                d.undo.target = if d.grace.is_some() && d.phase == Phase::Working {
+                    1.0
+                } else {
+                    0.0
+                };
+                d.undo.run(dt, 0.002, instant);
+                if let Some(t) = &mut d.grace {
+                    *t += elapsed;
+                    if *t >= GRACE_SECS {
+                        // 倒數完：進度條校正成剛好 25%，真的開始做
+                        d.grace = None;
+                        d.bar.target = GRACE_BAR;
+                        start = true;
+                    } else if d.phase == Phase::Working {
+                        // 進度條在倒數期間從 0 跑到 25%：差距決定速度，再加最低速度，
+                        // 到位前不會停（舊專案的曲線）。減少動態時直接到位
+                        let p = d.bar.target;
+                        let np = if instant {
+                            GRACE_BAR
+                        } else {
+                            (p + (GRACE_BAR - p).max(0.01) * elapsed).min(GRACE_BAR)
+                        };
+                        d.bar.x = np;
+                        d.bar.target = np;
+                        d.bar.v = 0.0;
+                    }
+                }
                 match d.phase {
                     Phase::Returning => {
                         let a = d.x.run(dt, 0.3, instant);
@@ -566,6 +661,11 @@ impl App {
                 }
             }
         }
+        if start {
+            self.working = true;
+            self.focus = None;
+            self.actions.push(Action::Start);
+        }
         if let Some(o) = finish {
             let mut info = self.info_for(&o);
             // 減少動態時不縮放，只留換頁的淡入
@@ -577,6 +677,12 @@ impl App {
     }
 
     pub fn work_progress(&mut self, p: f32) {
+        // 解除安裝：前 25% 是倒數用掉的，真正的進度接在後面
+        let p = if self.mode == Mode::Uninstall {
+            GRACE_BAR + p.clamp(0.0, 1.0) * (1.0 - GRACE_BAR)
+        } else {
+            p
+        };
         if let Page::Drag(d) = &mut self.page {
             d.bar.target = p.max(d.bar.target);
         }
@@ -592,7 +698,8 @@ impl App {
     }
 
     /// 關閉鈕、Esc、系統的關閉（Alt+F4）都走這裡。
-    /// 安裝中：要求取消並還原（只要求一次，之後按了沒反應）；解除安裝中：沒反應；其他時候：關視窗。
+    /// 安裝中：要求取消並還原（只要求一次，之後按了沒反應）；解除安裝真的開始做之後：沒反應；
+    /// 其他時候（包含解除安裝的倒數期間，核心還沒被叫到）：關視窗。
     pub fn request_close(&mut self) {
         if !self.working {
             self.quit = true;
@@ -602,12 +709,14 @@ impl App {
         }
     }
 
-    /// 關閉鈕要不要變暗（解除安裝進行中不能關）。
+    /// 關閉鈕要不要變暗（解除安裝開始做之後不能關；倒數期間還能關，不變暗）。
     fn close_disabled(&self) -> bool {
         self.working && self.mode == Mode::Uninstall
     }
 
     fn start_absorb(&mut self, v: (f32, f32)) {
+        // 解除安裝先倒數，倒數完才開始（任務單 025）；安裝馬上開始
+        let grace = self.mode == Mode::Uninstall;
         let Page::Drag(d) = &mut self.page else {
             return;
         };
@@ -632,9 +741,74 @@ impl App {
         // 放進去就是放下了，影子跟著收；圖示本身也在淡出
         d.lift.target = 0.0;
         d.path.target = 0.0;
-        self.working = true;
-        self.actions.push(Action::Start);
+        if grace {
+            d.grace = Some(0.0);
+            // 復原後再拖一次要從頭跑
+            d.bar.x = 0.0;
+            d.bar.v = 0.0;
+            d.bar.target = 0.0;
+        } else {
+            self.working = true;
+            self.actions.push(Action::Start);
+        }
         self.last_tick = Instant::now();
+    }
+
+    /// 倒數期間按了「復原」：不開始，圖示從回收筒彈回原位，回到可以再拖的拖曳頁。
+    fn undo_grace(&mut self) {
+        let Page::Drag(d) = &mut self.page else {
+            return;
+        };
+        if d.grace.is_none() {
+            return;
+        }
+        d.grace = None;
+        // 收下的反過來：從目的地出發、淡入、縮放回 1，彈簧跟放開滑鼠彈回原位同一套
+        d.phase = Phase::Returning;
+        d.absorbed = false;
+        d.hovering = false;
+        d.x.x = TARGET.0 - HOME.0;
+        d.y.x = TARGET.1 - HOME.1;
+        for s in [&mut d.x, &mut d.y] {
+            s.v = 0.0;
+            s.target = 0.0;
+            s.response = 0.3;
+            s.damping = 0.72;
+        }
+        d.scale.x = ABSORB;
+        d.scale.v = 0.0;
+        d.scale.target = 1.0;
+        d.scale.response = 0.3;
+        d.revive.x = 0.0;
+        d.revive.v = 0.0;
+        d.revive.target = 1.0;
+        d.lift.target = 0.0;
+        // 回收筒把它「吐出來」：很快鼓一下再彈回（使用者手測後要求，要靈動、不要停留）
+        d.tgt.target = 1.0;
+        if !self.reduced {
+            d.spit.v += SPIT_KICK;
+        }
+        d.bar_vis.target = 0.0;
+        d.bar.target = 0.0;
+        self.focus = None;
+        self.hover = Hit::None;
+        self.pressed = None;
+        self.last_tick = Instant::now();
+    }
+
+    /// 「復原」按鈕現在能不能按（倒數中、進度條已經出現）。
+    fn undo_ready(&self) -> bool {
+        self.prev.is_none()
+            && matches!(&self.page, Page::Drag(d)
+                if d.grace.is_some() && d.phase == Phase::Working && d.undo.x > 0.3)
+    }
+
+    fn undo_rect(&self) -> D2D_RECT_F {
+        let w = (measure(&self.dw, UNDO_LABEL, &self.fonts.button, 300.0).0 + 48.0)
+            .max(88.0)
+            .round();
+        let x = ((W - w) / 2.0).round();
+        rect(x, UNDO_TOP, x + w, UNDO_TOP + 32.0)
     }
 
     // ---------- 輸入 ----------
@@ -652,6 +826,9 @@ impl App {
         }
         match &self.page {
             Page::Drag(d) => {
+                if self.undo_ready() && inside(&self.undo_rect(), x, y) {
+                    return Hit::Button(0);
+                }
                 if matches!(d.phase, Phase::Idle | Phase::Returning | Phase::Dragging) {
                     let (px, py) = d.pos();
                     let half = ICON * d.scale.x / 2.0;
@@ -805,6 +982,7 @@ impl App {
     fn activate(&mut self, h: Hit) {
         match h {
             Hit::Close => self.request_close(),
+            Hit::Button(_) if matches!(&self.page, Page::Drag(_)) => self.undo_grace(),
             Hit::Button(n) => {
                 let act = match &self.page {
                     Page::Info(i) => i.buttons.get(n).map(|b| b.act),
@@ -840,12 +1018,17 @@ impl App {
     pub fn enter(&mut self) {
         match &self.page {
             Page::Drag(d) if d.phase == Phase::Idle => self.start_absorb((0.0, 0.0)),
+            // 倒數中：只有用 Tab 移到「復原」才會被按下去
+            Page::Drag(_) => {
+                if self.focus.is_some() {
+                    self.activate(Hit::Button(0));
+                }
+            }
             Page::Info(i) => {
                 if let Some(n) = self.focus.or(i.buttons.iter().position(|b| b.primary)) {
                     self.activate(Hit::Button(n));
                 }
             }
-            _ => {}
         }
     }
 
@@ -856,9 +1039,13 @@ impl App {
         }
     }
 
-    /// Tab：在結果頁的按鈕之間移動。
+    /// Tab：在結果頁的按鈕之間移動；解除安裝倒數中移到「復原」。
     pub fn tab(&mut self) {
         if self.prev.is_some() {
+            return;
+        }
+        if self.undo_ready() {
+            self.focus = Some(0);
             return;
         }
         if let Page::Info(i) = &self.page
@@ -1120,9 +1307,9 @@ impl App {
             g.trash.as_ref()
         };
         if install {
-            self.icon_shadow(g, &g.folder_shadow, 0.0, TARGET, d.tgt.x, a);
+            self.icon_shadow(g, &g.folder_shadow, 0.0, TARGET, d.tgt.x * d.spit.x, a);
         }
-        self.icon(g, tb, TARGET.0, TARGET.1, d.tgt.x, a);
+        self.icon(g, tb, TARGET.0, TARGET.1, d.tgt.x * d.spit.x, a);
         let ly = TARGET.1 + ICON / 2.0 + 12.0;
         let col = |cx: f32, y: f32, h: f32| rect(cx - 80.0, y, cx + 80.0, y + h);
         let tl = if install {
@@ -1195,6 +1382,20 @@ impl App {
                     g.rt.FillRoundedRectangle(&rr(fill.max(4.0)), g.color(t.accent, bv));
                 }
             }
+        }
+
+        // 倒數期間的「復原」（倒數完淡出）
+        let ua = d.undo.x.clamp(0.0, 1.0) * a;
+        if ua > 0.002 {
+            let live = self.undo_ready();
+            let hot = live && self.hover == Hit::Button(0);
+            let style = BtnStyle {
+                primary: false,
+                hot,
+                down: hot && self.pressed == Some(Hit::Button(0)),
+                focused: live && self.focus == Some(0),
+            };
+            self.draw_button(g, t, UNDO_LABEL, &self.undo_rect(), style, ua);
         }
 
         // 拖著的圖示畫在最上面
@@ -1362,53 +1563,63 @@ impl App {
 
         for (n, (b, r)) in i.buttons.iter().zip(&l.buttons).enumerate() {
             let hot = self.prev.is_none() && self.hover == Hit::Button(n);
-            let down = hot && self.pressed == Some(Hit::Button(n));
-            let fill = match (b.primary, hot) {
-                (true, false) => t.accent,
-                (true, true) => t.accent_hover,
-                (false, false) => t.btn2,
-                (false, true) => t.btn2_hover,
+            let style = BtnStyle {
+                primary: b.primary,
+                hot,
+                down: hot && self.pressed == Some(Hit::Button(n)),
+                focused: self.focus == Some(n),
             };
-            let fg = if b.primary {
-                rgba(0xffffff, 1.0)
-            } else {
-                t.text
+            self.draw_button(g, t, &b.label, r, style, a);
+        }
+    }
+
+    /// 一顆按鈕（結果頁和倒數時的「復原」共用）。
+    fn draw_button(&self, g: &Gfx, t: &Theme, label: &str, r: &D2D_RECT_F, st: BtnStyle, a: f32) {
+        let fill = match (st.primary, st.hot) {
+            (true, false) => t.accent,
+            (true, true) => t.accent_hover,
+            (false, false) => t.btn2,
+            (false, true) => t.btn2_hover,
+        };
+        let fg = if st.primary {
+            rgba(0xffffff, 1.0)
+        } else {
+            t.text
+        };
+        // 按下去的當下就縮一點（回饋在按下時，不是放開時）
+        let s = if st.down { 0.97 } else { 1.0 };
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        // SAFETY: 一般 Direct2D 呼叫
+        unsafe {
+            let mut old = Matrix3x2::identity();
+            g.rt.GetTransform(&mut old);
+            g.rt.SetTransform(&(Matrix3x2::scale_around(s, s, Vector2 { X: cx, Y: cy }) * old));
+            let rr = D2D1_ROUNDED_RECT {
+                rect: *r,
+                radiusX: 16.0,
+                radiusY: 16.0,
             };
-            // 按下去的當下就縮一點（回饋在按下時，不是放開時）
-            let s = if down { 0.97 } else { 1.0 };
-            let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-            // SAFETY: 一般 Direct2D 呼叫
-            unsafe {
-                let mut old = Matrix3x2::identity();
-                g.rt.GetTransform(&mut old);
-                g.rt.SetTransform(&(Matrix3x2::scale_around(s, s, Vector2 { X: cx, Y: cy }) * old));
-                let rr = D2D1_ROUNDED_RECT {
-                    rect: *r,
-                    radiusX: 16.0,
-                    radiusY: 16.0,
+            g.rt.FillRoundedRectangle(&rr, g.color(fill, a));
+            // 鍵盤焦點：按鈕外面一圈強調色，跟 Windows／macOS 的焦點框一樣
+            if st.focused {
+                let ring = D2D1_ROUNDED_RECT {
+                    rect: rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
+                    radiusX: 19.0,
+                    radiusY: 19.0,
                 };
-                g.rt.FillRoundedRectangle(&rr, g.color(fill, a));
-                // 鍵盤焦點：按鈕外面一圈強調色，跟 Windows／macOS 的焦點框一樣
-                if self.focus == Some(n) {
-                    let ring = D2D1_ROUNDED_RECT {
-                        rect: rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
-                        radiusX: 19.0,
-                        radiusY: 19.0,
-                    };
-                    g.rt.DrawRoundedRectangle(&ring, g.color(t.accent, a * 0.6), 2.0, None);
-                }
-                // 中文字型上下不對稱，字框從按鈕頂端往下 8 才會置中。
-                // 2026-12-13 量截圖：原本的 7 讓「關閉」的字比按鈕中心高 1 DIP，使用者看得出來。
-                self.text(
-                    g,
-                    &b.label,
-                    &self.fonts.button,
-                    rect(r.left, r.top + 8.0, r.right, r.bottom),
-                    fg,
-                    a,
-                );
-                g.rt.SetTransform(&old);
+                g.rt.DrawRoundedRectangle(&ring, g.color(t.accent, a * 0.6), 2.0, None);
             }
+            // 中文字型上下不對稱，字框從按鈕頂端往下 8 才會置中。
+            // 2026-12-13 量截圖：原本的 7 讓「關閉」的字比按鈕中心高 1 DIP，使用者看得出來。
+            self.text(
+                g,
+                label,
+                &self.fonts.button,
+                rect(r.left, r.top + 8.0, r.right, r.bottom),
+                fg,
+                a,
+            );
+            g.rt.SetTransform(&old);
         }
     }
 
@@ -1517,5 +1728,172 @@ mod shadow_tests {
             assert!((x.1 - y.1).abs() < 0.001, "放大跳了");
             assert!((x.2 - y.2).abs() < 0.002, "不透明度跳了");
         }
+    }
+}
+
+#[cfg(test)]
+mod grace_tests {
+    use super::*;
+    use crate::ui::AppIcon;
+
+    fn app(mode: Mode, reduced: bool) -> App {
+        // SAFETY: 一般 COM 呼叫；DirectWrite 的共用工廠不用先初始化 COM
+        let dw: IDWriteFactory =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.expect("DirectWrite");
+        let fonts = Fonts::new(&dw).expect("字型");
+        let screen = Screen {
+            mode,
+            name: "Haze".into(),
+            version: "0.2.0".into(),
+            install_path: "C:\\Users\\x\\Haze".into(),
+            icon: AppIcon::Stock,
+            already_installed: false,
+        };
+        App::new(96.0, dw, fonts, screen, false, reduced)
+    }
+
+    /// 把圖示拖進目的地放開。
+    fn drop_in(a: &mut App) {
+        a.mouse_down(HOME.0, HOME.1);
+        a.mouse_move(TARGET.0, TARGET.1);
+        a.mouse_up(TARGET.0, TARGET.1, false);
+    }
+
+    /// 以 60 fps 往前走 `secs` 秒（不真的睡）。
+    fn run(a: &mut App, secs: f32) {
+        for _ in 0..(secs * 60.0).round() as u32 {
+            a.advance(1.0 / 60.0);
+        }
+    }
+
+    fn starts(a: &App) -> usize {
+        a.actions.iter().filter(|x| **x == Action::Start).count()
+    }
+
+    fn drag(a: &App) -> &Drag {
+        match &a.page {
+            Page::Drag(d) => d,
+            Page::Info(_) => panic!("不是拖曳頁"),
+        }
+    }
+
+    fn click_undo(a: &mut App) {
+        let r = a.undo_rect();
+        let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        assert_eq!(a.hit(x, y), Hit::Button(0), "按鈕應該點得到");
+        a.mouse_down(x, y);
+        a.mouse_up(x, y, false);
+    }
+
+    #[test]
+    fn 解除安裝收下後要滿四秒才開始() {
+        for reduced in [false, true] {
+            let mut a = app(Mode::Uninstall, reduced);
+            drop_in(&mut a);
+            assert_eq!(starts(&a), 0, "收下的當下不能開始");
+            run(&mut a, 3.9);
+            assert_eq!(starts(&a), 0, "不到 4 秒不能開始（reduced={reduced}）");
+            run(&mut a, 0.3);
+            assert_eq!(starts(&a), 1, "過了 4 秒要剛好一個（reduced={reduced}）");
+            run(&mut a, 3.0);
+            assert_eq!(starts(&a), 1, "不能重複開始（reduced={reduced}）");
+        }
+    }
+
+    #[test]
+    fn 倒數中按復原不會開始而且能再拖一次() {
+        let mut a = app(Mode::Uninstall, false);
+        drop_in(&mut a);
+        run(&mut a, 1.0);
+        click_undo(&mut a);
+        run(&mut a, 0.075);
+        let peak = drag(&a).spit.x;
+        assert!(
+            peak > 1.06 && peak < 1.1,
+            "回收筒很快鼓到跟滑鼠移上去差不多大：{peak}"
+        );
+        run(&mut a, 0.6);
+        assert!(drag(&a).spit.at_rest(0.002), "半秒多就停好");
+        run(&mut a, 6.0);
+        assert_eq!(starts(&a), 0, "按了復原永遠不能開始");
+        assert!(!a.working);
+        assert_eq!(drag(&a).phase, Phase::Idle, "回到可以再拖的拖曳頁");
+        assert_eq!(a.hit(HOME.0, HOME.1), Hit::AppIcon);
+        assert!(!drag(&a).absorbed, "回收筒換回空的");
+
+        // 再拖一次要從頭倒數
+        drop_in(&mut a);
+        run(&mut a, 3.9);
+        assert_eq!(starts(&a), 0, "又要等滿 4 秒");
+        run(&mut a, 0.3);
+        assert_eq!(starts(&a), 1);
+    }
+
+    #[test]
+    fn 用鍵盤也能按復原() {
+        let mut a = app(Mode::Uninstall, false);
+        drop_in(&mut a);
+        run(&mut a, 1.0);
+        a.enter();
+        assert!(drag(&a).grace.is_some(), "沒移焦點時 Enter 不能按下復原");
+        a.tab();
+        a.space();
+        assert!(drag(&a).grace.is_none());
+        run(&mut a, 6.0);
+        assert_eq!(starts(&a), 0);
+        assert_eq!(drag(&a).phase, Phase::Idle);
+    }
+
+    #[test]
+    fn 倒數中關閉直接關而且關閉鈕不變暗() {
+        let mut a = app(Mode::Uninstall, false);
+        drop_in(&mut a);
+        run(&mut a, 1.0);
+        assert!(!a.close_disabled());
+        a.request_close();
+        assert!(a.quit, "倒數中關閉要真的關");
+        assert_eq!(starts(&a), 0);
+    }
+
+    #[test]
+    fn 開始之後關閉鈕變暗而且關不掉() {
+        let mut a = app(Mode::Uninstall, false);
+        drop_in(&mut a);
+        run(&mut a, 4.2);
+        assert_eq!(starts(&a), 1);
+        assert!(a.close_disabled());
+        a.request_close();
+        assert!(!a.quit);
+    }
+
+    #[test]
+    fn 安裝收下後馬上開始() {
+        let mut a = app(Mode::Install, false);
+        drop_in(&mut a);
+        assert_eq!(starts(&a), 1);
+        assert!(a.working);
+        assert!(drag(&a).grace.is_none());
+    }
+
+    #[test]
+    fn 解除安裝的進度對到百分之二十五到一百() {
+        let mut a = app(Mode::Uninstall, false);
+        drop_in(&mut a);
+        run(&mut a, 4.2);
+        a.work_progress(0.0);
+        assert!((drag(&a).bar.target - 0.25).abs() < 1e-6);
+        a.work_progress(1.0);
+        assert!((drag(&a).bar.target - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn 倒數時進度條從零跑到百分之二十五() {
+        let mut a = app(Mode::Uninstall, false);
+        drop_in(&mut a);
+        run(&mut a, 2.0);
+        let mid = drag(&a).bar.x;
+        assert!(mid > 0.05 && mid < 0.25, "倒數中途在 0 和 25% 之間：{mid}");
+        run(&mut a, 2.3);
+        assert!((drag(&a).bar.target - 0.25).abs() < 1e-6);
     }
 }

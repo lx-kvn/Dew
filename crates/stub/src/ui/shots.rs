@@ -25,6 +25,8 @@ pub enum Scene {
     Dragging,
     /// 做事中、進度 40%
     Working,
+    /// 解除安裝倒數中：進度條約 15%、有「復原」按鈕
+    Grace,
     /// 某個結果頁
     Result(Outcome),
     /// 結果頁，用鍵盤把焦點移到第一個按鈕
@@ -90,6 +92,7 @@ impl Shooter {
             Scene::Initial => {}
             Scene::Dragging => app.shot_dragging(),
             Scene::Working => app.shot_working(),
+            Scene::Grace => app.shot_grace(),
             Scene::Result(o) => app.show_result(o),
             Scene::ResultKeyboard(o) => {
                 app.show_result(o);
