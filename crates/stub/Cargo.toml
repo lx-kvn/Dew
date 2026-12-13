@@ -39,3 +39,8 @@ features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+# 打包小工具有單元測試（任務單 029），讓 cargo test 也跑它。
+[[example]]
+name = "make_installer"
+test = true

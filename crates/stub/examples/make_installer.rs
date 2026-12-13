@@ -1,12 +1,13 @@
 //! 做安裝檔的小工具（手動測試用，不是正式的打包工具）。
 //!
 //! ```text
-//! make_installer [--icon <PNG 檔>] <空殼 exe> <來源資料夾> <輸出 exe> <app_id> <app_name> <版本> <主程式相對路徑>
+//! make_installer [--icon <PNG 檔>] [--folder <安裝資料夾名>] <空殼 exe> <來源資料夾> <輸出 exe> <app_id> <app_name> <版本> <主程式相對路徑>
 //! ```
 //!
 //! 把來源資料夾整個（遞迴、依路徑排序）打進負載，接在空殼 exe 後面。
 //! `app_id` 要是 32 個小寫十六進位字元；主程式相對路徑用 `/` 分隔。
-//! 安裝資料夾名取來源資料夾的名字（不是 ASCII 就用 `App`）。
+//! 安裝資料夾名（任務單 029）：有給 `--folder` 就用它；沒給就從 `app_name` 取，
+//! 只留 ASCII、拿掉 Windows 不准的字元，取不出來就用 `App`。合不合格最後由 `Manifest::validate` 決定。
 //!
 //! 程式圖示（任務單 018）：有給 `--icon` 就直接放那張 PNG；沒給就從主程式挖 256 px 的圖示
 //! 轉成 PNG，挖不到就不放（畫面會用一般的程式圖示）。轉 PNG 的程式只在這裡，空殼本體沒有。
@@ -121,19 +122,46 @@ impl io::Write for HasherWriter<'_> {
     }
 }
 
+/// 從程式名稱取安裝資料夾名：只留 ASCII 可見字元和空白，拿掉 Windows 不准的字元，
+/// 去掉頭尾空白和結尾的 `.`。取完是空的或是 Windows 保留名就回傳 `None`。
+fn folder_from_name(name: &str) -> Option<String> {
+    let kept: String = name
+        .chars()
+        .filter(|c| (c.is_ascii_graphic() || *c == ' ') && !r#"\/:*?"<>|"#.contains(*c))
+        .collect();
+    let folder = kept.trim().trim_end_matches(['.', ' ']).to_string();
+    let stem = folder
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    (!folder.is_empty() && !reserved).then_some(folder)
+}
+
+/// 拿掉 `flag <值>` 這一對，回傳值；有 flag 沒值是錯誤。
+fn take_opt(a: &mut Vec<String>, flag: &str, what: &str) -> Result<Option<String>, String> {
+    match a.iter().position(|x| x == flag) {
+        Some(i) if i + 1 < a.len() => {
+            let v = a.remove(i + 1);
+            a.remove(i);
+            Ok(Some(v))
+        }
+        Some(_) => Err(format!("{flag} 後面要接{what}")),
+        None => Ok(None),
+    }
+}
+
 fn run() -> Result<(), String> {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
-    let icon_arg = match a.iter().position(|x| x == "--icon") {
-        Some(i) if i + 1 < a.len() => {
-            let p = a.remove(i + 1);
-            a.remove(i);
-            Some(PathBuf::from(p))
-        }
-        Some(_) => return Err("--icon 後面要接 PNG 檔".into()),
-        None => None,
-    };
+    let icon_arg = take_opt(&mut a, "--icon", " PNG 檔")?.map(PathBuf::from);
+    let folder_arg = take_opt(&mut a, "--folder", "安裝資料夾名")?;
     if a.len() != 7 {
-        return Err("用法：make_installer [--icon <PNG 檔>] <空殼 exe> <來源資料夾> <輸出 exe> <app_id> <app_name> <版本> <主程式相對路徑>".into());
+        return Err("用法：make_installer [--icon <PNG 檔>] [--folder <安裝資料夾名>] <空殼 exe> <來源資料夾> <輸出 exe> <app_id> <app_name> <版本> <主程式相對路徑>".into());
     }
     let (stub, src, out) = (Path::new(&a[0]), Path::new(&a[1]), Path::new(&a[2]));
     let err = |what: &str, e: &dyn std::fmt::Display| format!("{what}：{e}");
@@ -151,11 +179,14 @@ fn run() -> Result<(), String> {
             crc32,
         });
     }
-    let folder = src
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .filter(|n| n.is_ascii())
-        .unwrap_or_else(|| "App".into());
+    let folder = match folder_arg {
+        Some(f) => f,
+        None => folder_from_name(&a[4]).unwrap_or_else(|| {
+            println!("程式名稱取不出安裝資料夾名，用 App；要換名字用 --folder");
+            "App".into()
+        }),
+    };
+    println!("安裝資料夾：{folder}");
     let icon_png = match &icon_arg {
         Some(p) => Some(fs::read(p).map_err(|e| err("讀 --icon 的圖失敗", &e))?),
         None => {
@@ -203,5 +234,25 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::folder_from_name;
+
+    #[test]
+    fn 安裝資料夾名從程式名稱取() {
+        let f = |n: &str| folder_from_name(n);
+        assert_eq!(f("Haze").as_deref(), Some("Haze"));
+        assert_eq!(f("DewTest Haze").as_deref(), Some("DewTest Haze"));
+        assert_eq!(f("  My App.  ").as_deref(), Some("My App"));
+        assert_eq!(f("A/B: C?").as_deref(), Some("AB C"));
+        assert_eq!(f("霧 Haze").as_deref(), Some("Haze"));
+        assert_eq!(f("霧").as_deref(), None);
+        assert_eq!(f("...").as_deref(), None);
+        assert_eq!(f("con").as_deref(), None);
+        assert_eq!(f("COM1.txt").as_deref(), None);
+        assert_eq!(f("Console").as_deref(), Some("Console"));
     }
 }
