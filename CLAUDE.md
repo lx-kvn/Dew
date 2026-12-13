@@ -19,7 +19,7 @@
 | `CONTEXT.md` | 領域詞彙表，用詞以這份為準 |
 | `docs/adr/` | 已定案（或提議中）的設計決策 |
 | `docs/roadmap.md` | 里程碑、待辦、還沒決定的事 |
-| `docs/tasks/` | 任務單（見下面「模型分工」） |
+| `docs/tasks/` | 任務單（見下面「模型分工」），照里程碑分資料夾：`m1/`、`m2/`…；總表 `README.md` 放在外面 |
 | `experiments/NN-名稱/` | 技術驗證 |
 
 **舊專案是參考書，不是規則**：`../../mac-style-windows-installer_專案/mac-style-windows-installer`（相對 repo 根目錄）。它的 ADR、`CONTEXT.md`、`docs/investigations/` 可以查踩過的坑，但它的 `CLAUDE.md`、commit 規範、文件放法都不適用這裡。兩邊不相容（ADR-0003）。
@@ -53,7 +53,7 @@
 
 ### 任務單
 
-`plan` 把工作拆成小單，放在 `docs/tasks/NNN-簡短名稱.md`，寫到 `build` 不用猜：
+`plan` 把工作拆成小單，放在 `docs/tasks/mN/NNN-簡短名稱.md`（`mN` 是它屬於的里程碑，編號跨里程碑接著排、不重來），寫到 `build` 不用猜：
 
 ```markdown
 # NNN：一句話標題

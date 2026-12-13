@@ -2,21 +2,23 @@
 
 格式見 `CLAUDE.md`「任務單」。一張單 = 一個 commit 的大小。做完把該單的狀態改成「完成」並寫上 commit，這張表也一起更新。
 
+單子照里程碑分資料夾：M1 的在 `m1/`，M2 的在 `m2/`。編號跨里程碑接著排，M2 從 030 開始。
+
 ## M1 第二步：安裝核心
 
 依賴關係：001 → 002、003（可以同時做）→ 004 → 005 → 006、007、008（可以同時做）→ 009
 
 | # | 標題 | 危險區 | 建議模型 | 審查 | 狀態 |
 |---|---|---|---|---|---|
-| [001](001-project-skeleton.md) | 正式專案骨架 | 否 | Sonnet | Opus 看一眼 | 完成 |
-| [002](002-payload-format-v1.md) | 負載格式 v1：寫入、讀取、路徑檢查 | 是 | Opus | — | 完成 |
-| [003](003-journal.md) | 日誌：先記再做、分批、讀得懂寫一半的最後一行 | 是 | Opus | — | 完成 |
-| [004](004-allowed-roots.md) | 允許的根檢查 | 是 | Opus | — | 完成 |
-| [005](005-undo-engine.md) | 倒著還原（回滾和解除安裝共用） | 是 | Opus | — | 完成 |
-| [006](006-file-ops.md) | 檔案操作：建資料夾、寫檔案、CRC 驗證 | 是 | Sonnet | Opus | 完成 |
-| [007](007-registry-ops.md) | 登錄表操作：建機碼、寫值、記下舊值 | 是 | Sonnet | Opus | 完成 |
-| [008](008-shortcut.md) | 開始功能表捷徑 | 否 | Sonnet | Opus 看一眼 | 完成 |
-| [009](009-install-flow.md) | 串成完整安裝流程＋故意失敗的測試 | 是 | Sonnet | Opus | 完成 |
+| [001](m1/001-project-skeleton.md) | 正式專案骨架 | 否 | Sonnet | Opus 看一眼 | 完成 |
+| [002](m1/002-payload-format-v1.md) | 負載格式 v1：寫入、讀取、路徑檢查 | 是 | Opus | — | 完成 |
+| [003](m1/003-journal.md) | 日誌：先記再做、分批、讀得懂寫一半的最後一行 | 是 | Opus | — | 完成 |
+| [004](m1/004-allowed-roots.md) | 允許的根檢查 | 是 | Opus | — | 完成 |
+| [005](m1/005-undo-engine.md) | 倒著還原（回滾和解除安裝共用） | 是 | Opus | — | 完成 |
+| [006](m1/006-file-ops.md) | 檔案操作：建資料夾、寫檔案、CRC 驗證 | 是 | Sonnet | Opus | 完成 |
+| [007](m1/007-registry-ops.md) | 登錄表操作：建機碼、寫值、記下舊值 | 是 | Sonnet | Opus | 完成 |
+| [008](m1/008-shortcut.md) | 開始功能表捷徑 | 否 | Sonnet | Opus 看一眼 | 完成 |
+| [009](m1/009-install-flow.md) | 串成完整安裝流程＋故意失敗的測試 | 是 | Sonnet | Opus | 完成 |
 
 ## M1 第三步：解除安裝
 
@@ -24,13 +26,13 @@
 
 | # | 標題 | 危險區 | 建議模型 | 審查 | 狀態 |
 |---|---|---|---|---|---|
-| [010](010-uninstall-folder.md) | uninstall.exe 和日誌搬到解除安裝資料夾 | 是 | Opus | — | 完成 |
-| [011](011-dll-search-lockdown.md) | 鎖住 DLL 的載入位置 | 否 | Sonnet | Opus | 完成 |
-| [012](012-role-detection.md) | 程式自己判斷是安裝還是解除安裝 | 否 | Sonnet | Opus 看一眼 | 完成 |
-| [013](013-uninstall-core.md) | 解除安裝核心 | 是 | Opus | — | 完成 |
-| [014](014-self-delete-experiment.md) | 實驗：自我刪除怎麼做才不留垃圾 | — | Opus | — | 完成 |
-| [015](015-self-delete.md) | 解除安裝時刪掉自己 | 是 | Opus | — | 完成 |
-| [016](016-uninstall-cli.md) | 命令列接上解除安裝、裝完再拆的整合測試 | 否 | Sonnet | Opus | 完成 |
+| [010](m1/010-uninstall-folder.md) | uninstall.exe 和日誌搬到解除安裝資料夾 | 是 | Opus | — | 完成 |
+| [011](m1/011-dll-search-lockdown.md) | 鎖住 DLL 的載入位置 | 否 | Sonnet | Opus | 完成 |
+| [012](m1/012-role-detection.md) | 程式自己判斷是安裝還是解除安裝 | 否 | Sonnet | Opus 看一眼 | 完成 |
+| [013](m1/013-uninstall-core.md) | 解除安裝核心 | 是 | Opus | — | 完成 |
+| [014](m1/014-self-delete-experiment.md) | 實驗：自我刪除怎麼做才不留垃圾 | — | Opus | — | 完成 |
+| [015](m1/015-self-delete.md) | 解除安裝時刪掉自己 | 是 | Opus | — | 完成 |
+| [016](m1/016-uninstall-cli.md) | 命令列接上解除安裝、裝完再拆的整合測試 | 否 | Sonnet | Opus | 完成 |
 
 ## M1 第四步：安裝畫面
 
@@ -38,19 +40,19 @@
 
 | # | 標題 | 危險區 | 建議模型 | 審查 | 狀態 |
 |---|---|---|---|---|---|
-| [017](017-install-progress-cancel.md) | 安裝核心回報進度、可以中途取消 | 是 | Opus | — | 完成 |
-| [018](018-payload-icon.md) | 清單裡放程式圖示 | 是 | Opus | — | 完成 |
-| [019](019-ui-into-stub.md) | 把實驗 05 的畫面搬進正式專案 | 否 | Sonnet | Opus 看一眼 | 完成 |
-| [020](020-install-with-ui.md) | 安裝身分接上畫面 | 否 | Sonnet | Opus | 完成 |
-| [021](021-uninstall-with-ui.md) | 解除安裝身分接上畫面 | 是 | Opus | — | 完成 |
-| [024](024-uninstall-in-use.md) | 程式還開著時解除安裝：先檢查、失敗也能再拆一次 | 是 | Opus | 使用者手測 | 完成 |
-| [025](025-uninstall-grace-undo.md) | 解除安裝放進回收筒後，給 4 秒可以反悔 | 否 | Sonnet | Opus＋使用者手測 | 完成 |
-| [026](026-uninstall-stored-icon.md) | 解除安裝畫面用打包時放的那張圖示 | 是 | Opus | 使用者手測 | 完成 |
-| [027](027-bigger-icons.md) | 圖示從 90 放大到 128，兩邊往左右拉開 | 否 | Opus | 使用者看實際視窗挑的 | 完成 |
-| [023](023-resting-icon-shadow.md) | 圖示平常也有影子，由程式畫 | 否 | Sonnet | Opus 看截圖 | 完成 |
-| [022](022-m1-acceptance.md) | M1 驗收：正式環境裝拆一次、量體積和開啟時間 | 否 | Opus | 使用者手動裝拆 | 完成 |
-| [028](028-delay-load-rstrtmgr.md) | Restart Manager 改成用到時才載，補 DLL 劫持的洞 | 否 | Opus | Opus 用假 DLL 實測 | 完成 |
-| [029](029-folder-from-app-name.md) | 安裝資料夾改用程式名稱，不用來源資料夾的名字 | 否 | Opus | Opus | 完成 |
+| [017](m1/017-install-progress-cancel.md) | 安裝核心回報進度、可以中途取消 | 是 | Opus | — | 完成 |
+| [018](m1/018-payload-icon.md) | 清單裡放程式圖示 | 是 | Opus | — | 完成 |
+| [019](m1/019-ui-into-stub.md) | 把實驗 05 的畫面搬進正式專案 | 否 | Sonnet | Opus 看一眼 | 完成 |
+| [020](m1/020-install-with-ui.md) | 安裝身分接上畫面 | 否 | Sonnet | Opus | 完成 |
+| [021](m1/021-uninstall-with-ui.md) | 解除安裝身分接上畫面 | 是 | Opus | — | 完成 |
+| [024](m1/024-uninstall-in-use.md) | 程式還開著時解除安裝：先檢查、失敗也能再拆一次 | 是 | Opus | 使用者手測 | 完成 |
+| [025](m1/025-uninstall-grace-undo.md) | 解除安裝放進回收筒後，給 4 秒可以反悔 | 否 | Sonnet | Opus＋使用者手測 | 完成 |
+| [026](m1/026-uninstall-stored-icon.md) | 解除安裝畫面用打包時放的那張圖示 | 是 | Opus | 使用者手測 | 完成 |
+| [027](m1/027-bigger-icons.md) | 圖示從 90 放大到 128，兩邊往左右拉開 | 否 | Opus | 使用者看實際視窗挑的 | 完成 |
+| [023](m1/023-resting-icon-shadow.md) | 圖示平常也有影子，由程式畫 | 否 | Sonnet | Opus 看截圖 | 完成 |
+| [022](m1/022-m1-acceptance.md) | M1 驗收：正式環境裝拆一次、量體積和開啟時間 | 否 | Opus | 使用者手動裝拆 | 完成 |
+| [028](m1/028-delay-load-rstrtmgr.md) | Restart Manager 改成用到時才載，補 DLL 劫持的洞 | 否 | Opus | Opus 用假 DLL 實測 | 完成 |
+| [029](m1/029-folder-from-app-name.md) | 安裝資料夾改用程式名稱，不用來源資料夾的名字 | 否 | Opus | Opus | 完成 |
 
 「Opus 看一眼」＝不是危險區，但它是後面每張單的地基，做完由 Opus 快速看過結構。
 

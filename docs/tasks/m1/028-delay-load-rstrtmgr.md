@@ -22,7 +22,7 @@
 
 - `crates/stub/build.rs`
 - 新測試 `crates/stub/tests/imports.rs`
-- 紀錄：本單、`docs/tasks/README.md`、`docs/tasks/022-m1-acceptance.md`、`docs/tasks/024-uninstall-in-use.md`、`docs/roadmap.md`
+- 紀錄：本單、`docs/tasks/README.md`、`docs/tasks/m1/022-m1-acceptance.md`、`docs/tasks/m1/024-uninstall-in-use.md`、`docs/roadmap.md`
 
 ## 做完長什麼樣子
 
