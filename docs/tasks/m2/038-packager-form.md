@@ -1,0 +1,68 @@
+# 038：打包工具的填資料頁
+
+- 狀態：待做
+- 危險區：否
+- 建議模型：Sonnet
+- 審查：Opus
+- 依賴：037
+- 相關：ADR-0010、ADR-0011、任務單 031～035、實驗 07、CONTEXT.md 的「可讀 ID」「打包設定檔」「G3 圓角」
+
+## 要做什麼
+
+把 037 的暫時填資料頁換成真的表單。版面照實驗 07 `d2d-ui` 的填資料頁，多一個「可讀 ID」欄位。
+
+### 欄位
+
+| 欄位 | 怎麼填好預設值 | 規則 |
+|---|---|---|
+| 名稱 | 從設定檔；沒有就 `Scan::guess_name(主程式)` | 不能空白 |
+| 版本 | 每次從主程式讀（`builder::exe_version`）；讀不到就空的 | 不能空白；格式交給 `build` 檢查 |
+| 發行者 | 從設定檔；沒有就空的 | 可以空的 |
+| 可讀 ID | 從設定檔；沒有就 `builder::suggest_readable_id(發行者, 名稱)`，**使用者沒動過這欄之前，改名稱或發行者時跟著重算** | `builder::normalize_readable_id`；不合格時欄位下面用紅字顯示 `IdError` 的訊息 |
+| 主程式 | 從設定檔；沒有就 `Scan::guess_main` | 點了跳出系統選單（`TrackPopupMenu`，跟實驗 07 一樣）列出 `Scan::exes` |
+| 圖示 | 從設定檔；沒有就「從主程式挖」 | 旁邊兩個小按鈕：「換圖示…」（選 PNG）、「用主程式的」 |
+| 套用圓角 | 從設定檔；沒有就關 | 開關，用 `ui::spring` 做動畫（實驗 07 有） |
+
+- 安裝資料夾名不顯示：從設定檔來的就用設定檔的，不然用 `builder::folder_from_name(名稱)`，取不出來用 `App`（跟 `dew-builder init` 一樣）。
+- 可讀 ID 欄位下面一行灰色小字：「之後每一版都要用同一個，改了會被當成另一個程式」。
+- 打字的欄位借系統 `EDIT`（實驗 07 的做法：外框、背景自己畫，`EDIT` 疊在上面、背景色用 `WM_CTLCOLOREDIT` 跟主題一致）。ADR-0010「影響」寫的兩個坑要照顧：處理 `EN_CHANGE`／`EN_KILLFOCUS` 時不能假設狀態借得到；藏起有焦點的輸入框前先把焦點移走。
+- 換字型大小、DPI 時輸入框跟著重新擺位置和字型。
+
+### 圖示預覽
+
+- 預覽 96 DIP，**看到的就是會放進安裝檔的那張**：把 `builder` 裡決定圖示 PNG 的那段抽成公開函式（例如 `pub fn icon_png(source: &Path, main_exe: &str, icon: &IconSource, round: bool) -> Result<Option<Vec<u8>>, BuildError>`），`build` 改呼叫它，預覽也呼叫它。
+- 算預覽放背景執行緒（套圓角要一點時間），算好 `PostMessageW` 回來；算的時候舊的預覽留著，不要閃白。
+- 拿不到圖示時顯示 Windows 一般的程式圖示（`ui::image` 有）加一行小字「主程式沒有圖示」。
+
+### 按鈕
+
+- 右下「製作安裝檔…」（主要按鈕）：名稱、版本空白或可讀 ID 不合格時變灰不能按。本單按下去只要把目前的值組成 `BuildConfig` 和版本字串存在 `App` 裡、印到除錯輸出就好，真的製作是 039。
+- 左下「重選」：回空白頁。
+
+## 要改的檔案（不在這裡的不要碰）
+
+- `crates/packager/`
+- `crates/builder/src/lib.rs`（抽出 `icon_png`）、`crates/builder/src/tests.rs`（`icon_png` 的測試）
+- 本單、`docs/tasks/README.md`
+
+## 做完長什麼樣子（可以檢查的條件）
+
+- 三個自動檢查都過。
+- 「可讀 ID 跟著名稱重算、使用者改過就不再動」寫成不用開視窗也能測的函式，有單元測試。
+- `icon_png` 有測試：`IconSource::None` 回 `None`；PNG 加圓角回 256×256。
+- 手動（寫進「結果」）：拖 Haze 進去，欄位是 `Haze`、`0.2.0`、空白、`com.haze`… 等（實際值照抄）；改名稱可讀 ID 跟著變；改過可讀 ID 再改名稱不會變；輸入 `Bad ID` 看到紅字、按鈕變灰；打開圓角預覽有變；中文輸入法可以打中文名稱；深淺色都看過。用 `dew-builder init` 做的 `.dew.json` 拖進去，欄位照設定檔填。
+
+## 要跑的指令
+
+```
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo build --release --locked -p packager
+```
+
+## 不要做的事
+
+- 不真的打包（039）。
+- 不自己畫下拉選單（ADR-0010 記為還沒決定）。
+- 不改 `crates/ui`、`crates/stub`。

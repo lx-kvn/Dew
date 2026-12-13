@@ -90,6 +90,17 @@
 | [034](m2/034-builder-cli.md) | 打包命令列 `dew-builder` | 否 | Sonnet | Opus | 完成 |
 | [035](m2/035-g3-round-icon.md) | 打包時套 G3 圓角 | 否 | Opus | Opus | 完成 |
 
+## M2 第四步：打包畫面（`Dew.exe`）
+
+依賴關係：036 → 037 → 038 → 039
+
+| # | 標題 | 危險區 | 建議模型 | 審查 | 狀態 |
+|---|---|---|---|---|---|
+| [036](m2/036-shared-ui-crate.md) | 把安裝畫面的共用畫法抽成 `crates/ui` | 否 | Sonnet | Opus | 待做 |
+| [037](m2/037-packager-window.md) | 打包工具 `Dew.exe` 的視窗和第一頁 | 否 | Sonnet | Opus | 待做 |
+| [038](m2/038-packager-form.md) | 打包工具的填資料頁 | 否 | Sonnet | Opus | 待做 |
+| [039](m2/039-packager-build.md) | 打包工具的製作和完成頁 | 否 | Sonnet | Opus | 待做 |
+
 `make_installer` 在 034 被 `dew-builder` 取代（M1 單子裡提到它的地方是歷史紀錄，不改）。
 
 ## 全部單子共用的規定
