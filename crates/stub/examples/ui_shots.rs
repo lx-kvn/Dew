@@ -127,6 +127,16 @@ fn main() -> ExitCode {
             Scene::Result(Outcome::UninstallFailed { removed: true }),
         ),
         ("18-uninstall-grace", &uninstall, Scene::Grace),
+        (
+            "19-uninstall-in-use",
+            &uninstall,
+            Scene::Result(Outcome::UninstallInUse(list(&["Haze"]))),
+        ),
+        (
+            "20-uninstall-in-use-many",
+            &uninstall,
+            Scene::Result(Outcome::UninstallInUse(list(&["Haze", "記事本"]))),
+        ),
     ];
 
     let shooter = match Shooter::new() {

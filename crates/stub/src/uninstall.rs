@@ -1,11 +1,19 @@
-//! 解除安裝核心（任務單 013）：照日誌倒著拆掉一次已經裝好的安裝，最後說留下了什麼。
+//! 解除安裝核心（任務單 013）：照日誌拆掉一次已經裝好的安裝，最後說留下了什麼。
 //!
 //! 這裡不管自我刪除（014、015）和畫面。呼叫的時候，解除安裝資料夾裡的 uninstall.exe
 //! 不能是正在跑的那支（015 會先把自己交給暫存資料夾裡的副本），這裡把它當一般檔案刪。
 //!
+//! 程式還開著（任務單 024）：
+//! - 動手前先問 Windows 哪些程式開著會被刪的檔案（`in_use`），有的話什麼都不動，回 `InUse`。
+//! - 順序：不是單純倒著拆。分兩段，先倒著拆「本體」（安裝資料夾裡的東西、捷徑），
+//!   本體全部拆乾淨了，才倒著拆「入口」：「設定 → 應用程式」的機碼和解除安裝資料夾裡的
+//!   uninstall.exe。檢查完才被開起來、本體拆不掉的話，入口還在，使用者結束程式後
+//!   還找得到地方再拆一次。安裝失敗的回滾（`undo` 的 Rollback）順序不變。
+//!
 //! 做到一半當掉（ADR-0007 的最後一題）：不加標記。還原跑兩次沒問題，日誌最後才刪，
-//! 重跑就會接著拆完。拆完登錄表之後才當掉的話，「設定 → 應用程式」找不到它，
+//! 重跑就會接著拆完。拆到入口、機碼拿掉之後才當掉的話，「設定 → 應用程式」找不到它，
 //! 由安裝檔處理：解除安裝資料夾裡有已 commit 的日誌、機碼不在 → 先呼叫這裡收完再裝。
+//! 改成兩段之後這條規則還是對的：機碼只會在本體拆完之後才消失。
 
 use std::fmt;
 use std::fs;
@@ -13,12 +21,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::env::Env;
-use crate::journal::{self, JournalError, Op};
+use crate::journal::{self, JournalError, Op, Run};
 use crate::roots::{AllowedRoots, Reject};
 use crate::undo::{
     Mode, Outcome, Report, Why, remove_install_dir_if_ours, remove_uninstall_dir_if_empty, undo,
 };
 
+mod in_use;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +52,8 @@ pub enum UninstallError {
     Mismatch(String),
     /// 允許的根不放行。
     Roots(Reject),
+    /// 有程式開著會被刪的檔案（程式名稱）。什麼都沒動，結束那些程式後再拆一次。
+    InUse(Vec<String>),
     /// 有項目沒拆掉（`Refused`、`Failed`）：日誌留著，重跑會接著拆。
     Incomplete(UninstallReport),
     /// 項目都拆了，但收尾（刪日誌、刪資料夾）失敗：日誌如果還在，重跑會接著收。
@@ -56,6 +67,11 @@ impl fmt::Display for UninstallError {
             Self::Journal(e) => write!(f, "解除安裝紀錄讀不懂，為了安全先不動：{e}"),
             Self::Mismatch(why) => write!(f, "解除安裝紀錄對不起來，為了安全先不動：{why}"),
             Self::Roots(r) => write!(f, "解除安裝紀錄指到不被允許的位置：{r}"),
+            Self::InUse(names) => write!(
+                f,
+                "這些程式開著要刪的檔案，什麼都沒動：{}",
+                names.join("、")
+            ),
             Self::Incomplete(r) => write!(
                 f,
                 "有 {} 項沒拆掉（例如檔案正在使用），再執行一次解除安裝會接著拆",
@@ -68,12 +84,15 @@ impl fmt::Display for UninstallError {
 
 impl std::error::Error for UninstallError {}
 
-/// 只有測試才有欄位：模擬拆到一半被殺掉。
+/// 只有測試才有欄位：模擬拆到一半被殺掉、檢查完才被鎖住。
 #[derive(Default)]
 struct Hooks {
-    /// 只拆最後 N 項（倒著拆的前 N 項），然後什麼都不收、直接回錯誤。
+    /// 照實際拆的順序（本體倒著、再入口倒著）只拆前 N 項，然後什麼都不收、直接回錯誤。
     #[cfg(test)]
     stop_after: Option<usize>,
+    /// 跳過「有沒有程式開著」的檢查：模擬檢查完到真的刪之間才被開起來。
+    #[cfg(test)]
+    skip_in_use_check: bool,
 }
 
 /// 照 `journal` 解除安裝。`journal` 必須是這個程式的解除安裝資料夾裡的日誌。
@@ -131,17 +150,45 @@ fn uninstall_with(
         )));
     }
 
-    // 4. 倒著拆。
+    // 4. 有程式開著會被刪的檔案：什麼都不動。
+    //    問不到（Restart Manager 自己失敗）就照常拆：入口最後才拆，拆不掉也還能再拆一次。
+    #[cfg(test)]
+    let check = !hooks.skip_in_use_check;
+    #[cfg(not(test))]
+    let check = true;
+    if check {
+        let files = files_to_check(run);
+        if let Ok(names) = in_use::who_uses(&files)
+            && !names.is_empty()
+        {
+            return Err(UninstallError::InUse(names));
+        }
+    }
+
+    // 5. 拆：先本體，本體乾淨了才拆入口。
+    let (body, entry) = split(run, &roots);
     #[cfg(test)]
     if let Some(n) = hooks.stop_after {
-        let mut partial = runs.clone();
-        let len = partial[0].ops.len();
-        partial[0].ops.drain(..len.saturating_sub(n));
-        let _ = undo(&partial, Mode::Uninstall, &roots);
+        // 實際的順序是 body 倒著、再 entry 倒著；取前 n 項，再排回日誌順序交給 undo（它會倒著做）。
+        let order: Vec<Op> = body
+            .ops
+            .iter()
+            .rev()
+            .chain(entry.ops.iter().rev())
+            .cloned()
+            .collect();
+        let mut partial = run.clone();
+        partial.ops = order.into_iter().take(n).rev().collect();
+        let _ = undo(&[partial], Mode::Uninstall, &roots);
         return Err(UninstallError::Cleanup("測試用的當機".into()));
     }
     let _ = hooks;
-    let report = undo(&runs, Mode::Uninstall, &roots);
+    let mut report = undo(&[body], Mode::Uninstall, &roots);
+    if report.is_clean() {
+        report
+            .items
+            .extend(undo(&[entry], Mode::Uninstall, &roots).items);
+    }
 
     let mut kept_files = Vec::new();
     let mut kept_dirs = Vec::new();
@@ -155,7 +202,7 @@ fn uninstall_with(
         }
     }
     if !report.is_clean() {
-        // 5. 有沒拆掉的：日誌留著。
+        // 有沒拆掉的：日誌留著（本體沒拆乾淨的話，入口也還在）。
         return Err(UninstallError::Incomplete(UninstallReport {
             report,
             kept_files,
@@ -191,4 +238,42 @@ fn uninstall_with(
         kept_files,
         kept_dirs,
     })
+}
+
+/// 把一次安裝的項目分成「本體」和「入口」，各自照日誌順序。
+///
+/// 入口是使用者拿來再解除安裝一次的東西：解除安裝資料夾裡的檔案（uninstall.exe）、
+/// 「設定 → 應用程式」的機碼（本身、它底下的、以及為了它才建的上層）。其他都是本體。
+fn split(run: &Run, roots: &AllowedRoots) -> (Run, Run) {
+    let key = roots.uninstall_key().to_ascii_lowercase();
+    let is_entry = |op: &Op| match op {
+        Op::CreateFile { path, .. } | Op::CreateDir { path } => {
+            roots.check_in_uninstall_dir(path).is_ok()
+        }
+        Op::RegCreateKey { key: k, .. } | Op::RegSetValue { key: k, .. } => {
+            let k = k.to_ascii_lowercase();
+            k == key || key.starts_with(&format!("{k}\\")) || k.starts_with(&format!("{key}\\"))
+        }
+        Op::CreateShortcut { .. } => false,
+    };
+    let mut body = run.clone();
+    let mut entry = run.clone();
+    body.ops.retain(|op| !is_entry(op));
+    entry.ops.retain(is_entry);
+    (body, entry)
+}
+
+/// 要問「有沒有程式開著」的檔案：日誌裡建的檔案，現在還在的全部。
+/// 被改過、會留下的也要問：要比對內容才知道該不該留，別的程式獨佔開著的話連比對都打不開。
+fn files_to_check(run: &Run) -> Vec<PathBuf> {
+    run.ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::CreateFile { path, .. } => fs::symlink_metadata(path)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|_| path.clone()),
+            _ => None,
+        })
+        .collect()
 }

@@ -419,11 +419,32 @@ impl App {
                 vec![],
                 vec![btn("關閉", Act::Done, true)],
             ),
+            // 拆之前已經檢查過有沒有程式開著，會到這裡的是檢查完才被開起來，或權限之類的問題。
+            // 「設定 → 應用程式」的項目和 uninstall.exe 最後才拆，這時候都還在（任務單 024），
+            // 所以「再解除安裝一次」做得到。
             Outcome::UninstallIncomplete(left) => Info::new(
                 Glyph::Bang,
                 format!("無法完整解除安裝「{n}」"),
-                format!("下列檔案正在使用中。結束「{n}」後再解除安裝一次。"),
+                format!("下列檔案無法移除，可能正在使用中。結束「{n}」後再試一次。"),
                 left.clone(),
+                vec![btn("關閉", Act::Done, true)],
+            ),
+            // 什麼都沒動，只是要等使用者先結束程式：不是錯誤，用「資訊」的符號。
+            Outcome::UninstallInUse(names) if names.len() == 1 => {
+                let p = &names[0];
+                Info::new(
+                    Glyph::Info,
+                    format!("「{p}」正在執行"),
+                    format!("沒有移除任何東西。結束「{p}」後，再解除安裝一次。"),
+                    vec![],
+                    vec![btn("關閉", Act::Done, true)],
+                )
+            }
+            Outcome::UninstallInUse(names) => Info::new(
+                Glyph::Info,
+                format!("有程式正在使用「{n}」"),
+                "沒有移除任何東西。結束下列程式後，再解除安裝一次：".into(),
+                names.clone(),
                 vec![btn("關閉", Act::Done, true)],
             ),
             Outcome::UninstallFailed { removed: false } => Info::new(

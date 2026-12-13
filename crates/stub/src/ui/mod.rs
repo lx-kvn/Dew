@@ -80,6 +80,8 @@ pub enum Outcome {
     Uninstalled { kept: Vec<String> },
     /// 解除安裝沒做完，列出還在的東西
     UninstallIncomplete(Vec<String>),
+    /// 有程式開著要刪的檔案，什麼都沒動（程式名稱，任務單 024）
+    UninstallInUse(Vec<String>),
     /// 解除安裝失敗，沒有清單可列。`removed`：程式本身已經拆掉，只剩收尾沒做完
     /// （剩下空資料夾或紀錄）；`false` 是什麼都還沒動
     UninstallFailed { removed: bool },

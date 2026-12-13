@@ -863,6 +863,8 @@ fn uninstall_outcome(
         Err(UninstallError::Incomplete(r)) => {
             UiOutcome::UninstallIncomplete(left_over(&r.report, None, install_dir))
         }
+        // 有程式開著要刪的檔案：什麼都沒動，請使用者先結束它們（任務單 024）。
+        Err(UninstallError::InUse(names)) => UiOutcome::UninstallInUse(names.clone()),
         // 項目都拆了，只剩日誌或空資料夾沒收掉。
         Err(UninstallError::Cleanup(_)) => UiOutcome::UninstallFailed { removed: true },
         // 日誌讀不懂、對不起來、位置不允許：什麼都沒動。
@@ -1395,6 +1397,10 @@ mod tests {
         assert_eq!(
             o(UninstallError::Cleanup("刪不掉".into())),
             UiOutcome::UninstallFailed { removed: true }
+        );
+        assert_eq!(
+            o(UninstallError::InUse(vec!["Foo".into()])),
+            UiOutcome::UninstallInUse(vec!["Foo".into()])
         );
         for e in [
             UninstallError::NoJournal(dir.join("j")),

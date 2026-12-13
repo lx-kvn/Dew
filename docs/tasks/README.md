@@ -43,7 +43,7 @@
 | [019](019-ui-into-stub.md) | 把實驗 05 的畫面搬進正式專案 | 否 | Sonnet | Opus 看一眼 | 完成 |
 | [020](020-install-with-ui.md) | 安裝身分接上畫面 | 否 | Sonnet | Opus | 完成 |
 | [021](021-uninstall-with-ui.md) | 解除安裝身分接上畫面 | 是 | Opus | — | 完成 |
-| [024](024-uninstall-in-use.md) | 程式還開著時解除安裝：先檢查、失敗也能再拆一次 | 是 | Opus | — | 待做 |
+| [024](024-uninstall-in-use.md) | 程式還開著時解除安裝：先檢查、失敗也能再拆一次 | 是 | Opus | 使用者手測 | 完成 |
 | [025](025-uninstall-grace-undo.md) | 解除安裝放進回收筒後，給 4 秒可以反悔 | 否 | Sonnet | Opus＋使用者手測 | 完成 |
 | [026](026-uninstall-stored-icon.md) | 解除安裝畫面用打包時放的那張圖示 | 是 | Opus | — | 待做 |
 | [027](027-bigger-icons.md) | 圖示從 90 放大到 128，兩邊往左右拉開 | 否 | Opus | 使用者看實際視窗挑的 | 完成 |

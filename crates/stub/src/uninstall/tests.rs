@@ -87,20 +87,102 @@ fn 安裝資料夾被整個刪掉_照樣拆乾淨() {
     assert_gone(&s, &before);
 }
 
-#[test]
-fn 檔案被鎖住_日誌留著_放開後重跑成功() {
-    let (s, before) = installed();
-    let locked = fs::OpenOptions::new()
+fn lock(p: &Path) -> fs::File {
+    fs::OpenOptions::new()
         .read(true)
         .share_mode(0)
-        .open(s.dir.join("sub").join("b.txt"))
-        .unwrap();
+        .open(p)
+        .unwrap()
+}
+
+#[test]
+fn 有程式開著檔案_什麼都不動_結束後再拆會拆乾淨() {
+    let (s, before) = installed();
+    let after_install = look(&s);
+    let locked = lock(&s.dir.join("sub").join("b.txt"));
     let err = go(&s).unwrap_err();
+    let UninstallError::InUse(names) = &err else {
+        panic!("{err:?}");
+    };
+    assert!(!names.is_empty(), "要說是哪個程式");
+    // 鎖著的檔案讀不了，先放開再比（放開不會改任何東西）。
+    drop(locked);
+    assert_eq!(look(&s), after_install, "檔案、捷徑、登錄表都不能動");
+    assert!(journal_of(&s).exists());
+    assert!(registry::key_exists(&s.key()).unwrap());
+    go(&s).unwrap();
+    assert_gone(&s, &before);
+}
+
+#[test]
+fn 被改過的檔案開著_也算正在使用() {
+    // 要比對內容才知道該不該留，別人獨佔開著連比對都打不開，所以一樣先擋。
+    let (s, _) = installed();
+    let f = s.dir.join("sub").join("b.txt");
+    fs::write(&f, "使用者改過").unwrap();
+    let locked = lock(&f);
+    assert!(matches!(go(&s).unwrap_err(), UninstallError::InUse(_)));
+    drop(locked);
+    let r = go(&s).unwrap();
+    assert_eq!(r.kept_files, vec![f]);
+}
+
+#[test]
+fn 檢查完才被鎖住_入口還在_放開後再拆會拆乾淨() {
+    let (s, before) = installed();
+    let locked = lock(&s.dir.join("sub").join("b.txt"));
+    let hooks = Hooks {
+        skip_in_use_check: true,
+        ..Hooks::default()
+    };
+    let err = uninstall_with(&s.t.env, &journal_of(&s), &hooks).unwrap_err();
     assert!(matches!(err, UninstallError::Incomplete(_)), "{err:?}");
+    // 「設定 → 應用程式」的項目和 uninstall.exe 都還在：使用者還找得到地方再拆一次。
+    assert!(
+        registry::read_value(&s.key(), "DisplayName")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        registry::read_value(&s.key(), "UninstallString")
+            .unwrap()
+            .is_some()
+    );
+    assert!(s.udir().join(crate::install::UNINSTALL_EXE).exists());
     assert!(journal_of(&s).exists(), "日誌要留著");
     drop(locked);
     go(&s).unwrap();
     assert_gone(&s, &before);
+}
+
+#[test]
+fn 入口在本體全部拆完之後才拆() {
+    let (s, _) = installed();
+    let r = go(&s).unwrap();
+    let roots = AllowedRoots::for_run(&s.t.env, &s.dir, crate::install::tests::APP_ID).unwrap();
+    let is_entry: Vec<bool> = r
+        .report
+        .items
+        .iter()
+        .map(|i| match &i.op {
+            Op::CreateFile { path, .. } | Op::CreateDir { path } => {
+                roots.check_in_uninstall_dir(path).is_ok()
+            }
+            Op::RegCreateKey { .. } | Op::RegSetValue { .. } => true,
+            Op::CreateShortcut { .. } => false,
+        })
+        .collect();
+    let first = is_entry.iter().position(|&e| e).expect("要有入口");
+    assert!(
+        is_entry[first..].iter().all(|&e| e),
+        "入口之後不能再拆本體：{is_entry:?}"
+    );
+    assert!(
+        r.report.items[first..]
+            .iter()
+            .any(|i| matches!(&i.op, Op::CreateFile { path, .. } if path.ends_with(crate::install::UNINSTALL_EXE))),
+        "uninstall.exe 是入口"
+    );
 }
 
 #[test]
@@ -191,6 +273,7 @@ fn 拆到一半停下_重跑會拆完() {
         let (s, before) = installed();
         let hooks = Hooks {
             stop_after: Some(n),
+            ..Hooks::default()
         };
         uninstall_with(&s.t.env, &journal_of(&s), &hooks).unwrap_err();
         go(&s).unwrap_or_else(|e| panic!("第 {n} 項之後停：{e:?}"));
@@ -211,6 +294,7 @@ fn 拆到一半停下_直接跑安裝檔_先收完再裝() {
         let (s, _) = installed();
         let hooks = Hooks {
             stop_after: Some(n),
+            ..Hooks::default()
         };
         uninstall_with(&s.t.env, &journal_of(&s), &hooks).unwrap_err();
         let listed = registry::read_value(&s.key(), "DisplayName")
@@ -235,9 +319,12 @@ fn 拆到一半停下_直接跑安裝檔_先收完再裝() {
 #[test]
 fn 接著拆沒拆乾淨_不裝() {
     let (s, _) = installed();
-    // 拆到 DisplayName 拿掉為止（檔案都還在），再把一個檔案鎖住。
-    let ops = &journal::read(&journal_of(&s)).unwrap()[0].ops;
-    let i = ops
+    // 拆到 DisplayName 拿掉為止（本體已經拆完，只剩入口的一部分），再把 uninstall.exe 鎖住。
+    let run = &journal::read(&journal_of(&s)).unwrap()[0];
+    let roots = AllowedRoots::for_run(&s.t.env, &s.dir, crate::install::tests::APP_ID).unwrap();
+    let (body, entry) = split(run, &roots);
+    let i = entry
+        .ops
         .iter()
         .position(|o| matches!(o, Op::RegSetValue { name, .. } if name == "DisplayName"))
         .unwrap();
@@ -245,20 +332,24 @@ fn 接著拆沒拆乾淨_不裝() {
         &s.t.env,
         &journal_of(&s),
         &Hooks {
-            stop_after: Some(ops.len() - i),
+            stop_after: Some(body.ops.len() + entry.ops.len() - i),
+            ..Hooks::default()
         },
     )
     .unwrap_err();
-    let locked = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(0)
-        .open(s.dir.join("app.exe"))
-        .unwrap();
+    assert!(
+        registry::read_value(&s.key(), "DisplayName")
+            .unwrap()
+            .is_none()
+    );
+    let locked = lock(&s.udir().join(crate::install::UNINSTALL_EXE));
     let err = s.plain().unwrap_err();
     assert!(
         matches!(
             err,
-            InstallError::PreviousUninstallIncomplete(UninstallError::Incomplete(_))
+            InstallError::PreviousUninstallIncomplete(
+                UninstallError::InUse(_) | UninstallError::Incomplete(_)
+            )
         ),
         "{err:?}"
     );
