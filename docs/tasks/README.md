@@ -49,6 +49,7 @@
 | [027](027-bigger-icons.md) | 圖示從 90 放大到 128，兩邊往左右拉開 | 否 | Opus | 使用者看實際視窗挑的 | 完成 |
 | [023](023-resting-icon-shadow.md) | 圖示平常也有影子，由程式畫 | 否 | Sonnet | Opus 看截圖 | 完成 |
 | [022](022-m1-acceptance.md) | M1 驗收：正式環境裝拆一次、量體積和開啟時間 | 否 | Opus | — | 進行中 |
+| [028](028-delay-load-rstrtmgr.md) | Restart Manager 改成用到時才載，補 DLL 劫持的洞 | 否 | Opus | Opus 用假 DLL 實測 | 完成 |
 
 「Opus 看一眼」＝不是危險區，但它是後面每張單的地基，做完由 Opus 快速看過結構。
 

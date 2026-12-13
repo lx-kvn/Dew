@@ -35,7 +35,7 @@
 - 自己畫的元件：按鈕、勾選框、捲動區、文字輸入框、真的模糊陰影、PNG 圖示、翻譯查表、無障礙（ADR-0005）
 - 自己畫的版本記憶體比 Slint 多（35 MB 對 24.5 MB），查原因
 - ~~stub.exe 體積~~ 量了（2026-12-13，任務單 022）：`min` 版 716288 bytes（699.5 KB），離 3 MB 很遠。畫面 204 KB（其中內建三張 PNG 100 KB）、xz 解壓 54.5 KB、JSON 估約 20 KB、建捷徑的 COM 1.5 KB，剩下大多是 Rust 標準庫。細節見任務單 022
-- DLL 劫持再測一次（2026-12-13，任務單 022）：畫面用到的 d2d1、dwrite、WindowsCodecs 都擋住了；**但 024 加的 Restart Manager（`rstrtmgr.dll`）開了一個洞**：它依賴的 `ncrypt.dll` 再去載 `ntasn1.dll` 時會先找 exe 旁邊，安裝檔旁邊放一個假 `ntasn1.dll` 就會在啟動時被執行。024 之前的版本沒有這個問題。**還沒修，等使用者決定**
+- DLL 劫持再測一次（2026-12-13，任務單 022）：畫面用到的 d2d1、dwrite、WindowsCodecs 都擋住了；**但 024 加的 Restart Manager（`rstrtmgr.dll`）開了一個洞**：它依賴的 `ncrypt.dll` 再去載 `ntasn1.dll` 時會先找 exe 旁邊，安裝檔旁邊放一個假 `ntasn1.dll` 就會在啟動時被執行。任務單 028 改成延遲載入修好，重測 62 個假 DLL 都沒被載入；`tests/imports.rs` 擋以後新增沒測過的直接匯入
 - 下載後第一次執行（Defender、SmartScreen）的啟動時間，實驗 01、02 都沒量到
 
 ## 還沒決定
