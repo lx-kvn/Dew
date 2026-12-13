@@ -18,6 +18,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
 
 use crate::form::Form;
+use crate::make::Built;
 
 /// 視窗內容的大小（DIP），照實驗 07。
 pub const W: f32 = 560.0;
@@ -37,6 +38,12 @@ pub enum Hit {
     MainExe,
     Make,
     Reset,
+    /// 在檔案總管中顯示做好的安裝檔
+    Reveal,
+    /// 再做一個（回空白頁）
+    Again,
+    /// 失敗頁的返回（回填資料頁）
+    Back,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,7 +54,26 @@ pub enum Page {
     Loading,
     /// 填資料
     Form,
+    /// 製作中
+    Working,
+    /// 做好了
+    Done,
+    /// 沒做成
+    Failed,
 }
+
+/// 按「製作安裝檔」之後要問使用者存在哪裡所需要的東西。
+pub struct MakeRequest {
+    pub config: BuildConfig,
+    pub version: String,
+    /// 存檔對話框的預設檔名
+    pub file_name: String,
+    /// 存檔對話框的預設資料夾
+    pub dir: PathBuf,
+}
+
+/// 背景製作的結果：做好了，或要給使用者看的錯誤訊息。
+pub type MakeResult = std::result::Result<Built, String>;
 
 /// 圖示預覽現在是什麼。算新的預覽時舊的留著，算好才換掉。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,6 +184,46 @@ pub fn form_error_rect() -> D2D_RECT_F {
     rect(32.0, 434.0, W - 32.0, 456.0)
 }
 
+/// 製作中、做好了兩頁共用的圖示位置。
+pub fn work_icon_rect() -> D2D_RECT_F {
+    rect(W / 2.0 - 48.0, 88.0, W / 2.0 + 48.0, 184.0)
+}
+
+pub fn work_title_rect() -> D2D_RECT_F {
+    rect(32.0, 204.0, W - 32.0, 230.0)
+}
+
+pub fn bar_rect() -> D2D_RECT_F {
+    rect(140.0, 248.0, W - 140.0, 254.0)
+}
+
+pub fn bytes_rect() -> D2D_RECT_F {
+    rect(32.0, 264.0, W - 32.0, 284.0)
+}
+
+/// 製作中按關閉時顯示「做完才能關閉」的地方。
+pub fn close_hint_rect() -> D2D_RECT_F {
+    rect(32.0, 292.0, W - 32.0, 312.0)
+}
+
+pub fn done_file_rect() -> D2D_RECT_F {
+    rect(32.0, 240.0, W - 32.0, 260.0)
+}
+
+pub fn done_size_rect() -> D2D_RECT_F {
+    rect(32.0, 262.0, W - 32.0, 282.0)
+}
+
+/// 做好了之後的提醒（設定檔沒存之類），最多兩行。
+pub fn done_note_rect() -> D2D_RECT_F {
+    rect(48.0, 290.0, W - 48.0, 328.0)
+}
+
+/// 失敗頁的原因，最多幾行。
+pub fn fail_msg_rect() -> D2D_RECT_F {
+    rect(48.0, 200.0, W - 48.0, 320.0)
+}
+
 /// 這一頁上所有可以點的東西。
 pub fn layout(page: Page) -> Vec<(Hit, D2D_RECT_F)> {
     match page {
@@ -174,6 +240,21 @@ pub fn layout(page: Page) -> Vec<(Hit, D2D_RECT_F)> {
             (Hit::Reset, rect(32.0, 398.0, 112.0, 430.0)),
             (Hit::Make, rect(412.0, 398.0, W - 32.0, 430.0)),
         ],
+        Page::Working => Vec::new(),
+        Page::Done => vec![
+            (
+                Hit::Again,
+                rect(W / 2.0 - 128.0, 340.0, W / 2.0 - 28.0, 372.0),
+            ),
+            (
+                Hit::Reveal,
+                rect(W / 2.0 - 16.0, 340.0, W / 2.0 + 128.0, 372.0),
+            ),
+        ],
+        Page::Failed => vec![(
+            Hit::Back,
+            rect(W / 2.0 - 48.0, 340.0, W / 2.0 + 48.0, 372.0),
+        )],
     }
 }
 
@@ -223,8 +304,23 @@ pub struct App {
     preview_gen: u64,
     /// 預覽內容換了就加一，畫圖的人看這個決定要不要重做圖
     pub preview_version: u64,
-    /// 按「製作安裝檔」時組好的設定和版本（039 接手真的製作）
+    /// 製作中這一份的設定和版本（製作中頁的標題用）
     pub pending: Option<(BuildConfig, String)>,
+    /// 進度條畫的位置（0～1），追著實際進度走
+    bar: Spring,
+    /// 已處理和全部的位元組（製作中頁的小字）
+    bytes: (u64, u64),
+    /// 還有動畫在跑（開關、進度條、關閉提示）；視窗迴圈看這個決定要不要一格一格推
+    moving: bool,
+    /// 系統要求減少動態：動畫直接到位
+    reduced: bool,
+    /// 「做完才能關閉」顯示到什麼時候
+    hint_until: Option<Instant>,
+    /// 背景做完了，等進度條跑到底再換頁
+    finishing: Option<Built>,
+    built: Option<Built>,
+    /// 失敗頁的訊息
+    fail: Option<String>,
 }
 
 impl App {
@@ -248,12 +344,20 @@ impl App {
             preview_gen: 0,
             preview_version: 0,
             pending: None,
+            bar: Spring::new(0.0, 0.3, 1.0),
+            bytes: (0, 0),
+            moving: false,
+            reduced: false,
+            hint_until: None,
+            finishing: None,
+            built: None,
+            fail: None,
         }
     }
 
-    /// 可不可以接新的拖放或選資料夾（讀取中不收）。
+    /// 可不可以接新的拖放或選資料夾（只有空白頁和填資料頁收）。
     pub fn accepts_input(&self) -> bool {
-        self.page != Page::Loading
+        matches!(self.page, Page::Empty | Page::Form)
     }
 
     /// 這個按鈕現在能不能按。
@@ -351,6 +455,9 @@ impl App {
         self.config = None;
         self.form = None;
         self.pending = None;
+        self.finishing = None;
+        self.built = None;
+        self.fail = None;
         self.focus_field = None;
         // 讓還在算的預覽回來時被丟掉
         self.preview_gen += 1;
@@ -459,10 +566,24 @@ impl App {
         let Some(f) = self.form.as_mut() else { return };
         f.round_icon = !f.round_icon;
         self.knob.target = if f.round_icon { 1.0 } else { 0.0 };
-        self.last_tick = Some(Instant::now());
-        if system_reduced_motion() {
+        self.kick();
+        if self.reduced {
             self.knob.settle();
         }
+    }
+
+    /// 有動畫要開始跑了：從靜止開始的第一格不要把閒置的時間算進去。
+    fn kick(&mut self) {
+        self.reduced = system_reduced_motion();
+        if !self.moving {
+            self.last_tick = None;
+            self.moving = true;
+        }
+    }
+
+    /// 要不要一格一格推動畫。
+    pub fn animating(&self) -> bool {
+        self.moving
     }
 
     pub fn use_exe_icon(&mut self) {
@@ -487,8 +608,8 @@ impl App {
         }
     }
 
-    /// 動畫一格。回傳還要不要繼續。
-    pub fn step(&mut self) -> bool {
+    /// 動畫一格（用真的經過的時間）。
+    pub fn step(&mut self) {
         let now = Instant::now();
         // 掉幀時別一次積太大的步
         let dt = self
@@ -496,16 +617,150 @@ impl App {
             .map_or(1.0 / 60.0, |t| (now - t).as_secs_f32())
             .min(0.05);
         self.last_tick = Some(now);
-        self.knob.run(dt, 0.002, false)
+        self.step_dt(dt, now);
     }
 
-    /// 按下「製作安裝檔」：把目前的值組成設定存起來，回傳要印到除錯輸出的一行。
-    /// 真的製作是 039。
-    pub fn request_make(&mut self) -> Option<String> {
-        let made = self.form.as_ref()?.build_config()?;
-        let line = format!("製作安裝檔：版本 {}，{:?}", made.1, made.0);
-        self.pending = Some(made);
-        Some(line)
+    /// 動畫一格，`dt` 秒。測試直接給時間。
+    fn step_dt(&mut self, dt: f32, now: Instant) {
+        let mut moving = self.knob.run(dt, 0.002, self.reduced);
+        if self.page == Page::Working {
+            moving |= self.bar.run(dt, 0.0005, self.reduced);
+            // 背景已經做完：進度條跑到底才換頁，不然小資料夾一閃就過去
+            if self.finishing.is_some() {
+                if self.bar.x >= 0.995 {
+                    if let Some(b) = self.finishing.take() {
+                        self.finish_to_done(b);
+                    }
+                } else {
+                    moving = true;
+                }
+            }
+        }
+        if let Some(t) = self.hint_until {
+            if now >= t {
+                self.hint_until = None;
+            } else {
+                moving = true;
+            }
+        }
+        self.moving = moving;
+        if !moving {
+            self.last_tick = None;
+        }
+    }
+
+    // ---------- 製作 ----------
+
+    /// 按「製作安裝檔」：組出設定，再算存檔對話框的預設檔名和資料夾。欄位不合格回 `None`。
+    /// 預設資料夾：設定檔來的用設定檔所在資料夾，不然用來源資料夾的上一層。
+    pub fn prepare_make(&self) -> Option<MakeRequest> {
+        let (config, version) = self.form.as_ref()?.build_config()?;
+        let dir = match &self.config {
+            Some((p, _)) => p.parent(),
+            None => config.source.parent(),
+        }
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+        Some(MakeRequest {
+            file_name: builder::default_output_name(&config.name, &version),
+            config,
+            version,
+            dir,
+        })
+    }
+
+    /// 選好存哪裡了：換到製作中頁。
+    pub fn begin_build(&mut self, config: BuildConfig, version: String) {
+        self.pending = Some((config, version));
+        self.page = Page::Working;
+        self.error = None;
+        self.bar = Spring::new(0.0, 0.3, 1.0);
+        self.bytes = (0, 0);
+        self.hint_until = None;
+        self.finishing = None;
+        self.built = None;
+        self.fail = None;
+        self.hover = None;
+        self.pressed = None;
+        self.focus_field = None;
+    }
+
+    /// 背景回報進度。
+    pub fn progress(&mut self, done: u64, total: u64) {
+        if self.page != Page::Working {
+            return;
+        }
+        self.bytes = (done, total);
+        self.bar.target = if total == 0 {
+            0.0
+        } else {
+            (done as f32 / total as f32).clamp(0.0, 1.0)
+        };
+        self.kick();
+        if self.reduced {
+            self.bar.settle();
+        }
+    }
+
+    /// 背景做完了。失敗馬上換頁；成功等進度條跑到底再換。
+    pub fn build_finished(&mut self, result: MakeResult) {
+        if self.page != Page::Working {
+            return;
+        }
+        match result {
+            Err(msg) => {
+                self.fail = Some(msg);
+                self.page = Page::Failed;
+                self.hover = None;
+                self.pressed = None;
+            }
+            Ok(b) => {
+                self.finishing = Some(b);
+                self.bar.target = 1.0;
+                self.kick();
+            }
+        }
+    }
+
+    fn finish_to_done(&mut self, b: Built) {
+        self.built = Some(b);
+        self.page = Page::Done;
+        self.hover = None;
+        self.pressed = None;
+    }
+
+    /// 製作中按了關閉：不關，顯示提示。回傳要不要擋掉這次關閉。
+    pub fn block_close(&mut self) -> bool {
+        if self.page != Page::Working {
+            return false;
+        }
+        self.hint_until = Some(Instant::now() + std::time::Duration::from_secs(2));
+        self.kick();
+        true
+    }
+
+    /// 失敗頁按「返回」：回填資料頁，欄位都還在。
+    pub fn back(&mut self) {
+        self.page = Page::Form;
+        self.fail = None;
+        self.hover = None;
+        self.pressed = None;
+    }
+
+    /// 做好的安裝檔路徑（完成頁的「在檔案總管中顯示」用）。
+    pub fn built_path(&self) -> Option<PathBuf> {
+        self.built.as_ref().map(|b| b.out.clone())
+    }
+
+    /// 現在這一頁的主要按鈕（按 Enter 等於按它）。
+    pub fn primary(&self) -> Option<Hit> {
+        match self.page {
+            Page::Empty => Some(Hit::PickFolder),
+            Page::Form => Some(Hit::Make),
+            Page::Done => Some(Hit::Reveal),
+            Page::Failed => Some(Hit::Back),
+            Page::Loading | Page::Working => None,
+        }
     }
 
     fn theme(&self) -> Theme {
@@ -614,7 +869,98 @@ impl App {
                         self.draw_form(g, fonts, form, &button);
                     }
                 }
+                Page::Working => {
+                    self.draw_icon(g, work_icon_rect(), &t);
+                    let title = self
+                        .pending
+                        .as_ref()
+                        .map(|(c, v)| format!("正在製作 {} {}", c.name.trim(), v))
+                        .unwrap_or_default();
+                    draw_text(&title, &fonts.title, work_title_rect(), t.text);
+                    let bar = bar_rect();
+                    rt.FillRoundedRectangle(&rounded(bar, 3.0), color(t.track));
+                    let w = (bar.right - bar.left) * self.bar.x.clamp(0.0, 1.0);
+                    if w >= 1.0 {
+                        let fill = rect(bar.left, bar.top, bar.left + w, bar.bottom);
+                        rt.FillRoundedRectangle(
+                            &rounded(fill, 3.0f32.min(w / 2.0)),
+                            color(t.accent),
+                        );
+                    }
+                    // builder 的總量是讀兩遍來源（算雜湊、再寫進去），直接顯示會是資料夾的兩倍，
+                    // 使用者看不懂；照比例換回資料夾大小
+                    let (done, total) = self.bytes;
+                    let (done, total) = match &self.source {
+                        Some(scan) if total > 0 => (
+                            (done as u128 * scan.total_bytes as u128 / total as u128) as u64,
+                            scan.total_bytes,
+                        ),
+                        _ => (done, total),
+                    };
+                    draw_text(
+                        &format!("已處理 {}／{}", format_size(done), format_size(total)),
+                        &fonts.body,
+                        bytes_rect(),
+                        t.sub,
+                    );
+                    if self.hint_until.is_some() {
+                        draw_text("做完才能關閉", &fonts.body, close_hint_rect(), t.orange);
+                    }
+                }
+                Page::Done => {
+                    self.draw_icon(g, work_icon_rect(), &t);
+                    draw_text("安裝檔做好了", &fonts.title, work_title_rect(), t.text);
+                    if let Some(b) = &self.built {
+                        let file = b
+                            .out
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        draw_text(&file, &fonts.body, done_file_rect(), t.text);
+                        draw_text(&format_size(b.size), &fonts.body, done_size_rect(), t.sub);
+                        if let Some(n) = &b.note {
+                            draw_text(n, &fonts.error, done_note_rect(), t.orange);
+                        }
+                    }
+                    button(Hit::Again, "再做一個", false);
+                    button(Hit::Reveal, "在檔案總管中顯示", true);
+                }
+                Page::Failed => {
+                    draw_text("沒有做出安裝檔", &fonts.title, title_rect(), t.text);
+                    if let Some(m) = &self.fail {
+                        draw_text(m, &fonts.error, fail_msg_rect(), t.text);
+                    }
+                    button(Hit::Back, "返回", true);
+                }
             }
+        }
+    }
+
+    /// 畫預覽的圖示（沒算好之前先留空）。
+    fn draw_icon(&self, g: &Gfx, r: D2D_RECT_F, t: &Theme) {
+        match &g.icon {
+            // SAFETY: 一般 COM 呼叫
+            Some(bmp) => unsafe {
+                g.rt.DrawBitmap(
+                    bmp,
+                    Some(&r),
+                    1.0,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            },
+            // SAFETY: 一般 COM 呼叫
+            None => unsafe {
+                g.brush.SetColor(&t.track);
+                g.rt.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: r,
+                        radiusX: 20.0,
+                        radiusY: 20.0,
+                    },
+                    &g.brush,
+                );
+            },
         }
     }
 
@@ -648,22 +994,7 @@ impl App {
         };
 
         // 圖示預覽（沒算好之前先留空）
-        match &g.icon {
-            // SAFETY: 一般 COM 呼叫
-            Some(bmp) => unsafe {
-                rt.DrawBitmap(
-                    bmp,
-                    Some(&preview_rect()),
-                    1.0,
-                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                    None,
-                );
-            },
-            // SAFETY: 一般 COM 呼叫
-            None => unsafe {
-                rt.FillRoundedRectangle(&rounded(preview_rect(), 20.0), color(t.track));
-            },
-        }
+        self.draw_icon(g, preview_rect(), &t);
         let note = match &self.preview {
             Preview::NoIcon => Some(if form.icon == IconSource::None {
                 "沒有圖示"
@@ -1075,5 +1406,174 @@ mod tests {
         assert!(app.form.as_ref().unwrap().id.touched);
         assert!(!app.user_typed(2, "Other"));
         assert_eq!(app.field_text(3), "org.x.app");
+    }
+
+    /// 一個有表單的 App（假的掃描結果）。
+    fn app_with_form() -> App {
+        use builder::ScanFile;
+        let scan = builder::Scan {
+            source: PathBuf::from("Nope").join("app"),
+            files: vec![ScanFile {
+                path: "App.exe".into(),
+                size: 1,
+            }],
+            total_bytes: 1,
+            exes: vec!["App.exe".into()],
+        };
+        let mut app = App::new(96.0, false);
+        app.finish_loading(Loaded {
+            result: Ok((scan, None)),
+        });
+        app
+    }
+
+    fn made(name: &str) -> Built {
+        Built {
+            out: PathBuf::from("Out").join(name),
+            size: 5,
+            note: None,
+        }
+    }
+
+    #[test]
+    fn 做好了和失敗頁的版面在視窗內且不壓到字() {
+        let window = rect(0.0, 0.0, W, H);
+        let texts = [
+            ("標題", work_title_rect()),
+            ("檔名", done_file_rect()),
+            ("大小", done_size_rect()),
+            ("提醒", done_note_rect()),
+        ];
+        for page in [Page::Done, Page::Failed] {
+            for (hit, r) in layout(page) {
+                assert!(
+                    r.left >= window.left
+                        && r.right <= window.right
+                        && r.top >= window.top
+                        && r.bottom <= window.bottom,
+                    "{hit:?} 超出視窗"
+                );
+                if page == Page::Done {
+                    for (n, t) in &texts {
+                        assert!(!overlap(&r, t), "{hit:?} 壓到{n}");
+                    }
+                } else {
+                    assert!(!overlap(&r, &fail_msg_rect()));
+                    assert!(!overlap(&r, &title_rect()));
+                }
+            }
+        }
+        // 製作中頁的字不互相壓
+        let work = [
+            work_icon_rect(),
+            work_title_rect(),
+            bar_rect(),
+            bytes_rect(),
+            close_hint_rect(),
+        ];
+        for (i, a) in work.iter().enumerate() {
+            assert!(a.bottom <= H);
+            for b in &work[i + 1..] {
+                assert!(!overlap(a, b));
+            }
+        }
+        assert!(!overlap(&done_note_rect(), &layout(Page::Done)[0].1));
+    }
+
+    #[test]
+    fn 預設存檔位置_設定檔來的用設定檔旁邊_不然用來源的上一層() {
+        let mut app = app_with_form();
+        let f = app.form.as_mut().unwrap();
+        f.version = "1.2".into();
+        f.id.user_edit("com.x.app");
+        let req = app.prepare_make().unwrap();
+        assert_eq!(req.file_name, "App 1.2 安裝檔.exe");
+        assert_eq!(req.dir, PathBuf::from("Nope"));
+        // 有設定檔：用設定檔所在的資料夾
+        let cfg_path = PathBuf::from("Cfg").join("a.dew.json");
+        app.config = Some((cfg_path, req.config.clone()));
+        assert_eq!(app.prepare_make().unwrap().dir, PathBuf::from("Cfg"));
+    }
+
+    #[test]
+    fn 製作中_進度條追上進度_做完等跑到底才換頁() {
+        let mut app = app_with_form();
+        app.form.as_mut().unwrap().version = "1.0".into();
+        app.form.as_mut().unwrap().id.user_edit("com.x.app");
+        let req = app.prepare_make().unwrap();
+        app.begin_build(req.config, req.version);
+        assert_eq!(app.page, Page::Working);
+        assert!(app.hit(300.0, 300.0).is_none());
+        let t0 = Instant::now();
+        app.progress(50, 100);
+        app.reduced = false;
+        assert!(app.animating());
+        // 進度條追到一半附近，還沒到
+        for _ in 0..120 {
+            app.step_dt(1.0 / 60.0, t0);
+        }
+        assert!((app.bar.x - 0.5).abs() < 0.01, "{}", app.bar.x);
+        // 背景做完：不馬上換頁，進度條跑到底才換
+        app.build_finished(Ok(made("x.exe")));
+        assert_eq!(app.page, Page::Working);
+        let mut frames = 0;
+        while app.page == Page::Working && frames < 600 {
+            app.step_dt(1.0 / 60.0, t0);
+            frames += 1;
+        }
+        assert_eq!(app.page, Page::Done);
+        assert!(app.built_path().is_some());
+        app.step_dt(1.0 / 60.0, t0);
+        assert!(!app.animating(), "換頁後動畫停下來");
+    }
+
+    #[test]
+    fn 失敗馬上換頁_返回後欄位還在() {
+        let mut app = app_with_form();
+        app.form.as_mut().unwrap().version = "1.0".into();
+        app.form.as_mut().unwrap().id.user_edit("com.x.app");
+        app.form.as_mut().unwrap().set_name("My Name");
+        let req = app.prepare_make().unwrap();
+        app.begin_build(req.config, req.version);
+        app.build_finished(Err("壞了".into()));
+        assert_eq!(app.page, Page::Failed);
+        assert_eq!(app.fail.as_deref(), Some("壞了"));
+        app.back();
+        assert_eq!(app.page, Page::Form);
+        assert_eq!(app.field_text(0), "My Name");
+        assert_eq!(app.field_text(3), "com.x.app");
+        assert!(app.prepare_make().is_some());
+    }
+
+    #[test]
+    fn 製作中按關閉會擋住並顯示提示兩秒() {
+        let mut app = app_with_form();
+        assert!(!app.block_close(), "不是製作中不擋");
+        app.form.as_mut().unwrap().version = "1.0".into();
+        app.form.as_mut().unwrap().id.user_edit("com.x.app");
+        let req = app.prepare_make().unwrap();
+        app.begin_build(req.config, req.version);
+        assert!(app.block_close());
+        assert!(app.hint_until.is_some());
+        assert!(app.animating());
+        // 兩秒後提示收掉、動畫停
+        let later = Instant::now() + std::time::Duration::from_secs(3);
+        app.step_dt(1.0 / 60.0, later);
+        assert!(app.hint_until.is_none());
+        assert!(!app.animating());
+    }
+
+    #[test]
+    fn 主要按鈕和接不接拖放() {
+        let mut app = app_with_form();
+        assert_eq!(app.primary(), Some(Hit::Make));
+        assert!(app.accepts_input());
+        app.page = Page::Working;
+        assert_eq!(app.primary(), None);
+        assert!(!app.accepts_input());
+        app.page = Page::Done;
+        assert_eq!(app.primary(), Some(Hit::Reveal));
+        app.page = Page::Failed;
+        assert_eq!(app.primary(), Some(Hit::Back));
     }
 }

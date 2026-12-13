@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -13,31 +14,39 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::System::Com::*;
-use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Controls::{EM_SETSEL, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, SIID_APPLICATION,
+    DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ILFree, SHOpenFolderAndSelectItems,
+    SHParseDisplayName, SIID_APPLICATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 
 use crate::dialog;
+use crate::make;
 use crate::view::{
-    App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, Page, PreviewSource, W, edit_rect, field_box,
+    App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, W, edit_rect,
+    field_box,
 };
 use ui::color::{DARK, LIGHT};
 use ui::image;
 use ui::product::PRODUCT_NAME;
-use ui::system::system_dark;
+use ui::system::{ms_since_process_start, system_dark};
 
 /// 背景掃描做完，結果放在 [`INBOX`]。
 const WM_LOADED: u32 = WM_APP + 1;
 /// 背景算好圖示預覽，結果放在 [`ICON_INBOX`]。
 const WM_ICON: u32 = WM_APP + 2;
-const TIMER_ANIM: usize = 1;
+/// 背景回報製作進度，數字放在 [`PROG_DONE`]、[`PROG_TOTAL`]。
+const WM_PROGRESS: u32 = WM_APP + 3;
+/// 背景做完了，結果放在 [`BUILT_INBOX`]。
+const WM_BUILT: u32 = WM_APP + 4;
+/// 動畫中一格從開始算起，最多花多久處理訊息（ms）。照空殼的做法：剩下的留到下一格。
+const MSG_BUDGET_MS: f64 = 2.5;
 /// 打字欄位的控制項 ID 從這個開始（名稱、版本、發行者、可讀 ID）。
 const EDIT_ID: usize = 100;
 const EDIT_COUNT: usize = 4;
@@ -50,6 +59,12 @@ static INBOX: Mutex<Option<Loaded>> = Mutex::new(None);
 type IconResult = (u64, std::result::Result<Option<Vec<u8>>, String>);
 /// 只留最新一次要的；舊的比較慢算完也不會蓋掉新的。
 static ICON_INBOX: Mutex<Option<IconResult>> = Mutex::new(None);
+
+/// 製作進度（已處理和全部的位元組）。回報的訊息只負責叫醒視窗，數字從這裡讀。
+static PROG_DONE: AtomicU64 = AtomicU64::new(0);
+static PROG_TOTAL: AtomicU64 = AtomicU64::new(0);
+/// 製作的結果。一次只會有一個製作，所以最多一份。
+static BUILT_INBOX: Mutex<Option<MakeResult>> = Mutex::new(None);
 
 // ---------- 共用資源 ----------
 
@@ -66,6 +81,8 @@ struct Res {
     first_frame: bool,
     /// 命令列強制了深淺色就不跟系統
     forced_dark: Option<bool>,
+    /// 手測用：按下製作時不問、直接存在這個路徑
+    test_out: Option<PathBuf>,
 }
 
 thread_local! {
@@ -436,10 +453,178 @@ fn sync_edits(hwnd: HWND) {
 
 // ---------- 動作 ----------
 
-fn start_anim(hwnd: HWND) {
-    // SAFETY: 本視窗；重複設定同一個計時器只會重設間隔
+/// 製作安裝檔：問存在哪裡（手測可以用 `--out` 跳過），換到製作中頁，開背景執行緒做。
+fn make_installer(hwnd: HWND) {
+    let Some(Some(req)) = with_app(|a| a.prepare_make()) else {
+        return;
+    };
+    let test_out = with_res(|r| r.test_out.clone()).flatten();
+    let Some(out) = test_out.or_else(|| dialog::pick_save(hwnd, &req.file_name, &req.dir)) else {
+        return;
+    };
+    let out = std::path::absolute(&out).unwrap_or(out);
+    with_app(|a| a.begin_build(req.config.clone(), req.version.clone()));
+    // 輸入框要藏起來（有焦點的先移走）
+    place_edits(hwnd);
+    invalidate(hwnd);
+
+    PROG_DONE.store(0, Ordering::Relaxed);
+    PROG_TOTAL.store(0, Ordering::Relaxed);
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let post = |msg: u32| {
+            // SAFETY: 視窗已經關掉的話 PostMessage 只會失敗，不會出事
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd_raw as _)), msg, WPARAM(0), LPARAM(0));
+            }
+        };
+        // 跟上次送的差不到 0.5% 就不送，免得訊息塞滿
+        let mut last_sent = -1.0f64;
+        let result = make::run(
+            &req.config,
+            &req.version,
+            &out,
+            &make::stub_path(),
+            &mut |p| {
+                PROG_DONE.store(p.done_bytes, Ordering::Relaxed);
+                PROG_TOTAL.store(p.total_bytes, Ordering::Relaxed);
+                let frac = if p.total_bytes == 0 {
+                    0.0
+                } else {
+                    p.done_bytes as f64 / p.total_bytes as f64
+                };
+                if frac - last_sent >= 0.005 || (frac >= 1.0 && last_sent < 1.0) {
+                    last_sent = frac;
+                    post(WM_PROGRESS);
+                }
+            },
+        );
+        if let Ok(mut slot) = BUILT_INBOX.lock() {
+            *slot = Some(result);
+        }
+        post(WM_BUILT);
+    });
+}
+
+/// 在檔案總管打開資料夾並選取這個檔案。
+fn reveal(path: &Path) {
+    let wide = HSTRING::from(path.as_os_str());
+    let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+    // SAFETY: wide 活到呼叫結束；pidl 是系統配的，用完 ILFree
     unsafe {
-        SetTimer(Some(hwnd), TIMER_ANIM, 16, None);
+        if SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None).is_ok()
+            && !pidl.is_null()
+        {
+            let _ = SHOpenFolderAndSelectItems(pidl, None, 0);
+            ILFree(Some(pidl));
+        }
+    }
+}
+
+/// 點到或按鍵觸發的動作。對話框和選單開著時會處理訊息，所以呼叫時不能借著狀態。
+fn do_action(hwnd: HWND, hit: Hit) {
+    match hit {
+        Hit::PickFolder => {
+            if let Some(path) = dialog::pick_folder(hwnd) {
+                begin(hwnd, path);
+            }
+        }
+        Hit::Round => {
+            with_app(|a| a.toggle_round());
+            request_preview(hwnd);
+        }
+        Hit::IconPng => {
+            if let Some(path) = dialog::pick_png(hwnd) {
+                with_app(|a| a.set_png_icon(&path));
+                request_preview(hwnd);
+            }
+        }
+        Hit::IconExe => {
+            with_app(|a| a.use_exe_icon());
+            request_preview(hwnd);
+        }
+        Hit::MainExe => pick_main(hwnd),
+        Hit::Make => make_installer(hwnd),
+        Hit::Reset | Hit::Again => {
+            with_app(|a| a.reset());
+            place_edits(hwnd);
+        }
+        Hit::Reveal => {
+            if let Some(path) = with_app(|a| a.built_path()).flatten() {
+                reveal(&path);
+            }
+        }
+        Hit::Back => {
+            with_app(|a| a.back());
+            place_edits(hwnd);
+        }
+    }
+    invalidate(hwnd);
+}
+
+/// 鍵盤：Tab 在輸入框之間換、Enter 等於按主要按鈕、Esc 在完成頁等於「再做一個」。
+/// 輸入框會自己吃掉這些鍵，所以在訊息送出去之前先看。回傳 `true` 就是處理掉了。
+fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN {
+        return false;
+    }
+    let key = VIRTUAL_KEY(msg.wParam.0 as u16);
+    if !matches!(key, VK_TAB | VK_RETURN | VK_ESCAPE) {
+        return false;
+    }
+    let Some(edits) = with_res(|r| r.edits) else {
+        return false;
+    };
+    // 只管自己的視窗和上面的輸入框
+    if msg.hwnd != hwnd && !edits.contains(&msg.hwnd) {
+        return false;
+    }
+    // SAFETY: 讀按鍵狀態
+    let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 };
+    if down(VK_CONTROL) || down(VK_MENU) {
+        return false;
+    }
+    let in_edit = edits.contains(&msg.hwnd);
+    let Some(page) = with_app(|a| a.page) else {
+        return false;
+    };
+    match key {
+        VK_TAB => {
+            if page != Page::Form {
+                return false;
+            }
+            let n = edits.len();
+            // SAFETY: 取得目前焦點
+            let focus = unsafe { GetFocus() };
+            let next = match edits.iter().position(|e| *e == focus) {
+                Some(i) if down(VK_SHIFT) => (i + n - 1) % n,
+                Some(i) => (i + 1) % n,
+                None if down(VK_SHIFT) => n - 1,
+                None => 0,
+            };
+            // SAFETY: 都是本視窗的輸入框；換過去順便全選，打字會直接蓋掉
+            unsafe {
+                let _ = SetFocus(Some(edits[next]));
+                SendMessageW(edits[next], EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            }
+            true
+        }
+        VK_RETURN => {
+            let hit = with_app(|a| a.primary().filter(|h| a.enabled(*h))).flatten();
+            if let Some(h) = hit {
+                do_action(hwnd, h);
+            }
+            // 輸入框裡按 Enter 沒事做也不要讓它嗶一聲
+            hit.is_some() || in_edit
+        }
+        _ => {
+            if page == Page::Done {
+                do_action(hwnd, Hit::Again);
+                true
+            } else {
+                false
+            }
+        }
     }
 }
 
@@ -600,41 +785,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let _ = ReleaseCapture();
             }
             invalidate(hwnd);
-            // 對話框和選單開著時會處理訊息，所以以下都要在 with_app 外面做
-            match clicked {
-                Some(Hit::PickFolder) => {
-                    if let Some(path) = dialog::pick_folder(hwnd) {
-                        begin(hwnd, path);
-                    }
-                }
-                Some(Hit::Round) => {
-                    with_app(|a| a.toggle_round());
-                    start_anim(hwnd);
-                    request_preview(hwnd);
-                }
-                Some(Hit::IconPng) => {
-                    if let Some(path) = dialog::pick_png(hwnd) {
-                        with_app(|a| a.set_png_icon(&path));
-                        request_preview(hwnd);
-                    }
-                }
-                Some(Hit::IconExe) => {
-                    with_app(|a| a.use_exe_icon());
-                    request_preview(hwnd);
-                }
-                Some(Hit::MainExe) => pick_main(hwnd),
-                Some(Hit::Make) => {
-                    // 真的製作是 039；這裡只把組好的設定印到除錯輸出
-                    if let Some(line) = with_app(|a| a.request_make()).flatten() {
-                        // SAFETY: 字串活到呼叫結束
-                        unsafe { OutputDebugStringW(&HSTRING::from(format!("{line}\n"))) };
-                    }
-                }
-                Some(Hit::Reset) => {
-                    with_app(|a| a.reset());
-                    place_edits(hwnd);
-                }
-                None => {}
+            // 對話框和選單開著時會處理訊息，所以要在 with_app 外面做
+            if let Some(hit) = clicked {
+                do_action(hwnd, hit);
             }
             invalidate(hwnd);
             LRESULT(0)
@@ -674,16 +827,30 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             invalidate(hwnd);
             LRESULT(0)
         }
-        WM_TIMER if wp.0 == TIMER_ANIM => {
-            let more = with_app(|a| a.step()).unwrap_or(false);
-            if !more {
-                // SAFETY: 本視窗的計時器
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_ANIM);
-                }
+        WM_PROGRESS => {
+            let (done, total) = (
+                PROG_DONE.load(Ordering::Relaxed),
+                PROG_TOTAL.load(Ordering::Relaxed),
+            );
+            with_app(|a| a.progress(done, total));
+            LRESULT(0)
+        }
+        WM_BUILT => {
+            let result = BUILT_INBOX.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(r) = result {
+                with_app(|a| a.build_finished(r));
             }
             invalidate(hwnd);
             LRESULT(0)
+        }
+        // 製作中不能關：硬關會留下沒做完的暫存檔
+        WM_CLOSE => {
+            if with_app(|a| a.block_close()).unwrap_or(false) {
+                invalidate(hwnd);
+                return LRESULT(0);
+            }
+            // SAFETY: 其他處理交給系統
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_COMMAND => {
             let id = wp.0 & 0xffff;
@@ -783,14 +950,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 }
 
 /// 開視窗、跑到使用者關掉為止。`dark` 是命令列強制的深淺色，`None` 就跟系統；
-/// `open` 是手測用的，開起來就當作這個路徑被拖進來。
-pub fn run(dark: Option<bool>, open: Option<PathBuf>) -> Result<()> {
+/// `open` 是手測用的，開起來就當作這個路徑被拖進來；`out` 也是手測用的，按下製作時不跳存檔對話框。
+pub fn run(dark: Option<bool>, open: Option<PathBuf>, out: Option<PathBuf>) -> Result<()> {
     // SAFETY: 一般的行程設定和 COM 初始化
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
-    let ran = run_inner(dark, open);
+    let ran = run_inner(dark, open, out);
     // 先放掉所有 COM 物件，再收掉 COM
     APP.with(|a| a.borrow_mut().take());
     if let Some(r) = RES.with(|r| r.borrow_mut().take()) {
@@ -811,7 +978,11 @@ pub fn run(dark: Option<bool>, open: Option<PathBuf>) -> Result<()> {
     ran
 }
 
-fn run_inner(forced_dark: Option<bool>, open: Option<PathBuf>) -> Result<()> {
+fn run_inner(
+    forced_dark: Option<bool>,
+    open: Option<PathBuf>,
+    test_out: Option<PathBuf>,
+) -> Result<()> {
     // SAFETY: 以下都是建立視窗、COM 物件的一般呼叫
     unsafe {
         let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -915,6 +1086,7 @@ fn run_inner(forced_dark: Option<bool>, open: Option<PathBuf>) -> Result<()> {
                 font_dpi: real_dpi as f32,
                 first_frame: true,
                 forced_dark,
+                test_out,
             })
         });
         apply_theme(dark);
@@ -932,9 +1104,39 @@ fn run_inner(forced_dark: Option<bool>, open: Option<PathBuf>) -> Result<()> {
         }
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        loop {
+            if with_app(|a| a.animating()).unwrap_or(false) {
+                // 有動畫時一格一格推：螢幕剛更新完就算、就畫，再用等下一次更新的空檔處理訊息
+                // （做法照空殼 window.rs；不用計時器，不然會跟螢幕更新對不齊而卡）
+                let tf = ms_since_process_start();
+                with_app(|a| a.step());
+                render(hwnd);
+                // 自己畫完了，不用再叫系統送一次 WM_PAINT
+                let _ = ValidateRect(Some(hwnd), None);
+                let mut n = 0;
+                while (n == 0 || ms_since_process_start() - tf < MSG_BUDGET_MS)
+                    && PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool()
+                {
+                    if msg.message == WM_QUIT {
+                        return Ok(());
+                    }
+                    if !handle_key(hwnd, &msg) {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    n += 1;
+                }
+                // 用 CPU 畫時 EndDraw 不等螢幕更新，自己等，一格對齊一次
+                let _ = DwmFlush();
+            } else {
+                if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    break;
+                }
+                if !handle_key(hwnd, &msg) {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
         }
     }
     Ok(())

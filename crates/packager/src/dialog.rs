@@ -1,15 +1,17 @@
 //! 系統的「選取資料夾」對話框。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IBindCtx,
+};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
-    SIGDN_FILESYSPATH,
+    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileOpenDialog,
+    IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
 };
-use windows::core::w;
+use windows::core::{HSTRING, PCWSTR, w};
 
 /// 讓使用者選一個資料夾。取消或失敗回 `None`。
 /// 對話框開著時會處理訊息，所以呼叫時不能借著視窗的狀態。
@@ -41,6 +43,37 @@ pub fn pick_png(owner: HWND) -> Option<PathBuf> {
             .ok()?;
         d.SetFileTypes(&filter).ok()?;
         d.SetTitle(w!("選擇圖示")).ok()?;
+        d.Show(Some(owner)).ok()?;
+        result_path(&d.GetResult().ok()?)
+    }
+}
+
+/// 讓使用者選安裝檔存在哪裡。預設檔名是 `name`，預設資料夾是 `dir`（不存在就用系統預設的）。
+/// 取消或失敗回 `None`。覆蓋同名檔案前系統對話框會自己問。
+/// 對話框開著時會處理訊息，所以呼叫時不能借著視窗的狀態。
+pub fn pick_save(owner: HWND, name: &str, dir: &Path) -> Option<PathBuf> {
+    let filter = [COMDLG_FILTERSPEC {
+        pszName: w!("應用程式"),
+        pszSpec: w!("*.exe"),
+    }];
+    let name = HSTRING::from(name);
+    let dir = HSTRING::from(dir.as_os_str());
+    // SAFETY: 一般 COM 呼叫；篩選條件和標題字串是靜態的，name、dir 活到函式結束
+    unsafe {
+        let d: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        d.SetOptions(d.GetOptions().ok()? | FOS_FORCEFILESYSTEM)
+            .ok()?;
+        d.SetFileTypes(&filter).ok()?;
+        d.SetDefaultExtension(w!("exe")).ok()?;
+        d.SetFileName(PCWSTR(name.as_ptr())).ok()?;
+        d.SetTitle(w!("儲存安裝檔")).ok()?;
+        // 預設資料夾找不到就算了，交給系統
+        if let Ok(item) =
+            SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(dir.as_ptr()), None::<&IBindCtx>)
+        {
+            let _ = d.SetFolder(&item);
+        }
         d.Show(Some(owner)).ok()?;
         result_path(&d.GetResult().ok()?)
     }
