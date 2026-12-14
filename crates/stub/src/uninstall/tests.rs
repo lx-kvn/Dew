@@ -115,6 +115,24 @@ fn 有程式開著檔案_什麼都不動_結束後再拆會拆乾淨() {
 }
 
 #[test]
+fn 倒數前先查_只問不動_查得到開著的程式() {
+    let (s, before) = installed();
+    let after_install = look(&s);
+    let journal = journal_of(&s);
+    assert!(in_use_now(&journal).is_empty(), "沒人開著就是空的");
+    let locked = lock(&s.dir.join("sub").join("b.txt"));
+    assert!(!in_use_now(&journal).is_empty(), "要說是哪個程式");
+    drop(locked);
+    assert_eq!(look(&s), after_install, "只問，什麼都不能動");
+    assert!(
+        in_use_now(&s.dir.join("沒有這個日誌.jsonl")).is_empty(),
+        "讀不到就當沒有"
+    );
+    go(&s).unwrap();
+    assert_gone(&s, &before);
+}
+
+#[test]
 fn 被改過的檔案開著_也算正在使用() {
     // 要比對內容才知道該不該留，別人獨佔開著連比對都打不開，所以一樣先擋。
     let (s, _) = installed();

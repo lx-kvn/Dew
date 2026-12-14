@@ -862,6 +862,27 @@ impl Worker for UninstallWorker {
         }
     }
 
+    fn check(&mut self, notify: Notifier) {
+        let journal = self.journal.clone();
+        let log = self.log.clone();
+        // 開不起來就算了：倒數完真的拆時核心還會再查
+        let _ = thread::Builder::new()
+            .name("in-use-check".into())
+            .spawn(move || {
+                let names = uninstall::in_use_now(&journal);
+                if names.is_empty() {
+                    return;
+                }
+                if let Ok(mut l) = log.lock() {
+                    l.push(format!(
+                        "倒數前就查到正在執行：{}，沒有開始拆",
+                        names.join("、")
+                    ));
+                }
+                notify.in_use(names);
+            });
+    }
+
     fn show_folder(&mut self) {
         // SAFETY: 字串在呼叫期間都活著；沒有擁有者視窗。
         unsafe {

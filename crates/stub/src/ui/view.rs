@@ -24,6 +24,9 @@ const HOME: (f32, f32) = (150.0, 196.0);
 const TARGET: (f32, f32) = (450.0, 196.0);
 /// 關閉放右上角：Windows 的使用者習慣在那裡找關閉（熟悉感優先於照搬 macOS）
 const CLOSE: (f32, f32) = (W - 28.0, 28.0);
+/// 只有最上面這一條可以拖動視窗，像標題列（2026-12-14 使用者要求；原本空白處都能拖）。
+/// 高度跟關閉鈕對稱：關閉鈕中心離上緣 28，這條就是 56
+const DRAG_BAR: f32 = 56.0;
 /// 命中判定往外撐幾 px（舊專案的值）。
 const HIT_TOLERANCE: f32 = 25.0;
 /// 靠近目的地時被拉過去（舊專案的值）。
@@ -269,11 +272,16 @@ fn btn(label: &str, act: Act, primary: bool) -> Btn {
     }
 }
 
+/// 倒數前檢查的結果放的地方：（第幾次倒數，開著的程式名稱）。檢查的執行緒放好才送訊息。
+pub type InUseSlot = Arc<Mutex<Option<(u32, Vec<String>)>>>;
+
 /// 畫面要請呼叫的人做的事（畫面自己不開東西、不動檔案）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     /// 圖示被收下了：開始安裝／解除安裝
     Start,
+    /// 解除安裝的圖示被收下、倒數剛開始：先查有沒有程式開著要刪的檔案（帶這次倒數的編號）
+    Check(u32),
     /// 安裝中按了關閉：取消並還原
     Cancel,
     /// 按了「開啟」
@@ -308,8 +316,12 @@ pub struct App {
     cancelling: bool,
     /// Worker 執行緒放結果的地方，放好才送 `WM_DONE`。
     pub inbox: Arc<Mutex<Option<Outcome>>>,
+    /// 倒數前檢查的結果，放好才送 `WM_IN_USE`。
+    pub busy: InUseSlot,
     /// 收到的結果，`run` 結束時傳回去。
     pub result: Option<Outcome>,
+    /// 第幾次倒數。每次開始倒數、按復原都加一，舊的倒數查到的結果就認得出來、不理它
+    check_gen: u32,
 }
 
 impl App {
@@ -343,7 +355,9 @@ impl App {
             working: false,
             cancelling: false,
             inbox: Arc::new(Mutex::new(None)),
+            busy: Arc::new(Mutex::new(None)),
             result: None,
+            check_gen: 0,
         };
         if mode == Mode::Install && app.s.already_installed {
             app.page = Page::Info(app.blocked_info());
@@ -720,6 +734,27 @@ impl App {
         }
     }
 
+    /// 倒數前的檢查查到有程式開著要刪的檔案。還在同一次倒數裡才算：停掉倒數、不開始拆，
+    /// 圖示收完就換到「正在執行」頁。倒數已經結束（真的開始拆了，核心會自己再查）、
+    /// 按過復原、或是舊的倒數查到的，都不理。
+    pub fn in_use_found(&mut self, check: u32, names: Vec<String>) {
+        if check != self.check_gen || names.is_empty() || self.working {
+            return;
+        }
+        let Page::Drag(d) = &mut self.page else {
+            return;
+        };
+        if d.grace.is_none() || d.done.is_some() {
+            return;
+        }
+        d.grace = None;
+        let o = Outcome::UninstallInUse(names);
+        self.result = Some(o.clone());
+        d.done = Some(o);
+        self.focus = None;
+        self.last_tick = Instant::now();
+    }
+
     pub fn work_done(&mut self, o: Outcome) {
         self.working = false;
         self.result = Some(o.clone());
@@ -779,6 +814,9 @@ impl App {
             d.bar.x = 0.0;
             d.bar.v = 0.0;
             d.bar.target = 0.0;
+            // 倒數的同時先查有沒有程式開著：開著就馬上講，不要讓人白等 4 秒（2026-12-14 使用者回報）
+            self.check_gen = self.check_gen.wrapping_add(1);
+            self.actions.push(Action::Check(self.check_gen));
         } else {
             self.working = true;
             self.actions.push(Action::Start);
@@ -795,6 +833,8 @@ impl App {
             return;
         }
         d.grace = None;
+        // 這次倒數查到的結果不要了
+        self.check_gen = self.check_gen.wrapping_add(1);
         // 收下的反過來：從目的地出發、淡入、縮放回 1，彈簧跟放開滑鼠彈回原位同一套
         d.phase = Phase::Returning;
         d.absorbed = false;
@@ -891,6 +931,11 @@ impl App {
                 Hit::None
             }
         }
+    }
+
+    /// 按在這裡要不要交給系統拖動視窗：最上面那一條、而且沒按在任何東西上。
+    pub fn drags_window(&self, x: f32, y: f32) -> bool {
+        y < DRAG_BAR && self.hit(x, y) == Hit::None
     }
 
     pub fn mouse_down(&mut self, x: f32, y: f32) -> bool {
@@ -1900,6 +1945,102 @@ mod grace_tests {
         assert!(a.close_disabled());
         a.request_close();
         assert!(!a.quit);
+    }
+
+    fn checks(a: &App) -> Vec<u32> {
+        a.actions
+            .iter()
+            .filter_map(|x| match x {
+                Action::Check(g) => Some(*g),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn 倒數一開始就先查有沒有程式開著() {
+        let mut a = app(Mode::Uninstall, false);
+        drop_in(&mut a);
+        assert_eq!(checks(&a).len(), 1, "收下的當下就要查");
+        assert_eq!(starts(&a), 0);
+
+        let mut i = app(Mode::Install, false);
+        drop_in(&mut i);
+        assert!(checks(&i).is_empty(), "安裝不用查");
+    }
+
+    #[test]
+    fn 倒數中查到程式開著就不開始而且直接講() {
+        for reduced in [false, true] {
+            let mut a = app(Mode::Uninstall, reduced);
+            drop_in(&mut a);
+            let g = checks(&a)[0];
+            run(&mut a, 0.1);
+            a.in_use_found(g, vec!["Haze".into()]);
+            assert!(drag(&a).grace.is_none(), "倒數停掉");
+            run(&mut a, 1.5);
+            assert!(
+                matches!(&a.page, Page::Info(_)),
+                "不用等滿 4 秒就換頁（reduced={reduced}）"
+            );
+            assert_eq!(a.result, Some(Outcome::UninstallInUse(vec!["Haze".into()])));
+            run(&mut a, 4.0);
+            assert_eq!(starts(&a), 0, "永遠不能開始拆");
+            assert!(!a.working);
+        }
+    }
+
+    #[test]
+    fn 查到沒有程式開著就照常倒數() {
+        let mut a = app(Mode::Uninstall, false);
+        drop_in(&mut a);
+        let g = checks(&a)[0];
+        a.in_use_found(g, Vec::new());
+        run(&mut a, 4.2);
+        assert_eq!(starts(&a), 1);
+    }
+
+    #[test]
+    fn 復原之後或倒數完才回來的結果不理() {
+        // 按了復原：舊的結果不能把再拖一次的倒數停掉
+        let mut a = app(Mode::Uninstall, false);
+        drop_in(&mut a);
+        let old = checks(&a)[0];
+        run(&mut a, 1.0);
+        click_undo(&mut a);
+        run(&mut a, 1.0);
+        a.in_use_found(old, vec!["Haze".into()]);
+        assert_eq!(drag(&a).phase, Phase::Idle);
+        assert!(drag(&a).done.is_none());
+        drop_in(&mut a);
+        a.in_use_found(old, vec!["Haze".into()]);
+        assert!(drag(&a).grace.is_some(), "上一次倒數的結果不算");
+        run(&mut a, 4.2);
+        assert_eq!(starts(&a), 1);
+
+        // 倒數完已經開始拆：交給核心自己查，畫面不能改口
+        let mut b = app(Mode::Uninstall, false);
+        drop_in(&mut b);
+        let g = checks(&b)[0];
+        run(&mut b, 4.2);
+        assert_eq!(starts(&b), 1);
+        b.in_use_found(g, vec!["Haze".into()]);
+        assert!(b.result.is_none());
+        assert!(drag(&b).done.is_none());
+    }
+
+    #[test]
+    fn 只有最上面那條可以拖動視窗() {
+        let a = app(Mode::Install, false);
+        assert!(a.drags_window(W / 2.0, 10.0), "上面中間可以拖");
+        assert!(a.drags_window(20.0, DRAG_BAR - 1.0));
+        assert!(!a.drags_window(CLOSE.0, CLOSE.1), "關閉鈕不是拖動");
+        assert!(
+            !a.drags_window(W / 2.0, DRAG_BAR + 1.0),
+            "下面的空白處不能拖"
+        );
+        assert!(!a.drags_window(W / 2.0, H - 10.0));
+        assert!(!a.drags_window(HOME.0, HOME.1), "圖示是拖圖示，不是拖視窗");
     }
 
     #[test]

@@ -95,6 +95,23 @@ struct Hooks {
     skip_in_use_check: bool,
 }
 
+/// 倒數之前先問一次：有沒有程式開著會被刪的檔案（程式名稱，沒有就空的）。
+///
+/// 只讀日誌、只問 Windows，不碰任何檔案和登錄表。讀不懂日誌或問不到就當沒有，
+/// 交給真的拆時 [`uninstall`] 的檢查（那裡也會擋讀不懂的日誌）。
+pub fn in_use_now(journal_path: &Path) -> Vec<String> {
+    let Ok(runs) = journal::read(journal_path) else {
+        return Vec::new();
+    };
+    let [run] = runs.as_slice() else {
+        return Vec::new();
+    };
+    if !run.committed {
+        return Vec::new();
+    }
+    in_use::who_uses(&files_to_check(run)).unwrap_or_default()
+}
+
 /// 照 `journal` 解除安裝。`journal` 必須是這個程式的解除安裝資料夾裡的日誌。
 pub fn uninstall(env: &Env, journal: &Path) -> Result<UninstallReport, UninstallError> {
     uninstall_with(env, journal, &Hooks::default())

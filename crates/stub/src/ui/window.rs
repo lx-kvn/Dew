@@ -21,13 +21,14 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result};
 
 use super::gfx::{Fonts, Gfx, IconSources};
-use super::view::{Action, App, H, Hit, ICON, W};
+use super::view::{Action, App, H, ICON, InUseSlot, W};
 use super::{Mode, Outcome, Screen, Worker};
 use crate::product::PRODUCT_NAME;
 use ui::system::{ms_since_process_start, system_dark, system_reduced_motion};
 
 const WM_PROGRESS: u32 = WM_APP + 1;
 const WM_DONE: u32 = WM_APP + 2;
+const WM_IN_USE: u32 = WM_APP + 3;
 
 /// 給 `Worker` 的執行緒用的回報管道，可以複製、可以帶到別的執行緒。
 /// 視窗已經關掉時回報不會出事，只是沒人收。
@@ -35,6 +36,10 @@ const WM_DONE: u32 = WM_APP + 2;
 pub struct Notifier {
     hwnd: usize,
     inbox: Arc<Mutex<Option<Outcome>>>,
+    /// 倒數前檢查的結果放這裡：（第幾次倒數，程式名稱）
+    busy: InUseSlot,
+    /// 這個 Notifier 是給第幾次倒數的檢查用的（`Worker::start` 用不到）
+    check: u32,
 }
 
 impl Notifier {
@@ -60,6 +65,18 @@ impl Notifier {
         // SAFETY: 同上
         unsafe {
             let _ = PostMessageW(Some(HWND(self.hwnd as _)), WM_DONE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    /// `Worker::check` 查到有程式開著要刪的檔案時呼叫（沒有就不用呼叫）。
+    /// 畫面還在同一次倒數裡才會停掉倒數、換到「正在執行」頁。
+    pub fn in_use(&self, names: Vec<String>) {
+        if let Ok(mut slot) = self.busy.lock() {
+            *slot = Some((self.check, names));
+        }
+        // SAFETY: 同上
+        unsafe {
+            let _ = PostMessageW(Some(HWND(self.hwnd as _)), WM_IN_USE, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -221,10 +238,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             unsafe {
                 let _ = ScreenToClient(hwnd, &mut pt);
             }
-            let h = with_app(|a| a.hit(pt.x as f32 * 96.0 / a.dpi, pt.y as f32 * 96.0 / a.dpi))
-                .unwrap_or(Hit::None);
-            // 按在空白的地方就是拖動視窗（交給系統，會吸附螢幕邊緣）
-            LRESULT(if h == Hit::None { HTCAPTION } else { HTCLIENT } as isize)
+            let drag = with_app(|a| {
+                a.drags_window(pt.x as f32 * 96.0 / a.dpi, pt.y as f32 * 96.0 / a.dpi)
+            })
+            .unwrap_or(false);
+            // 按在最上面那條的空白處就是拖動視窗（交給系統，會吸附螢幕邊緣）；其他地方不能拖
+            LRESULT(if drag { HTCAPTION } else { HTCLIENT } as isize)
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -349,6 +368,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let outcome = a.inbox.lock().ok().and_then(|mut slot| slot.take());
                 if let Some(o) = outcome {
                     a.work_done(o);
+                }
+            });
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_IN_USE => {
+            with_app(|a| {
+                let found = a.busy.lock().ok().and_then(|mut slot| slot.take());
+                if let Some((check, names)) = found {
+                    a.in_use_found(check, names);
                 }
             });
             invalidate(hwnd);
@@ -516,11 +545,11 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
         );
 
-        let inbox = {
+        let (inbox, busy) = {
             let app = App::new(real_dpi, dw, fonts, screen, dark, reduced);
-            let inbox = app.inbox.clone();
+            let slots = (app.inbox.clone(), app.busy.clone());
             APP.with(|a| *a.borrow_mut() = Some(app));
-            inbox
+            slots
         };
         RES.with(|r| {
             *r.borrow_mut() = Some(Res {
@@ -608,6 +637,14 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
                     Action::Start => work.start(Notifier {
                         hwnd: hwnd.0 as usize,
                         inbox: inbox.clone(),
+                        busy: busy.clone(),
+                        check: 0,
+                    }),
+                    Action::Check(n) => work.check(Notifier {
+                        hwnd: hwnd.0 as usize,
+                        inbox: inbox.clone(),
+                        busy: busy.clone(),
+                        check: n,
                     }),
                     Action::Cancel => work.cancel(),
                     Action::OpenApp => work.open_app(),

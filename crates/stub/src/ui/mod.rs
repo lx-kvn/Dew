@@ -91,6 +91,10 @@ pub enum Outcome {
 pub trait Worker {
     /// 圖示被收下了。開一條執行緒做事，用 `notify` 回報；最後一定要呼叫一次 `notify.done`。
     fn start(&mut self, notify: Notifier);
+    /// 解除安裝的圖示被收下、4 秒倒數剛開始：開一條執行緒查有沒有程式開著要刪的檔案，
+    /// 有就呼叫 `notify.in_use`，讓人不用等倒數完才知道。只能查，不能動任何東西；
+    /// 倒數完真的開始時 `start` 的核心還要再查一次（倒數中可能又被打開）。安裝不會呼叫。
+    fn check(&mut self, _notify: Notifier) {}
     /// 安裝中使用者按了關閉（只會呼叫一次）：請設取消旗標，核心還原完會以
     /// [`Outcome::Cancelled`] 或別的結果收尾。解除安裝不能取消，不會呼叫。
     fn cancel(&mut self) {}
