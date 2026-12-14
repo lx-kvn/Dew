@@ -187,12 +187,22 @@ fn sample(src: &Rgba, x: f64, y: f64) -> [f64; 4] {
     })
 }
 
-/// 把圖示切成圓角方形：輸出 256×256，形狀照範本留白，圖示縮放到填滿形狀的正方形
-/// （不是正方形的圖取中間），形狀外面全透明。`src` 不能是空的。
+/// 安裝畫面用的圓角圖示：形狀照範本四邊留白。
 pub(crate) fn round(src: &Rgba) -> Rgba {
+    cut(src, MARGIN, SIDE)
+}
+
+/// exe 外層用的圓角圖示：同一個形狀，不留白、填滿畫布（留白的話在工作列上會看起來太小）。
+pub(crate) fn round_full(src: &Rgba) -> Rgba {
+    cut(src, 0.0, 1.0)
+}
+
+/// 把圖示切成圓角方形：輸出 256×256，`margin`、`side` 是形狀的位置和大小（佔畫布的比例），
+/// 圖示縮放到填滿形狀的正方形（不是正方形的圖取中間），形狀外面全透明。`src` 不能是空的。
+fn cut(src: &Rgba, margin: f64, side: f64) -> Rgba {
     assert!(src.w > 0 && src.h > 0, "圖不能是空的");
     let size = f64::from(SIZE);
-    let (off, side) = (size * MARGIN, size * SIDE);
+    let (off, side) = (size * margin, size * side);
     let cov = coverage(&shape(), SIZE, off, side);
     let short = f64::from(src.w.min(src.h));
     let scale = short / side;

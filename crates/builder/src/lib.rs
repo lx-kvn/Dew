@@ -125,7 +125,15 @@ pub fn build(
         });
     }
 
-    let icon_png = icon_png(&plan.source, &plan.main_exe, &plan.icon, plan.round_icon)?;
+    // 圓角要切兩張：安裝畫面用的有留白（放清單），exe 外層用的滿版（寫進資源）。
+    let raw = icon_png(&plan.source, &plan.main_exe, &plan.icon, false)?;
+    let (icon_png, exe_icon) = match raw {
+        Some(png) if plan.round_icon => (
+            Some(round_png(&png, round::round)?),
+            Some(round_png(&png, round::round_full)?),
+        ),
+        other => (other.clone(), other),
+    };
     let icon_png_len = icon_png.as_ref().map(Vec::len);
 
     let manifest = Manifest {
@@ -154,7 +162,7 @@ pub fn build(
         copyright: copyright_or_auto(&plan.copyright, &plan.publisher, current_year()),
     };
     let tmp = temp_path(out);
-    let result = write_stub(&tmp, &stub_bytes, &info, manifest.icon_png.as_deref())
+    let result = write_stub(&tmp, &stub_bytes, &info, exe_icon.as_deref())
         .and_then(|()| write_output(&tmp, &manifest, &files, &mut done, total_bytes, progress))
         .and_then(|()| {
             fs::rename(&tmp, out).map_err(|e| BuildError::WriteOutput {
@@ -179,7 +187,7 @@ pub fn build(
     })
 }
 
-/// 決定要放進安裝檔的圖示 PNG：`build` 用它，打包畫面的預覽也用它，所以看到的就是會放進去的那張。
+/// 決定安裝畫面要顯示的圖示 PNG（放進清單那張）：`build` 用它，打包畫面的預覽也用它，所以看到的就是會放進去的那張。
 /// `source` 是來源資料夾，`main_exe` 是相對它、用 `/` 分隔的主程式。
 /// 沒有圖示（`IconSource::None`，或從主程式挖不到）回 `Ok(None)`；`round` 是要不要套 G3 圓角。
 pub fn icon_png(
@@ -201,16 +209,16 @@ pub fn icon_png(
         }
     };
     match png {
-        Some(png) if round => Ok(Some(round_png(&png)?)),
+        Some(png) if round => Ok(Some(round_png(&png, round::round)?)),
         other => Ok(other),
     }
 }
 
 /// 解碼、切圓角、再編碼回 PNG。
-fn round_png(png: &[u8]) -> Result<Vec<u8>, BuildError> {
+fn round_png(png: &[u8], cut: fn(&icon::Rgba) -> icon::Rgba) -> Result<Vec<u8>, BuildError> {
     let err = |e: windows::core::Error| BuildError::RoundIcon(e.to_string());
     let img = icon::decode_png(png).map_err(err)?;
-    icon::encode_png(&round::round(&img)).map_err(err)
+    icon::encode_png(&cut(&img)).map_err(err)
 }
 
 /// 著作權：有寫就照寫（前後空白去掉）；沒寫就「© 年份 發行者」；發行者也沒有就空的（不寫）。
