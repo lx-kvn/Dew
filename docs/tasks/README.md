@@ -92,7 +92,7 @@
 
 ## M2 第四步：打包畫面（`Dew.exe`）
 
-依賴關係：036 → 037 → 038 → 039 → 040 → 041 → 042
+依賴關係：036 → 037 → 038 → 039 → 040 → 041 → 042 → 043
 
 | # | 標題 | 危險區 | 建議模型 | 審查 | 狀態 |
 |---|---|---|---|---|---|
@@ -103,6 +103,7 @@
 | [040](m2/040-packager-polish.md) | 打包工具畫面照 Apple 準則修一輪 | 否 | Sonnet | Opus | 完成 |
 | [041](m2/041-packager-done-pop.md) | 完成頁的輕量完成動畫 | 否 | Sonnet | Opus | 完成 |
 | [042](m2/042-packager-feedback-2.md) | 打包工具第二輪手測回饋 | 否 | Sonnet | Opus | 完成 |
+| [043](m2/043-installer-exe-resources.md) | 做出來的安裝檔帶圖示和版本資訊 | 否 | Sonnet | Opus | 待做 |
 
 `make_installer` 在 034 被 `dew-builder` 取代（M1 單子裡提到它的地方是歷史紀錄，不改）。
 
