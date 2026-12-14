@@ -180,8 +180,8 @@ fn 指定_png_圖示會放進清單() {
     let t = TempDir::new();
     let src = make_source(&t.0);
     let out = t.0.join("setup.exe");
-    let mut png = payload::PNG_SIGNATURE.to_vec();
-    png.extend_from_slice(&[0u8; 32]);
+    // 要是真的 PNG：打包時會縮成各種尺寸寫進資源。
+    let png = png_with_alpha(256, 256);
     let png_path = t.0.join("icon.png");
     fs::write(&png_path, &png).unwrap();
     let mut p = plan(&src);
@@ -292,4 +292,157 @@ fn icon_png_套圓角回_256_的圖_不套就原檔() {
         icon_png(&src, "app.exe", &source, false).unwrap(),
         Some(png)
     );
+}
+
+// ---- 圖示和版本資訊（任務單 043）----
+
+use windows::Win32::Foundation::{FreeLibrary, HMODULE};
+use windows::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+};
+use windows::Win32::System::LibraryLoader::{
+    FindResourceW, LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE, LoadLibraryExW,
+};
+use windows::core::{HSTRING, PCWSTR};
+
+/// 讀 exe 版本資訊裡的一個字串；沒有就回 `None`。
+fn version_string(exe: &Path, key: &str) -> Option<String> {
+    let path = HSTRING::from(exe.as_os_str());
+    // SAFETY: 全部是版本資訊 API；buf 活到函式結束，查到的指標只在 buf 活著時讀，
+    // 長度用 VerQueryValueW 回報的字元數。
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&path, None);
+        assert!(size > 0, "讀不到版本資訊");
+        let mut buf = vec![0u8; size as usize];
+        GetFileVersionInfoW(&path, None, size, buf.as_mut_ptr().cast()).unwrap();
+        let (mut p, mut n) = (std::ptr::null_mut(), 0u32);
+        let sub = HSTRING::from(format!("\\StringFileInfo\\000004B0\\{key}"));
+        if !VerQueryValueW(buf.as_ptr().cast(), &sub, &mut p, &mut n).as_bool() || n == 0 {
+            return None;
+        }
+        let s = std::slice::from_raw_parts(p.cast::<u16>(), n as usize);
+        Some(String::from_utf16_lossy(s.strip_suffix(&[0]).unwrap_or(s)))
+    }
+}
+
+/// exe 裡有沒有 `RT_GROUP_ICON` 1。
+fn has_group_icon(exe: &Path) -> bool {
+    let path = HSTRING::from(exe.as_os_str());
+    // SAFETY: 只當資料檔載入、找資源、釋放；module 在 FreeLibrary 前不離開這個區塊。
+    unsafe {
+        let module: HMODULE = LoadLibraryExW(
+            &path,
+            None,
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+        )
+        .unwrap();
+        // 14 = RT_GROUP_ICON，1 是資源編號（整數資源的寫法）。
+        let found = !FindResourceW(
+            Some(module),
+            PCWSTR(std::ptr::without_provenance(1)),
+            PCWSTR(std::ptr::without_provenance(14)),
+        )
+        .is_invalid();
+        let _ = FreeLibrary(module);
+        found
+    }
+}
+
+fn check_payload_ok(out: &Path) {
+    let p = payload::open(out).unwrap().expect("要有負載");
+    assert!(
+        p.stub_len() > fs::metadata(stub()).unwrap().len(),
+        "資源讓空殼變大"
+    );
+    let mut fr = p.files().unwrap();
+    let mut n = 0;
+    while let Some(next) = fr.next_file() {
+        let (_, mut r) = next.unwrap(); // 讀完會核對 CRC
+        io::copy(&mut r, &mut io::sink()).unwrap();
+        n += 1;
+    }
+    assert_eq!(n, 3);
+}
+
+#[test]
+fn 有圖示時安裝檔帶圖示和版本資訊() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let out = t.0.join("setup.exe");
+    let png_path = t.0.join("icon.png");
+    fs::write(&png_path, png_with_alpha(256, 256)).unwrap();
+    let mut p = plan(&src);
+    p.icon = IconSource::Png(png_path);
+    p.app_version = "0.2.0".into();
+    p.publisher = "DewTest Studio".into();
+    build(&p, &stub(), &out, &mut no_progress()).unwrap();
+
+    assert_eq!(
+        version_string(&out, "FileDescription").as_deref(),
+        Some("DewTest 安裝工具")
+    );
+    assert_eq!(
+        version_string(&out, "ProductName").as_deref(),
+        Some("DewTest")
+    );
+    assert_eq!(
+        version_string(&out, "ProductVersion").as_deref(),
+        Some("0.2.0")
+    );
+    assert_eq!(
+        version_string(&out, "FileVersion").as_deref(),
+        Some("0.2.0")
+    );
+    assert_eq!(
+        version_string(&out, "CompanyName").as_deref(),
+        Some("DewTest Studio")
+    );
+    assert!(has_group_icon(&out));
+    check_payload_ok(&out);
+}
+
+#[test]
+fn 沒有圖示時只有版本資訊() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let out = t.0.join("setup.exe");
+    build(&plan(&src), &stub(), &out, &mut no_progress()).unwrap();
+    assert_eq!(
+        version_string(&out, "FileDescription").as_deref(),
+        Some("DewTest 安裝工具")
+    );
+    assert!(!has_group_icon(&out));
+    check_payload_ok(&out);
+}
+
+#[test]
+fn 發行者是空的就沒有_companyname() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let out = t.0.join("setup.exe");
+    let mut p = plan(&src);
+    p.publisher = String::new();
+    build(&p, &stub(), &out, &mut no_progress()).unwrap();
+    assert_eq!(version_string(&out, "CompanyName"), None);
+    assert!(version_string(&out, "ProductName").is_some());
+}
+
+#[test]
+fn 版本字串轉數字() {
+    assert_eq!(res::numeric("0.2.0"), [0, 2, 0, 0]);
+    assert_eq!(res::numeric("1.2.3.4.5"), [1, 2, 3, 4]);
+    assert_eq!(res::numeric("1.0-beta"), [1, 0, 0, 0]);
+    assert_eq!(res::numeric("v2"), [0, 0, 0, 0]);
+    assert_eq!(res::numeric("1.70000.3"), [1, 0, 0, 0]);
+}
+
+#[test]
+fn 版本資訊的長度欄位等於實際長度() {
+    let v = res::version_info(&res::ExeInfo {
+        description: "DewTest 安裝工具".into(),
+        product_name: "DewTest".into(),
+        version: "1.2.3".into(),
+        publisher: "x".into(),
+    });
+    assert_eq!(u16::from_le_bytes([v[0], v[1]]) as usize, v.len());
 }

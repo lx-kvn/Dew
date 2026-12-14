@@ -1,6 +1,6 @@
 # 043：做出來的安裝檔帶圖示和版本資訊
 
-- 狀態：待做
+- 狀態：完成（commit 見 README 總表；檔案總管的樣子和用 Dew.exe 做一支，等使用者親手看）
 - 危險區：否（只改打包端；讀負載、安裝、解除安裝的程式都不動）
 - 建議模型：Sonnet
 - 審查：Opus
@@ -74,3 +74,17 @@ cargo build --release --locked
 - 不要給 `Dew.exe`、`dew-builder.exe`、`stub.exe` 本身加圖示（那是另一件事，要先有 Dew 的圖示）。
 - 不要加新的 crate。
 - 不要加 `#[allow(...)]` 逃避檢查。
+
+## 結果
+
+- 照單實作：`res.rs`（新）、`icon::scale_png`、`write_output` 先寫空殼、蓋資源、再用一般開檔接負載；`BuildError::StampResources`；`windows` 加 `Win32_System_LibraryLoader`。`Cargo.lock` 沒變。
+- 三個自動檢查和 `cargo build --release --locked` 都過。新增 5 個測試（有圖示、沒圖示、發行者空的、版本數字、區塊長度）；原本「指定 PNG 圖示」的測試用的是假 PNG，現在打包會縮圖，改成真的 256 px PNG。
+- 實測（release `dew-builder`，來源 haze-0.2.0，名稱 `DewTest Res`）：描述「DewTest Res 安裝工具」、版本 0.2.0、公司 DewTest Studio；測試環境安裝和解除安裝結束代碼都是 0，解除安裝程式描述同上；空殼從 960,512 變 989,184 bytes，多 28,672 bytes（約 28 KB）。
+- 已清掉測試用機碼和暫存根；`../實驗/043-輸出/` 留著做好的安裝檔。
+- 沒驗證：`Dew.exe` 介面做一支（它是視窗程式，要人點開始）。
+
+### Opus 審查（2026-12-14）
+
+- 看過 diff：`stamp` 先備好所有資料才開始改，失敗就放棄（`EndUpdateResourceW(h, true)`），exe 不會改一半；接負載用一般開檔加移到檔尾，沒用附加模式。
+- 單子外改了 `指定_png_圖示會放進清單` 的假 PNG：現在會縮圖，假 PNG 過不了，合理。壞掉的 PNG 打包時錯誤變成 `StampResources`（不套圓角時），訊息仍然看得懂，接受。
+- 三個檢查、release 編譯自己再跑一次都過，`Cargo.lock` 沒變。

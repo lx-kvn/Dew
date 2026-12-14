@@ -8,12 +8,13 @@ mod error;
 mod icon;
 mod id;
 mod name;
+mod res;
 mod round;
 mod scan;
 
 use std::cell::RefCell;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use payload::{FileEntry, Manifest};
@@ -229,8 +230,21 @@ fn write_output(
         path: tmp.display().to_string(),
         source: e,
     };
+    // 先寫空殼、把圖示和版本資訊寫進它的資源，再接負載（ADR-0012）。
     let mut f = File::create(tmp).map_err(werr)?;
     f.write_all(stub_bytes).map_err(werr)?;
+    f.sync_all().map_err(werr)?;
+    drop(f);
+    let info = res::ExeInfo {
+        description: format!("{} 安裝工具", manifest.app_name),
+        product_name: manifest.app_name.clone(),
+        version: manifest.app_version.clone(),
+        publisher: manifest.publisher.clone(),
+    };
+    res::stamp(tmp, &info, manifest.icon_png.as_deref())?;
+    // 不能用附加模式：write_payload 寫完要回頭補檔頭，附加模式的寫入一律跑到檔尾。
+    let mut f = fs::OpenOptions::new().write(true).open(tmp).map_err(werr)?;
+    f.seek(SeekFrom::End(0)).map_err(werr)?;
 
     // 寫負載要 Seek（回頭補檔頭），BufWriter 轉得過去。進度靠讀來源檔時的 Counting 回報。
     let state = RefCell::new((done, progress));

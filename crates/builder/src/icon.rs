@@ -6,8 +6,10 @@ use std::path::Path;
 use windows::Win32::Foundation::S_OK;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
-    GUID_WICPixelFormat32bppRGBA, IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone,
-    WICBitmapEncoderNoCache, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnLoad,
+    GUID_WICPixelFormat32bppPBGRA, GUID_WICPixelFormat32bppRGBA, IWICBitmapSource,
+    IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapEncoderNoCache,
+    WICBitmapInterpolationModeHighQualityCubic, WICBitmapPaletteTypeMedianCut,
+    WICDecodeMetadataCacheOnLoad,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -108,6 +110,45 @@ pub(crate) fn encode_png(img: &Rgba) -> windows::core::Result<Vec<u8>> {
         )?
     };
     encode(&wic, &bmp.cast()?)
+}
+
+/// 把 PNG 縮成 size × size 再編回 PNG（給圖示的各種尺寸用）。
+pub(crate) fn scale_png(png: &[u8], size: u32) -> windows::core::Result<Vec<u8>> {
+    let wic = wic()?;
+    // SAFETY: 全部是 WIC／COM 介面呼叫；SHCreateMemStream 會複製 png；參數都是本函式的變數。
+    unsafe {
+        let stream = SHCreateMemStream(Some(png)).ok_or_else(windows::core::Error::from_thread)?;
+        let dec =
+            wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)?;
+        let frame = dec.GetFrame(0)?;
+        // 預乘透明度再縮，邊緣才不會有黑邊。
+        let conv = wic.CreateFormatConverter()?;
+        conv.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeMedianCut,
+        )?;
+        let scaler = wic.CreateBitmapScaler()?;
+        scaler.Initialize(
+            &conv,
+            size,
+            size,
+            WICBitmapInterpolationModeHighQualityCubic,
+        )?;
+        let back = wic.CreateFormatConverter()?;
+        back.Initialize(
+            &scaler,
+            &GUID_WICPixelFormat32bppBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeMedianCut,
+        )?;
+        encode(&wic, &back.cast()?)
+    }
 }
 
 fn encode(wic: &IWICImagingFactory, bitmap: &IWICBitmapSource) -> windows::core::Result<Vec<u8>> {
