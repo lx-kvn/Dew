@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "exp09-exe-resources"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.93"
+publish = false
+
+[dependencies]
+payload = { path = "../../crates/payload" }
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Imaging",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+]
+
+[profile.release]
+opt-level = 3
