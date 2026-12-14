@@ -1090,6 +1090,12 @@ fn run_inner(
             hInstance: instance.into(),
             lpszClassName: PCWSTR(class_name.as_ptr()),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            // 1 是 build.rs 放進 exe 的圖示群組；拿不到就用系統預設的，不影響使用
+            hIcon: LoadIconW(
+                Some(instance.into()),
+                PCWSTR(std::ptr::without_provenance(1)),
+            )
+            .unwrap_or_default(),
             ..Default::default()
         });
         // 不能拉大小、不能最大化。WS_CLIPCHILDREN：自己畫的時候不要蓋掉上面的輸入框
