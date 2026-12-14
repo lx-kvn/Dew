@@ -50,3 +50,24 @@
 
 - `%LOCALAPPDATA%\Programs` 沒有 `DewTest` 開頭的資料夾。
 - `%LOCALAPPDATA%\Dew` 已經在，裡面是使用者之前手測裝的 `Haze-test`（一個 `Uninstall\<app_id>`）；登錄表和開始功能表另外有 `Haze`、`Haze-test` 兩個，都是使用者自己的，這次不碰。
+
+### 打包（使用者手動，2026-12-14）
+
+- 使用者拿編譯產物的 `release/deps` 資料夾來包（裡面是打包工具自己的 `Dew.exe` 和一堆編譯中間檔，141 個檔案）：名稱 `Dew-test`、版本 0.0.1、發行者填了、可讀 ID `com.lx-k.dew-test`、主程式 `Dew.exe`、圖示從主程式挖、套圓角。另外做了一支換自己圖片的。
+- 名稱不是照單子寫的 `DewTest` 開頭，但一樣是測試用、不會跟真的程式撞名，照樣算。
+- 安裝檔約 74 MB，存在 `../實驗/026-輸出/`，設定檔 `Dew-test.dew.json` 在旁邊，內容照填的存。
+- 詳細資料：描述「Dew-test 安裝工具」、產品名稱、檔案和產品版本 0.0.1、公司、著作權「© 2026 <發行者>」都有。
+
+### 正式環境裝好之後（Opus 檢查）
+
+| 地方 | 內容 |
+|---|---|
+| `%LOCALAPPDATA%\Programs\Dew-test` | 141 個檔案，跟來源一樣 |
+| `%LOCALAPPDATA%\Dew\Uninstall\<app_id>` | `uninstall.exe`、日誌、`icon.png` |
+| 日誌 | 143 筆建檔、1 個捷徑、1 個機碼、10 個值，結尾有 `run_commit`（安裝有走完） |
+| `HKCU\…\Uninstall\<app_id>` | 名稱 Dew-test、版本 0.0.1、發行者、`NoModify`／`NoRepair` = 1，圖示指主程式，解除安裝指上一列的 `uninstall.exe` |
+| 開始功能表 | 多一個「Dew-test」捷徑，指向安裝資料夾的 `Dew.exe` |
+
+### 使用者提的
+
+- 安裝檔視窗想改成只有最上方可以拖動（現在空白處都能拖）。不算驗收沒過，記進路線圖待辦。
