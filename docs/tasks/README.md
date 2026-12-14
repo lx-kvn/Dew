@@ -104,7 +104,7 @@
 | [041](m2/041-packager-done-pop.md) | 完成頁的輕量完成動畫 | 否 | Sonnet | Opus | 完成 |
 | [042](m2/042-packager-feedback-2.md) | 打包工具第二輪手測回饋 | 否 | Sonnet | Opus | 完成 |
 | [043](m2/043-installer-exe-resources.md) | 做出來的安裝檔帶圖示和版本資訊 | 否 | Sonnet | Opus | 完成 |
-| [044](m2/044-m2-acceptance.md) | M2 驗收：用 Dew.exe 打包、正式環境裝拆一次 | 否 | Opus | — | 進行中 |
+| [044](m2/044-m2-acceptance.md) | M2 驗收：用 Dew.exe 打包、正式環境裝拆一次 | 否 | Opus | — | 完成 |
 | [045](m2/045-icon-sizes.md) | 安裝檔外層圖示滿版、垃圾桶縮到跟圖示一樣高 | 否 | Sonnet | — | 完成 |
 
 `make_installer` 在 034 被 `dew-builder` 取代（M1 單子裡提到它的地方是歷史紀錄，不改）。
