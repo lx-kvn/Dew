@@ -27,6 +27,8 @@ pub(crate) struct ExeInfo {
     pub version: String,
     /// 空的就不寫 `CompanyName`。
     pub publisher: String,
+    /// 空的就不寫 `LegalCopyright`。
+    pub copyright: String,
 }
 
 /// 把圖示（有的話）和版本資訊寫進 `exe`，保留它原有的資源。
@@ -183,6 +185,9 @@ pub(crate) fn version_info(info: &ExeInfo) -> Vec<u8> {
     ];
     if !info.publisher.is_empty() {
         strings.push(string("CompanyName", &info.publisher));
+    }
+    if !info.copyright.is_empty() {
+        strings.push(string("LegalCopyright", &info.copyright));
     }
     // 000004B0：語言中立、Unicode。
     let table = block("000004B0", &[], 0, true, &strings);

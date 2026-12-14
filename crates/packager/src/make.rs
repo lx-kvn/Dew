@@ -126,6 +126,7 @@ mod tests {
             readable_id: id.to_string(),
             name: "DewTest App".into(),
             publisher: "Test".into(),
+            copyright: String::new(),
             folder_name: "DewTestApp".into(),
             main_exe: "App.exe".into(),
             icon: IconSource::None,

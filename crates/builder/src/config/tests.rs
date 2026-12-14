@@ -29,6 +29,7 @@ fn sample(root: &Path) -> BuildConfig {
         readable_id: "com.lai.haze".into(),
         name: "Haze".into(),
         publisher: "Lai".into(),
+        copyright: String::new(),
         folder_name: "Haze".into(),
         main_exe: "Haze.exe".into(),
         icon: IconSource::Png(root.join("assets").join("icon.png")),
@@ -53,6 +54,20 @@ fn 存了再讀回來一樣() {
         assert_eq!(BuildConfig::load(&file).unwrap(), c);
         assert!(!temp_path(&file).exists(), "暫存檔要清掉");
     }
+}
+
+#[test]
+fn 有寫著作權才存進檔案() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let mut c = sample(&root);
+    c.copyright = "© 2024–2026 Lai".into();
+    let file = root.join("Haze.dew.json");
+    c.save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("  \"publisher\": \"Lai\",\n  \"copyright\": \"© 2024–2026 Lai\",\n"));
+    assert_eq!(BuildConfig::load(&file).unwrap(), c);
+    assert_eq!(c.to_plan("1.0").unwrap().copyright, "© 2024–2026 Lai");
 }
 
 #[test]

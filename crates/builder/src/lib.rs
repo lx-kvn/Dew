@@ -39,6 +39,9 @@ pub struct Plan {
     pub app_version: String,
     /// 可以是空的。
     pub publisher: String,
+    /// 寫進安裝檔「詳細資料」的著作權。空的就自動填「© 打包那年 發行者」，
+    /// 發行者也空的就不寫（ADR-0012）。
+    pub copyright: String,
     pub folder_name: String,
     /// 用 `/` 分隔、相對 `source`。
     pub main_exe: String,
@@ -143,22 +146,22 @@ pub fn build(
         source: e,
     })?;
 
+    let info = res::ExeInfo {
+        description: format!("{} 安裝工具", manifest.app_name),
+        product_name: manifest.app_name.clone(),
+        version: manifest.app_version.clone(),
+        publisher: manifest.publisher.clone(),
+        copyright: copyright_or_auto(&plan.copyright, &plan.publisher, current_year()),
+    };
     let tmp = temp_path(out);
-    let result = write_output(
-        &tmp,
-        &stub_bytes,
-        &manifest,
-        &files,
-        &mut done,
-        total_bytes,
-        progress,
-    )
-    .and_then(|()| {
-        fs::rename(&tmp, out).map_err(|e| BuildError::WriteOutput {
-            path: out.display().to_string(),
-            source: e,
-        })
-    });
+    let result = write_stub(&tmp, &stub_bytes, &info, manifest.icon_png.as_deref())
+        .and_then(|()| write_output(&tmp, &manifest, &files, &mut done, total_bytes, progress))
+        .and_then(|()| {
+            fs::rename(&tmp, out).map_err(|e| BuildError::WriteOutput {
+                path: out.display().to_string(),
+                source: e,
+            })
+        });
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
         return Err(e);
@@ -210,6 +213,38 @@ fn round_png(png: &[u8]) -> Result<Vec<u8>, BuildError> {
     icon::encode_png(&round::round(&img)).map_err(err)
 }
 
+/// 著作權：有寫就照寫（前後空白去掉）；沒寫就「© 年份 發行者」；發行者也沒有就空的（不寫）。
+fn copyright_or_auto(copyright: &str, publisher: &str, year: i64) -> String {
+    let (c, p) = (copyright.trim(), publisher.trim());
+    if !c.is_empty() {
+        c.to_string()
+    } else if !p.is_empty() {
+        format!("© {year} {p}")
+    } else {
+        String::new()
+    }
+}
+
+/// 現在是西元幾年（UTC）。時鐘早於 1970 就當 1970。
+fn current_year() -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    year_from_days((secs / 86_400) as i64)
+}
+
+/// 從 1970-01-01 起算第幾天，換成西元年（Howard Hinnant 的 civil_from_days）。
+fn year_from_days(days: i64) -> i64 {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let year = yoe + era * 400;
+    if mp >= 10 { year + 1 } else { year }
+}
+
 /// 暫存檔：跟輸出檔放同一個資料夾（改名才不會跨磁碟），檔名後面加 `.dew-tmp`。
 fn temp_path(out: &Path) -> PathBuf {
     let mut name = out.file_name().unwrap_or_default().to_os_string();
@@ -217,9 +252,27 @@ fn temp_path(out: &Path) -> PathBuf {
     out.with_file_name(name)
 }
 
-fn write_output(
+/// 先寫空殼、把圖示和版本資訊寫進它的資源（ADR-0012）。負載之後才接。
+fn write_stub(
     tmp: &Path,
     stub_bytes: &[u8],
+    info: &res::ExeInfo,
+    icon_png: Option<&[u8]>,
+) -> Result<(), BuildError> {
+    let werr = |e: io::Error| BuildError::WriteOutput {
+        path: tmp.display().to_string(),
+        source: e,
+    };
+    let mut f = File::create(tmp).map_err(werr)?;
+    f.write_all(stub_bytes).map_err(werr)?;
+    f.sync_all().map_err(werr)?;
+    drop(f);
+    res::stamp(tmp, info, icon_png)
+}
+
+/// 把負載接在 `write_stub` 寫好的空殼後面。
+fn write_output(
+    tmp: &Path,
     manifest: &Manifest,
     files: &[(String, PathBuf)],
     done: &mut u64,
@@ -230,18 +283,6 @@ fn write_output(
         path: tmp.display().to_string(),
         source: e,
     };
-    // 先寫空殼、把圖示和版本資訊寫進它的資源，再接負載（ADR-0012）。
-    let mut f = File::create(tmp).map_err(werr)?;
-    f.write_all(stub_bytes).map_err(werr)?;
-    f.sync_all().map_err(werr)?;
-    drop(f);
-    let info = res::ExeInfo {
-        description: format!("{} 安裝工具", manifest.app_name),
-        product_name: manifest.app_name.clone(),
-        version: manifest.app_version.clone(),
-        publisher: manifest.publisher.clone(),
-    };
-    res::stamp(tmp, &info, manifest.icon_png.as_deref())?;
     // 不能用附加模式：write_payload 寫完要回頭補檔頭，附加模式的寫入一律跑到檔尾。
     let mut f = fs::OpenOptions::new().write(true).open(tmp).map_err(werr)?;
     f.seek(SeekFrom::End(0)).map_err(werr)?;

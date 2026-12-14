@@ -68,6 +68,8 @@ pub struct BuildConfig {
     pub name: String,
     /// 可以是空的。
     pub publisher: String,
+    /// 著作權。空的就打包時自動填「© 年份 發行者」（見 `Plan::copyright`）。
+    pub copyright: String,
     pub folder_name: String,
     /// 用 `/` 分隔、相對來源資料夾。
     pub main_exe: String,
@@ -98,6 +100,9 @@ struct FileRepr {
     name: String,
     #[serde(default)]
     publisher: String,
+    /// 空的（自動）就不寫進檔案。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    copyright: String,
     folder_name: String,
     main_exe: String,
     icon: IconRepr,
@@ -138,6 +143,7 @@ impl BuildConfig {
             readable_id: normalize_readable_id(&repr.readable_id).map_err(ConfigError::BadId)?,
             name: repr.name,
             publisher: repr.publisher,
+            copyright: repr.copyright,
             folder_name: repr.folder_name,
             main_exe: repr.main_exe,
             icon,
@@ -161,6 +167,7 @@ impl BuildConfig {
             readable_id: normalize_readable_id(&self.readable_id).map_err(ConfigError::BadId)?,
             name: self.name.clone(),
             publisher: self.publisher.clone(),
+            copyright: self.copyright.clone(),
             folder_name: self.folder_name.clone(),
             main_exe: self.main_exe.clone(),
             icon,
@@ -197,6 +204,7 @@ impl BuildConfig {
             app_name: self.name.clone(),
             app_version: version.to_string(),
             publisher: self.publisher.clone(),
+            copyright: self.copyright.clone(),
             folder_name: self.folder_name.clone(),
             main_exe: self.main_exe.clone(),
             icon: self.icon.clone(),

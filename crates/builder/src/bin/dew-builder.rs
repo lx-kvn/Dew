@@ -145,6 +145,7 @@ fn init(mut a: Vec<String>) -> Result<(), Fail> {
         readable_id,
         name,
         publisher,
+        copyright: String::new(),
         folder_name,
         main_exe: main,
         icon,

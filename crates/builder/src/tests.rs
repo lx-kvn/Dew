@@ -48,6 +48,7 @@ fn plan(src: &Path) -> Plan {
         app_name: "DewTest".into(),
         app_version: "1.0".into(),
         publisher: "Test".into(),
+        copyright: String::new(),
         folder_name: "DewTest".into(),
         main_exe: "app.exe".into(),
         icon: IconSource::None,
@@ -397,6 +398,11 @@ fn 有圖示時安裝檔帶圖示和版本資訊() {
         version_string(&out, "CompanyName").as_deref(),
         Some("DewTest Studio")
     );
+    let year = crate::current_year();
+    assert_eq!(
+        version_string(&out, "LegalCopyright"),
+        Some(format!("© {year} DewTest Studio"))
+    );
     assert!(has_group_icon(&out));
     check_payload_ok(&out);
 }
@@ -424,7 +430,46 @@ fn 發行者是空的就沒有_companyname() {
     p.publisher = String::new();
     build(&p, &stub(), &out, &mut no_progress()).unwrap();
     assert_eq!(version_string(&out, "CompanyName"), None);
+    assert_eq!(version_string(&out, "LegalCopyright"), None);
     assert!(version_string(&out, "ProductName").is_some());
+}
+
+#[test]
+fn 有寫著作權就照寫() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let out = t.0.join("setup.exe");
+    let mut p = plan(&src);
+    p.copyright = "  © 2024–2026 DewTest 工作室 ".into();
+    build(&p, &stub(), &out, &mut no_progress()).unwrap();
+    assert_eq!(
+        version_string(&out, "LegalCopyright").as_deref(),
+        Some("© 2024–2026 DewTest 工作室")
+    );
+}
+
+#[test]
+fn 著作權自動填() {
+    assert_eq!(crate::copyright_or_auto("", "Lai", 2026), "© 2026 Lai");
+    assert_eq!(crate::copyright_or_auto(" ", " Lai ", 2026), "© 2026 Lai");
+    assert_eq!(
+        crate::copyright_or_auto("自己寫的", "Lai", 2026),
+        "自己寫的"
+    );
+    assert_eq!(crate::copyright_or_auto("", "", 2026), "");
+}
+
+#[test]
+fn 天數換年份() {
+    assert_eq!(crate::year_from_days(0), 1970);
+    assert_eq!(crate::year_from_days(364), 1970);
+    assert_eq!(crate::year_from_days(365), 1971);
+    // 2000-02-29、2026-12-14、2026-12-31、2027-01-01
+    assert_eq!(crate::year_from_days(11_016), 2000);
+    assert_eq!(crate::year_from_days(20_801), 2026);
+    assert_eq!(crate::year_from_days(20_818), 2026);
+    assert_eq!(crate::year_from_days(20_819), 2027);
+    assert!(crate::current_year() >= 2026);
 }
 
 #[test]
@@ -443,6 +488,7 @@ fn 版本資訊的長度欄位等於實際長度() {
         product_name: "DewTest".into(),
         version: "1.2.3".into(),
         publisher: "x".into(),
+        copyright: "© 2026 x".into(),
     });
     assert_eq!(u16::from_le_bytes([v[0], v[1]]) as usize, v.len());
 }

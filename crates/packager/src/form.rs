@@ -48,6 +48,8 @@ pub struct Form {
     pub icon: IconSource,
     pub round_icon: bool,
     source: PathBuf,
+    /// 設定檔裡的著作權，畫面上不能改，存設定檔時原樣寫回；空的就是自動
+    copyright: String,
     /// 使用者（或舊設定檔）自己指定的安裝資料夾名；沒有就一直跟著名稱算
     folder_custom: Option<String>,
     /// 名稱是設定檔的或使用者打的，換主程式時就不重猜
@@ -87,6 +89,7 @@ impl Form {
             icon: config.map_or(IconSource::FromMainExe, |c| c.icon.clone()),
             round_icon: config.is_some_and(|c| c.round_icon),
             source: scan.source.clone(),
+            copyright: config.map(|c| c.copyright.clone()).unwrap_or_default(),
             // 設定檔的資料夾名剛好是當初從名稱自動算的，就當作「跟著名稱」
             folder_custom: config
                 .filter(|c| c.folder_name != auto_folder(&c.name))
@@ -155,6 +158,7 @@ impl Form {
             readable_id: normalize_readable_id(&self.id.text).ok()?,
             name,
             publisher: self.publisher.trim().to_string(),
+            copyright: self.copyright.clone(),
             folder_name,
             main_exe: self.main.clone(),
             icon: self.icon.clone(),
@@ -215,6 +219,7 @@ mod tests {
             readable_id: id.to_string(),
             name: "Haze".into(),
             publisher: "Lai".into(),
+            copyright: "© 2024 Lai".into(),
             folder_name: "HazeDir".into(),
             main_exe: "Haze.exe".into(),
             icon: IconSource::None,
@@ -276,6 +281,10 @@ mod tests {
         assert!(f.round_icon);
         f.set_name("Renamed");
         assert_eq!(f.id.text, "com.lai.haze");
+        // 著作權畫面上沒有欄位，存回設定檔時要原樣帶著
+        f.version = "1.0".into();
+        let (out, _) = f.build_config().unwrap();
+        assert_eq!(out.copyright, "© 2024 Lai");
     }
 
     #[test]
@@ -332,6 +341,7 @@ mod tests {
         assert_eq!(cfg.readable_id, "com.lai.haze");
         assert_eq!(cfg.name, "Haze");
         assert_eq!(cfg.publisher, "Lai");
+        assert_eq!(cfg.copyright, "", "沒有設定檔就是自動");
         assert_eq!(cfg.folder_name, "Haze");
         assert_eq!(cfg.main_exe, "Haze.exe");
         assert_eq!(cfg.source, PathBuf::from("Nope").join("my-folder"));
