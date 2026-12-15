@@ -20,6 +20,11 @@
 - 安裝檔用 `dew-builder build` 做，`--stub` 各給 `min` 和 `release` 的空殼。
 - 開啟時間：`launch.ps1`（在 `047-輸出`）從外面啟動程式，一直找本程式的視窗類別（`DewSetup`、`DewPackager`），看得到就停錶，然後送關閉。每支 11 次，取中位數。只開本專案的視窗。
 - 裝拆：測試環境（`--install-to … --test-env %TEMP%\dew47-… Software\DewTest\m3…`，拆用 `--no-ui`）。解除安裝會先把工作交給暫存那份副本、原檔馬上結束，所以要等副本也結束才停錶（第一次量沒等，量到 0.05 秒是錯的）。每種 3 次。
+- 量測腳本踩過的坑（048～050 量的時候）：
+  - `.ps1` 要用 `pwsh`（PowerShell 7）跑。Windows PowerShell 5 把沒有 BOM 的 UTF-8 腳本當成系統編碼讀，路徑裡的中文會變亂碼、找不到檔案。
+  - 測試環境裡的解除安裝程式在 `<根>\Data\Dew\Uninstall\<一串 hash>\uninstall.exe`，資料夾名不是可讀 ID，要用萬用字元找。
+  - 在 Git Bash 下 `reg delete … /f` 的 `/f` 會被當成路徑改掉，刪測試機碼改用 PowerShell 的 `Remove-Item HKCU:\Software\DewTest\…`。
+  - `dew-builder build` 打包大資料夾要加 `--version`（主程式讀不到版本會失敗）。
 - 電腦要閒著：第一輪量的時候使用者開著遊戲，開啟時間全部多了兩三倍（M1 的舊安裝檔也從 189 跳到 336 ms），那一輪不算，關掉遊戲重量。
 
 ## 結果（2026-12-15，電腦閒著）
