@@ -6,10 +6,15 @@
 //! - 碰到錯誤不停：拆越多越好，最後由呼叫的人決定怎麼跟使用者說。
 //! - 檔案用「不跟隨重新導向點」的方式打開，確認**實際開到的位置**就是日誌寫的那個，
 //!   再用同一個 handle 刪掉。這樣 004 檢查完之後才有人把中間某層換成 junction，也刪不到外面。
+//! - 把備份搬回原位（`replace_file`、`remove_file` 的回滾，ADR-0013 第 4 點）也一樣：備份檔和
+//!   目標資料夾都先打開、確認實際位置，再用備份的 handle 改名。目標資料夾打開時不給別人
+//!   刪除／改名的權限，這段期間它和它上面每一層都換不掉，改名用的完整路徑才可靠。
+//!   只用同一顆磁碟的改名，不複製；目標已經有東西就失敗，不蓋。
 
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
@@ -24,10 +29,10 @@ use windows::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-    FILE_NAME_NORMALIZED, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_NAME_NORMALIZED, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     FILE_WRITE_ATTRIBUTES, FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx,
-    GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW, SetFileInformationByHandle,
-    VOLUME_NAME_DOS,
+    FileRenameInfo, GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW,
+    SetFileInformationByHandle, VOLUME_NAME_DOS,
 };
 
 use crate::journal::{Op, Run, RunBegin};
@@ -137,15 +142,15 @@ pub fn undo(runs: &[Run], mode: Mode, roots: &AllowedRoots) -> Report {
             report.items.push(Item {
                 run: run.id.clone(),
                 op: op.clone(),
-                outcome: undo_one(op, mode, roots),
+                outcome: undo_one(op, &run.id, mode, roots),
             });
         }
     }
     report
 }
 
-fn undo_one(op: &Op, mode: Mode, roots: &AllowedRoots) -> Outcome {
-    if let Err(r) = roots.check_op(op) {
+fn undo_one(op: &Op, run: &str, mode: Mode, roots: &AllowedRoots) -> Outcome {
+    if let Err(r) = roots.check_op(op, run) {
         return Outcome::Refused(r);
     }
     let reg = |r: io::Result<Outcome>| r.unwrap_or_else(Outcome::Failed);
@@ -160,11 +165,147 @@ fn undo_one(op: &Op, mode: Mode, roots: &AllowedRoots) -> Outcome {
             key, name, prev, ..
         } => reg(registry::restore_value(key, name, prev.as_ref())),
         Op::RegCreateKey { key, .. } => reg(registry::delete_key_if_empty(key)),
-        // 053 接手。在那之前一律不動，回 `Failed`（不能當成拆掉了、也不能略過）。
-        Op::ReplaceFile { .. } | Op::RemoveFile { .. } => {
-            Outcome::Failed(io::Error::other("這個版本還不會還原取代、移除檔案的紀錄"))
+        // 解除安裝：跟 create_file 一樣，沒改過才刪。回滾：刪新檔、舊檔搬回來。
+        Op::ReplaceFile {
+            path,
+            backup,
+            size,
+            crc32,
+        } => match mode {
+            Mode::Uninstall => remove(path, Kind::File(Some((*size, *crc32)))),
+            Mode::Rollback => move_back(backup, path, true),
+        },
+        // 解除安裝：檔案在那一段就移走了，沒東西可拆。回滾：搬回來。
+        Op::RemoveFile { path, backup } => match mode {
+            Mode::Uninstall => Outcome::Skipped(Why::NotFound),
+            Mode::Rollback => move_back(backup, path, false),
+        },
+    }
+}
+
+/// 把 `backup` 搬回 `path`。呼叫前兩個路徑都已經過允許的根檢查。
+///
+/// - 備份不在：代表安裝時還沒搬走，原檔沒動過 → `Skipped(NotFound)`，**`path` 上的東西不碰**。
+/// - `replace_new` 為真（`replace_file`）：先刪 `path` 上的新檔（不看內容），再搬。
+///   `path` 現在是資料夾 → 不刪也不搬，`Failed`（舊檔還在備份裡）。
+/// - 搬的時候 `path` 已經有東西 → `Failed`，不蓋。
+///
+/// 順序：先打開備份和目標資料夾、都確認過，才刪新檔；刪完才改名。
+fn move_back(backup: &Path, path: &Path, replace_new: bool) -> Outcome {
+    let src = match open_no_follow(backup) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Outcome::Skipped(Why::NotFound),
+        Err(e) => return Outcome::Failed(e),
+    };
+    match check_opened(backup, &src) {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => return Outcome::Failed(io::Error::other("備份是資料夾，不是檔案")),
+        Ok(Err(r)) => return Outcome::Refused(r),
+        Err(e) => return Outcome::Failed(e),
+    }
+
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Outcome::Failed(io::Error::other("原位置沒有上層資料夾"));
+    };
+    let dir = match open_pinned_dir(parent) {
+        Ok(f) => f,
+        Err(e) => return Outcome::Failed(e),
+    };
+    match check_opened(parent, &dir) {
+        Ok(Ok(false)) => {}
+        Ok(Ok(true)) => return Outcome::Failed(io::Error::other("原位置的上層不是資料夾")),
+        Ok(Err(r)) => return Outcome::Refused(r),
+        Err(e) => return Outcome::Failed(e),
+    }
+
+    if replace_new {
+        match remove(path, Kind::File(None)) {
+            Outcome::Done | Outcome::Skipped(Why::NotFound) => {}
+            Outcome::Kept(Why::WrongKind) => {
+                return Outcome::Failed(io::Error::other("原位置現在是資料夾，舊檔留在備份裡"));
+            }
+            other => return other,
         }
     }
+
+    let name: Vec<u16> = name.encode_wide().collect();
+    match rename_into(&src, &dir, &name) {
+        Ok(()) => Outcome::Done,
+        Err(e) => Outcome::Failed(e),
+    }
+}
+
+/// 用「不跟隨重新導向點」的方式打開檔案或資料夾，要有改名（DELETE）的權限。
+fn open_no_follow(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(DELETE.0 | FILE_GENERIC_READ.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
+}
+
+/// 打開搬回去的目標資料夾：不跟隨重新導向點，而且**不給別人刪除／改名**（沒有
+/// `FILE_SHARE_DELETE`）。開著的期間，它和上面每一層都不能被改名或換成 junction
+/// （Windows 不讓人改名「裡面有開著的東西」的資料夾）。
+fn open_pinned_dir(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
+}
+
+/// 打開的東西不是重新導向點、實際位置就是 `path`。回 `Ok(Ok(是不是檔案))`。
+fn check_opened(path: &Path, f: &File) -> io::Result<Result<bool, Reject>> {
+    let refuse = |rule| {
+        Ok(Err(Reject {
+            rule,
+            target: path.display().to_string(),
+        }))
+    };
+    let attrs = f.metadata()?.file_attributes();
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return refuse(Rule::ReparsePoint);
+    }
+    if !opened_matches(path, &final_path(HANDLE(f.as_raw_handle()))?) {
+        return refuse(Rule::PathChanged);
+    }
+    Ok(Ok(attrs & FILE_ATTRIBUTE_DIRECTORY.0 == 0))
+}
+
+/// 把 `src` 改名成 `dir` 底下的 `name`。目標已經存在就失敗（不蓋）；跨磁碟也會失敗（不複製）。
+///
+/// `SetFileInformationByHandle` 的改名不接受「資料夾 handle + 相對檔名」（`RootDirectory`
+/// 不是 NULL 就回參數錯誤，2026-12-15 實測），所以用 `dir` 實際開到的完整路徑接上 `name`。
+/// `dir` 是 [`open_pinned_dir`] 打開、`check_opened` 確認過的，開著的期間這條路徑換不掉。
+fn rename_into(src: &File, dir: &File, name: &[u16]) -> io::Result<()> {
+    let mut target = final_path(HANDLE(dir.as_raw_handle()))?;
+    target.push(u16::from(b'\\'));
+    target.extend_from_slice(name);
+
+    let head = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let bytes = target.len() * 2;
+    let total = size_of::<FILE_RENAME_INFO>() + bytes;
+    // 用 u64 排，對齊才夠 FILE_RENAME_INFO 用（裡面有 HANDLE）。
+    let mut buf = vec![0u64; total.div_ceil(8)];
+    let info = buf.as_mut_ptr() as *mut FILE_RENAME_INFO;
+    // SAFETY: buf 夠大（head + bytes < total）、對齊到 8；檔名從 FileName 的位置開始寫，不超出 buf。
+    unsafe {
+        (*info).Anonymous.ReplaceIfExists = false;
+        (*info).FileNameLength = bytes as u32;
+        let dst = (info as *mut u8).add(head) as *mut u16;
+        std::ptr::copy_nonoverlapping(target.as_ptr(), dst, target.len());
+    }
+    // SAFETY: src 是開著的 handle（有 DELETE 權限）；info 跟 total 一致。
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(src.as_raw_handle()),
+            FileRenameInfo,
+            info as *const _,
+            total as u32,
+        )
+    }
+    .map_err(to_io)
 }
 
 /// 日誌檔刪掉之後呼叫（ADR-0009）：解除安裝資料夾空了才刪，只刪這一層。

@@ -1,6 +1,6 @@
 # 053：倒著還原支援取代、移除檔案
 
-- 狀態：待做
+- 狀態：完成（commit 見 README 總表；2026-12-15）
 - 危險區：是（還原，會刪檔案、搬檔案）
 - 建議模型：Opus
 - 審查：Opus 自己寫
@@ -41,3 +41,14 @@
 
 - 不要碰安裝流程（058）、不要碰收尾（059：刪備份、留在旁邊）。
 - 不要用複製代替改名。
+
+## 結果
+
+- 2026-12-15：Opus 寫。
+- 允許的根：`check_op(op, run)` 多吃這一行所在那段的 id。`backup` 只能在 `<安裝目錄>\.dew-<run>\` 底下（不分大小寫、不能是資料夾本身、別段的不行）；不合規則是新的 `Rule::NotBackup`。`replace_file` 的 `path` 照 `create_file`（可以是解除安裝資料夾的 uninstall.exe），`remove_file` 的 `path` 只能在安裝目錄。`.dew-` 是 `product::BACKUP_PREFIX`，有測試確認它跟 `PRODUCT_NAME` 一致。
+- 回滾的順序：先打開備份（不在 → `Skipped`，`path` 完全不碰）、確認位置；再打開目標資料夾、確認位置；最後才刪新檔、改名。新檔位置變成資料夾、目標已經有東西 → `Failed`，舊檔留在備份。
+- 踩到的坑：`SetFileInformationByHandle` 的改名**不接受「資料夾 handle + 相對檔名」**，`RootDirectory` 不是 NULL 就回參數錯誤（os error 87），用 `FileRenameInfoEx` 也一樣。改成用完整路徑；為了讓完整路徑可靠，目標資料夾打開時不給別人刪除／改名的權限，開著的期間它和上面每一層都改不了名（有測試確認）。
+- 解除安裝：`replace_file` 照 `create_file`（沒改過才刪）；`remove_file` 回 `Skipped`。兩段日誌的測試：沒改過的拆乾淨，改過的兩段都留。
+- 故意弄壞四處（備份不在照樣刪新檔、junction 不擋、目標資料夾不釘住、改名改成蓋掉），每一處都有測試失敗。
+- 留給 058：uninstall.exe 在 `%LOCALAPPDATA%`，安裝目錄在別顆磁碟的話，備份搬不過去（改名跨磁碟會失敗）。要不要把 uninstall.exe 記成 `replace_file`、還是另外處理，058 決定。
+- 三個檢查都過（stub lib 193 個，一個一個跑）。

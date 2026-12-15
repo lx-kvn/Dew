@@ -9,6 +9,8 @@ use crate::journal::RegValue;
 const LOCAL: &str = r"C:\Users\x\AppData\Local";
 const PARENT: &str = r"Software\DewTest\none\Uninstall";
 const APP: &str = "com.example.foo";
+/// 日誌裡這一段的 id（`check_op` 用它找這一段的備份位置）。
+const RUN: &str = "r1";
 
 /// 假的環境：路徑都是假的，不會碰到真的資料夾（只查屬性，不存在就停）。
 fn fake_env() -> Env {
@@ -159,14 +161,18 @@ fn 依動作種類檢查() {
     };
     let start = format!(r"{LOCAL}\StartMenu\Programs");
 
-    r.check_op(&file(&format!(r"{LOCAL}\Programs\Foo\a.exe")))
+    r.check_op(&file(&format!(r"{LOCAL}\Programs\Foo\a.exe")), RUN)
         .unwrap();
-    r.check_op(&Op::CreateDir {
-        path: PathBuf::from(format!(r"{LOCAL}\Programs\Foo\bin")),
-    })
+    r.check_op(
+        &Op::CreateDir {
+            path: PathBuf::from(format!(r"{LOCAL}\Programs\Foo\bin")),
+        },
+        RUN,
+    )
     .unwrap();
-    r.check_op(&lnk(&format!(r"{start}\Foo.lnk"))).unwrap();
-    r.check_op(&lnk(&format!(r"{start}\富士.LNK"))).unwrap();
+    r.check_op(&lnk(&format!(r"{start}\Foo.lnk")), RUN).unwrap();
+    r.check_op(&lnk(&format!(r"{start}\富士.LNK")), RUN)
+        .unwrap();
 
     // 檔案不能動到捷徑資料夾；捷徑只能是直接一層的 .lnk、不能在安裝目錄
     let cases: &[(Op, Rule)] = &[
@@ -186,7 +192,7 @@ fn 依動作種類檢查() {
         ),
     ];
     for (op, want) in cases {
-        assert_eq!(&rule_of(r.check_op(op)), want, "{op:?}");
+        assert_eq!(&rule_of(r.check_op(op, RUN)), want, "{op:?}");
     }
 
     let reg = |key: &str| Op::RegSetValue {
@@ -198,9 +204,9 @@ fn 依動作種類檢查() {
             data: vec![],
         }),
     };
-    r.check_op(&reg(&format!(r"{PARENT}\{APP}"))).unwrap();
+    r.check_op(&reg(&format!(r"{PARENT}\{APP}")), RUN).unwrap();
     assert_eq!(
-        rule_of(r.check_op(&reg(r"Software\Microsoft\Windows\CurrentVersion\Run"))),
+        rule_of(r.check_op(&reg(r"Software\Microsoft\Windows\CurrentVersion\Run"), RUN)),
         Rule::KeyOutsideRoots
     );
 }
@@ -463,10 +469,12 @@ fn 解除安裝資料夾_只認直接底下的檔案() {
     };
 
     // 直接底下的檔案可以（大小寫不同也一樣）。
-    r.check_op(&file(&format!(r"{ud}\uninstall.exe"))).unwrap();
-    r.check_op(&file(&format!(
-        r"{LOCAL}\DATA\dew\UNINSTALL\{APP}\uninstall.exe"
-    )))
+    r.check_op(&file(&format!(r"{ud}\uninstall.exe")), RUN)
+        .unwrap();
+    r.check_op(
+        &file(&format!(r"{LOCAL}\DATA\dew\UNINSTALL\{APP}\uninstall.exe")),
+        RUN,
+    )
     .unwrap();
     r.check_in_uninstall_dir(Path::new(&format!(r"{ud}\uninstall-journal.jsonl")))
         .unwrap();
@@ -508,7 +516,7 @@ fn 解除安裝資料夾_只認直接底下的檔案() {
         ),
     ];
     for (op, want) in cases {
-        assert_eq!(&rule_of(r.check_op(op)), want, "{op:?}");
+        assert_eq!(&rule_of(r.check_op(op, RUN)), want, "{op:?}");
     }
     // 安裝目錄的檢查不放行解除安裝資料夾。
     assert_eq!(
@@ -561,4 +569,120 @@ fn 解除安裝資料夾被換成_junction_擋() {
         Rule::ReparsePoint
     );
     fs::remove_dir(&parent).unwrap();
+}
+
+#[test]
+fn 取代和移除檔案_備份只能在這一段自己的備份資料夾() {
+    let r = roots();
+    let foo = format!(r"{LOCAL}\Programs\Foo");
+    let ud = format!(r"{LOCAL}\Data\Dew\Uninstall\{APP}");
+    let replace = |p: &str, b: &str| Op::ReplaceFile {
+        path: PathBuf::from(p),
+        backup: PathBuf::from(b),
+        size: 0,
+        crc32: 0,
+    };
+    let remove = |p: &str, b: &str| Op::RemoveFile {
+        path: PathBuf::from(p),
+        backup: PathBuf::from(b),
+    };
+
+    r.check_op(
+        &replace(&format!(r"{foo}\a.exe"), &format!(r"{foo}\.dew-r1\1")),
+        RUN,
+    )
+    .unwrap();
+    r.check_op(
+        &replace(&format!(r"{foo}\bin\a.exe"), &format!(r"{foo}\.DEW-R1\x\2")),
+        RUN,
+    )
+    .unwrap();
+    r.check_op(
+        &remove(&format!(r"{foo}\old.dll"), &format!(r"{foo}\.dew-r1\3")),
+        RUN,
+    )
+    .unwrap();
+    // 解除安裝資料夾的檔案（uninstall.exe）可以取代，備份一樣放安裝目錄的備份資料夾
+    r.check_op(
+        &replace(
+            &format!(r"{ud}\uninstall.exe"),
+            &format!(r"{foo}\.dew-r1\4"),
+        ),
+        RUN,
+    )
+    .unwrap();
+
+    let cases: &[(Op, Rule)] = &[
+        // 備份資料夾本身、別段的備份資料夾、名字差一點的
+        (
+            replace(&format!(r"{foo}\a.exe"), &format!(r"{foo}\.dew-r1")),
+            Rule::NotBackup,
+        ),
+        (
+            replace(&format!(r"{foo}\a.exe"), &format!(r"{foo}\.dew-r2\1")),
+            Rule::NotBackup,
+        ),
+        (
+            replace(&format!(r"{foo}\a.exe"), &format!(r"{foo}\.dew-r10\1")),
+            Rule::NotBackup,
+        ),
+        (
+            replace(&format!(r"{foo}\a.exe"), &format!(r"{foo}\dew-r1\1")),
+            Rule::NotBackup,
+        ),
+        // 安裝目錄底下但不在備份資料夾、不是第一層
+        (
+            replace(&format!(r"{foo}\a.exe"), &format!(r"{foo}\b.exe")),
+            Rule::NotBackup,
+        ),
+        (
+            replace(&format!(r"{foo}\a.exe"), &format!(r"{foo}\bin\.dew-r1\1")),
+            Rule::NotBackup,
+        ),
+        // 安裝目錄外面
+        (
+            replace(
+                &format!(r"{foo}\a.exe"),
+                &format!(r"{LOCAL}\Programs\.dew-r1\1"),
+            ),
+            Rule::OutsideRoots,
+        ),
+        (
+            replace(&format!(r"{foo}\a.exe"), &format!(r"{ud}\.dew-r1\1")),
+            Rule::OutsideRoots,
+        ),
+        // 用 .. 繞出去
+        (
+            replace(&format!(r"{foo}\a.exe"), &format!(r"{foo}\.dew-r1\..\..\x")),
+            Rule::DotComponent,
+        ),
+        // path 的規則：取代跟 create_file 一樣；移除只能在安裝目錄
+        (
+            replace(&format!(r"{LOCAL}\x.exe"), &format!(r"{foo}\.dew-r1\1")),
+            Rule::OutsideRoots,
+        ),
+        (
+            replace(&format!(r"{ud}\sub\x.exe"), &format!(r"{foo}\.dew-r1\1")),
+            Rule::OutsideRoots,
+        ),
+        (
+            remove(
+                &format!(r"{ud}\uninstall.exe"),
+                &format!(r"{foo}\.dew-r1\1"),
+            ),
+            Rule::OutsideRoots,
+        ),
+        (remove(&foo, &format!(r"{foo}\.dew-r1\1")), Rule::IsRoot),
+    ];
+    for (op, want) in cases {
+        assert_eq!(&rule_of(r.check_op(op, RUN)), want, "{op:?}");
+    }
+    // 同一行換成別段來看就不行
+    assert_eq!(
+        rule_of(r.check_op(
+            &remove(&format!(r"{foo}\old.dll"), &format!(r"{foo}\.dew-r1\3")),
+            "r2"
+        )),
+        Rule::NotBackup
+    );
 }

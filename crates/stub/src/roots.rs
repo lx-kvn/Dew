@@ -31,6 +31,7 @@ use windows::core::{GUID, PCWSTR};
 
 use crate::env::{Env, known_folder};
 use crate::journal::{Op, RegRoot};
+use crate::product::BACKUP_PREFIX;
 
 /// 被擋下來的原因：哪一條規則、擋的是什麼。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +74,8 @@ pub enum Rule {
     BadAppId,
     /// 登錄表的根不是 HKCU。
     BadRegRoot,
+    /// 取代、移除檔案的備份不在這一段自己的備份位置（ADR-0013 第 3 點）。
+    NotBackup,
     /// 機碼寫法不對（空元件、開頭或結尾是 `\`）。
     BadKey,
     /// 機碼不在本程式自己的解除安裝機碼底下。
@@ -97,6 +100,7 @@ impl fmt::Display for Reject {
             Rule::TooShallow => "離磁碟機根目錄太近，至少要兩層".to_string(),
             Rule::BadAppId => "App ID 不能當機碼名稱".to_string(),
             Rule::BadRegRoot => "登錄表只允許 HKCU".to_string(),
+            Rule::NotBackup => "不在這次安裝自己的備份位置".to_string(),
             Rule::BadKey => "機碼寫法不對".to_string(),
             Rule::KeyOutsideRoots => "不在本程式自己的解除安裝機碼底下".to_string(),
         };
@@ -122,6 +126,11 @@ pub struct AllowedRoots {
     data_dir: Comps,
     /// 解除安裝資料夾 `<data_dir>\Uninstall\<App ID>`（ADR-0009）：只允許它直接底下的檔案。
     uninstall_dir: Comps,
+}
+
+/// 這一段（`run`）的備份暫存資料夾名：`.dew-<run>`（ADR-0013 第 3 點）。
+pub fn backup_dir_name(run: &str) -> String {
+    format!("{BACKUP_PREFIX}{run}")
 }
 
 /// 解除安裝資料夾的上層名稱（在 `data_dir` 底下）。
@@ -544,6 +553,40 @@ impl AllowedRoots {
         check_no_reparse(c.len(), &c).map_err(reject)
     }
 
+    /// 檔案（`create_file`、`replace_file` 的 `path`）：看起來在解除安裝資料夾裡就照那邊的規則
+    /// （比較嚴），不然照安裝目錄。
+    fn looks_in_uninstall_dir(&self, p: &Path) -> bool {
+        normalize(p)
+            .map(|c| starts_with(&c, &self.uninstall_dir))
+            .unwrap_or(false)
+    }
+
+    fn check_file(&self, p: &Path) -> Result<(), Reject> {
+        if self.looks_in_uninstall_dir(p) {
+            self.check_in_uninstall_dir(p)
+        } else {
+            self.check_in_install_dir(p)
+        }
+    }
+
+    /// 備份 `backup` 是不是在 `run` 這一段自己的備份位置：`<安裝目錄>\.dew-<run>\` **底下**
+    /// （不能是這個資料夾本身），一路上沒有重新導向點。比對不分大小寫（ADR-0013 第 3 點）。
+    ///
+    /// 備份靠同一顆磁碟的改名搬過去，`path` 在解除安裝資料夾而且跟安裝目錄不同顆磁碟的話，
+    /// 搬的時候就會失敗（`Failed`），不會亂動；要不要記成 `replace_file` 是 058 的事。
+    pub fn check_backup(&self, backup: &Path, run: &str) -> Result<(), Reject> {
+        let c = self.check_under(backup, &[&self.install_dir])?;
+        let n = self.install_dir.len();
+        let dir_name: Vec<u16> = backup_dir_name(run).encode_utf16().collect();
+        if c.len() < n + 2 || !eq_ci(&c[n], &dir_name) {
+            return Err(Reject {
+                rule: Rule::NotBackup,
+                target: backup.display().to_string(),
+            });
+        }
+        Ok(())
+    }
+
     fn check_under(&self, p: &Path, roots: &[&Comps]) -> Result<Comps, Reject> {
         let reject = |rule| Reject {
             rule,
@@ -600,26 +643,19 @@ impl AllowedRoots {
     /// - `create_shortcut`：只能是捷徑資料夾底下**直接一層**的 `.lnk`，
     ///   這樣改過的日誌最多也只能刪到開始功能表裡的捷徑。
     /// - 登錄表：`check_key`。
-    pub fn check_op(&self, op: &Op) -> Result<(), Reject> {
+    /// - `replace_file`：`path` 照 `create_file` 的規則；`remove_file` 的 `path` 只能在安裝目錄底下。
+    ///   `backup` 只能在**這一段**（`run`，也就是這行所在的那段）自己的備份位置，見 [`Self::check_backup`]。
+    pub fn check_op(&self, op: &Op, run: &str) -> Result<(), Reject> {
         match op {
-            Op::CreateFile { path, .. } => {
-                // 看起來在解除安裝資料夾裡就照那邊的規則（比較嚴），不然照安裝目錄。
-                let in_uninstall = normalize(path)
-                    .map(|c| starts_with(&c, &self.uninstall_dir))
-                    .unwrap_or(false);
-                if in_uninstall {
-                    self.check_in_uninstall_dir(path)
-                } else {
-                    self.check_in_install_dir(path)
-                }
-            }
+            Op::CreateFile { path, .. } => self.check_file(path),
             Op::CreateDir { path } => self.check_in_install_dir(path),
-            // 053 接手：備份要限定在 `<install_dir>\.dew-<run>\` 底下、`path` 也可能在解除安裝資料夾
-            // （uninstall.exe）。在那之前還原根本不會動這兩種（`undo_one` 一律回 `Failed`），
-            // 這裡先用最嚴的：兩個都要在安裝目錄底下。
-            Op::ReplaceFile { path, backup, .. } | Op::RemoveFile { path, backup } => {
+            Op::ReplaceFile { path, backup, .. } => {
+                self.check_file(path)?;
+                self.check_backup(backup, run)
+            }
+            Op::RemoveFile { path, backup } => {
                 self.check_in_install_dir(path)?;
-                self.check_in_install_dir(backup)
+                self.check_backup(backup, run)
             }
             Op::CreateShortcut { path } => {
                 let c = self.check_under(path, &[&self.shortcut_dir])?;

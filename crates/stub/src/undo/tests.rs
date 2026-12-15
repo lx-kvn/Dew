@@ -576,3 +576,364 @@ fn 安裝目錄不是這次建的就不刪() {
         Outcome::Skipped(Why::NotFound)
     ));
 }
+
+// ---- 取代、移除檔案（053） ----
+
+/// 這一段的第 `n` 個備份：`<安裝目錄>\.dew-<run>\<n>`。
+fn backup_of(s: &Setup, w: &JournalWriter, n: u32) -> PathBuf {
+    s.dir
+        .join(crate::roots::backup_dir_name(w.run_id()))
+        .join(n.to_string())
+}
+
+/// 先記，再把原檔搬到備份，再寫新的（ADR-0013 第 3 點的順序）。
+fn replace(w: &mut JournalWriter, p: &Path, backup: &Path, data: &[u8]) {
+    record_replace(w, p, backup, data);
+    move_away(p, backup);
+    fs::write(p, data).unwrap();
+}
+
+fn record_replace(w: &mut JournalWriter, p: &Path, backup: &Path, data: &[u8]) {
+    w.record(&[Op::ReplaceFile {
+        path: p.into(),
+        backup: backup.into(),
+        size: data.len() as u64,
+        crc32: crc32fast::hash(data),
+    }])
+    .unwrap();
+}
+
+fn record_remove(w: &mut JournalWriter, p: &Path, backup: &Path) {
+    w.record(&[Op::RemoveFile {
+        path: p.into(),
+        backup: backup.into(),
+    }])
+    .unwrap();
+}
+
+fn move_away(p: &Path, backup: &Path) {
+    fs::create_dir_all(backup.parent().unwrap()).unwrap();
+    fs::rename(p, backup).unwrap();
+}
+
+/// 第一段裝好 a.txt（內容 old），回傳第二段的 writer。
+fn installed_then_upgrading(s: &Setup) -> JournalWriter {
+    let mut w = s.begin();
+    file(&mut w, &s.dir.join("a.txt"), b"old");
+    w.commit().unwrap();
+    s.begin()
+}
+
+fn pending(s: &Setup) -> Vec<Run> {
+    s.runs().into_iter().filter(|r| !r.committed).collect()
+}
+
+fn only_outcome(r: &Report) -> &Outcome {
+    assert_eq!(r.items.len(), 1, "{:#?}", outcomes(r));
+    &r.items[0].outcome
+}
+
+#[test]
+fn 回滾_取代_新檔刪掉_舊檔搬回來() {
+    let s = Setup::new();
+    let mut w = installed_then_upgrading(&s);
+    let a = s.dir.join("a.txt");
+    let b = backup_of(&s, &w, 1);
+    replace(&mut w, &a, &b, b"new!");
+    drop(w);
+
+    let report = undo(&pending(&s), Mode::Rollback, &s.roots);
+    assert!(matches!(only_outcome(&report), Outcome::Done));
+    assert_eq!(fs::read(&a).unwrap(), b"old");
+    assert!(!b.exists());
+}
+
+#[test]
+fn 回滾_取代_備份還沒搬_原檔不動() {
+    let s = Setup::new();
+    let mut w = installed_then_upgrading(&s);
+    let a = s.dir.join("a.txt");
+    let b = backup_of(&s, &w, 1);
+    record_replace(&mut w, &a, &b, b"new!");
+    drop(w); // 記了就當掉，還沒搬
+
+    let report = undo(&pending(&s), Mode::Rollback, &s.roots);
+    assert!(matches!(
+        only_outcome(&report),
+        Outcome::Skipped(Why::NotFound)
+    ));
+    assert_eq!(fs::read(&a).unwrap(), b"old");
+}
+
+#[test]
+fn 回滾_取代_搬走了但新檔還沒寫() {
+    let s = Setup::new();
+    let mut w = installed_then_upgrading(&s);
+    let a = s.dir.join("a.txt");
+    let b = backup_of(&s, &w, 1);
+    record_replace(&mut w, &a, &b, b"new!");
+    move_away(&a, &b);
+    drop(w);
+
+    let report = undo(&pending(&s), Mode::Rollback, &s.roots);
+    assert!(matches!(only_outcome(&report), Outcome::Done));
+    assert_eq!(fs::read(&a).unwrap(), b"old");
+    assert!(!b.exists());
+}
+
+#[test]
+fn 回滾_取代_原位置被換成資料夾_不動_舊檔留在備份() {
+    let s = Setup::new();
+    let mut w = installed_then_upgrading(&s);
+    let a = s.dir.join("a.txt");
+    let b = backup_of(&s, &w, 1);
+    record_replace(&mut w, &a, &b, b"new!");
+    move_away(&a, &b);
+    fs::create_dir(&a).unwrap();
+    fs::write(a.join("inside.txt"), b"x").unwrap();
+    drop(w);
+
+    let report = undo(&pending(&s), Mode::Rollback, &s.roots);
+    assert!(matches!(only_outcome(&report), Outcome::Failed(_)));
+    assert!(a.join("inside.txt").exists());
+    assert_eq!(fs::read(&b).unwrap(), b"old");
+}
+
+#[test]
+fn 回滾_移除_搬回來_還沒搬就不動() {
+    let s = Setup::new();
+    let mut w = s.begin();
+    file(&mut w, &s.dir.join("a.txt"), b"a");
+    file(&mut w, &s.dir.join("b.txt"), b"b");
+    w.commit().unwrap();
+
+    let mut w = s.begin();
+    let (a, b) = (s.dir.join("a.txt"), s.dir.join("b.txt"));
+    let (ba, bb) = (backup_of(&s, &w, 1), backup_of(&s, &w, 2));
+    record_remove(&mut w, &a, &ba);
+    move_away(&a, &ba);
+    record_remove(&mut w, &b, &bb); // 記了還沒搬
+    drop(w);
+
+    let report = undo(&pending(&s), Mode::Rollback, &s.roots);
+    let got = outcomes(&report);
+    assert_eq!(
+        got,
+        ["remove_file 跳過：已經不在了", "remove_file 完成"],
+        "{got:#?}"
+    );
+    assert_eq!(fs::read(&a).unwrap(), b"a");
+    assert_eq!(fs::read(&b).unwrap(), b"b");
+    assert!(!ba.exists());
+}
+
+#[test]
+fn 回滾_移除_原位置已經有東西_不蓋() {
+    let s = Setup::new();
+    let mut w = installed_then_upgrading(&s);
+    let a = s.dir.join("a.txt");
+    let b = backup_of(&s, &w, 1);
+    record_remove(&mut w, &a, &b);
+    move_away(&a, &b);
+    fs::write(&a, b"someone else").unwrap();
+    drop(w);
+
+    let report = undo(&pending(&s), Mode::Rollback, &s.roots);
+    assert!(matches!(only_outcome(&report), Outcome::Failed(_)));
+    assert_eq!(fs::read(&a).unwrap(), b"someone else");
+    assert_eq!(fs::read(&b).unwrap(), b"old");
+}
+
+#[test]
+fn 回滾_備份不在這一段的備份資料夾_拒絕_什麼都不動() {
+    let s = Setup::new();
+    let mut w = installed_then_upgrading(&s);
+    let a = s.dir.join("a.txt");
+    let b = s.dir.join("b.txt"); // 安裝目錄裡，但不是備份資料夾
+    replace(&mut w, &a, &b, b"new!");
+    drop(w);
+
+    let report = undo(&pending(&s), Mode::Rollback, &s.roots);
+    assert!(
+        matches!(only_outcome(&report), Outcome::Refused(r) if r.rule == Rule::NotBackup),
+        "{:#?}",
+        outcomes(&report)
+    );
+    assert_eq!(fs::read(&a).unwrap(), b"new!");
+    assert_eq!(fs::read(&b).unwrap(), b"old");
+}
+
+#[test]
+fn 回滾_備份資料夾被換成_junction_拒絕_外面的東西還在() {
+    let s = Setup::new();
+    let mut w = installed_then_upgrading(&s);
+    let a = s.dir.join("a.txt");
+    let b = backup_of(&s, &w, 1);
+    replace(&mut w, &a, &b, b"new!");
+    drop(w);
+
+    // 備份資料夾換成指向外面的 junction，外面剛好有同名檔案
+    let outside = s.t.root.join("Outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("1"), b"outside").unwrap();
+    fs::remove_file(&b).unwrap();
+    fs::remove_dir(b.parent().unwrap()).unwrap();
+    junction(b.parent().unwrap(), &outside);
+
+    let report = undo(&pending(&s), Mode::Rollback, &s.roots);
+    assert!(
+        matches!(only_outcome(&report), Outcome::Refused(r) if r.rule == Rule::ReparsePoint),
+        "{:#?}",
+        outcomes(&report)
+    );
+    assert_eq!(fs::read(outside.join("1")).unwrap(), b"outside");
+    assert_eq!(fs::read(&a).unwrap(), b"new!");
+
+    // 檢查之後才被換掉：直接呼叫搬回那一步。實際開到的位置不對 → 拒絕，而且**新檔也還沒刪**。
+    let o = move_back(&b, &a, true);
+    assert!(
+        matches!(&o, Outcome::Refused(r) if r.rule == Rule::PathChanged),
+        "{o}"
+    );
+    assert_eq!(fs::read(outside.join("1")).unwrap(), b"outside");
+    assert_eq!(fs::read(&a).unwrap(), b"new!");
+}
+
+#[test]
+fn 搬回去的資料夾被換成_junction_不會搬到外面() {
+    let s = Setup::new();
+    let mut w = s.begin();
+    mkdir(&mut w, &s.dir.join("sub"));
+    file(&mut w, &s.dir.join(r"sub\a.txt"), b"old");
+    w.commit().unwrap();
+    let mut w = s.begin();
+    let a = s.dir.join(r"sub\a.txt");
+    let b = backup_of(&s, &w, 1);
+    record_remove(&mut w, &a, &b);
+    move_away(&a, &b);
+    drop(w);
+
+    let outside = s.t.root.join("Outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::remove_dir(s.dir.join("sub")).unwrap();
+    junction(&s.dir.join("sub"), &outside);
+
+    // 檢查之後才被換掉：直接呼叫搬回那一步
+    let o = move_back(&b, &a, false);
+    assert!(
+        matches!(&o, Outcome::Refused(r) if r.rule == Rule::ReparsePoint),
+        "{o}"
+    );
+    assert!(!outside.join("a.txt").exists());
+    assert_eq!(fs::read(&b).unwrap(), b"old");
+
+    // 走正常流程也一樣
+    let report = undo(&pending(&s), Mode::Rollback, &s.roots);
+    assert!(report.problems().count() == 1, "{:#?}", outcomes(&report));
+    assert!(!outside.join("a.txt").exists());
+    assert_eq!(fs::read(&b).unwrap(), b"old");
+}
+
+#[test]
+fn 解除安裝_取代的檔案沒改過才刪_移除的不動() {
+    let s = Setup::new();
+    let mut w = s.begin();
+    for n in ["a.txt", "b.txt", "c.txt"] {
+        file(&mut w, &s.dir.join(n), b"v1");
+    }
+    w.commit().unwrap();
+
+    let mut w = s.begin();
+    let (a, b, c) = (
+        s.dir.join("a.txt"),
+        s.dir.join("b.txt"),
+        s.dir.join("c.txt"),
+    );
+    let bk: Vec<PathBuf> = (1..=3).map(|n| backup_of(&s, &w, n)).collect();
+    replace(&mut w, &a, &bk[0], b"v2");
+    replace(&mut w, &b, &bk[1], b"v2");
+    record_remove(&mut w, &c, &bk[2]);
+    move_away(&c, &bk[2]);
+    w.commit().unwrap();
+
+    fs::write(&b, b"user edit").unwrap();
+    fs::write(&c, b"user made a new c").unwrap();
+
+    let report = undo(&s.runs(), Mode::Uninstall, &s.roots);
+    assert!(report.is_clean(), "{:#?}", outcomes(&report));
+    assert!(!a.exists());
+    assert_eq!(fs::read(&b).unwrap(), b"user edit");
+    assert_eq!(fs::read(&c).unwrap(), b"user made a new c");
+    // 第二段：c 不動、b 改過留下、a 刪掉；第一段：c、b 跟 v1 不一樣留下、a 已經不在
+    assert_eq!(
+        outcomes(&report),
+        [
+            "remove_file 跳過：已經不在了",
+            "replace_file 留下：內容被改過",
+            "replace_file 完成",
+            "create_file 留下：內容被改過",
+            "create_file 留下：內容被改過",
+            "create_file 跳過：已經不在了",
+        ]
+    );
+}
+
+#[test]
+fn 兩段日誌_後面取代前面的檔案_解除安裝拆乾淨() {
+    let s = Setup::new();
+    let mut w = s.begin();
+    mkdir(&mut w, &s.dir.join("bin"));
+    file(&mut w, &s.dir.join(r"bin\app.exe"), b"app 1.0");
+    w.commit().unwrap();
+    let mut w = s.begin();
+    let exe = s.dir.join(r"bin\app.exe");
+    let b = backup_of(&s, &w, 1);
+    replace(&mut w, &exe, &b, b"app 2.0");
+    w.commit().unwrap();
+    // 059 收尾會刪備份；這裡自己刪，模擬收完尾
+    fs::remove_file(&b).unwrap();
+    fs::remove_dir(b.parent().unwrap()).unwrap();
+
+    let report = undo(&s.runs(), Mode::Uninstall, &s.roots);
+    assert!(report.is_clean(), "{:#?}", outcomes(&report));
+    assert_eq!(leftovers(&s), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn 兩段日誌_改過的檔案兩段都留() {
+    let s = Setup::new();
+    let mut w = s.begin();
+    file(&mut w, &s.dir.join("app.exe"), b"app 1.0");
+    w.commit().unwrap();
+    let mut w = s.begin();
+    let exe = s.dir.join("app.exe");
+    let b = backup_of(&s, &w, 1);
+    replace(&mut w, &exe, &b, b"app 2.0");
+    w.commit().unwrap();
+    fs::write(&exe, b"patched by user").unwrap();
+
+    let report = undo(&s.runs(), Mode::Uninstall, &s.roots);
+    assert_eq!(
+        outcomes(&report),
+        [
+            "replace_file 留下：內容被改過",
+            "create_file 留下：內容被改過"
+        ]
+    );
+    assert_eq!(fs::read(&exe).unwrap(), b"patched by user");
+}
+
+#[test]
+fn 目標資料夾開著的時候_它和上層都不能改名() {
+    // rename_into 靠這一點：用完整路徑改名之前，路徑上每一層都換不掉。
+    let s = Setup::new();
+    let sub = s.dir.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let pinned = open_pinned_dir(&sub).unwrap();
+    assert!(fs::rename(&sub, s.dir.join("sub2")).is_err());
+    assert!(fs::remove_dir(&sub).is_err());
+    let moved = s.dir.with_file_name("Foo2");
+    assert!(fs::rename(&s.dir, &moved).is_err());
+    drop(pinned);
+    fs::rename(&sub, s.dir.join("sub2")).unwrap();
+}
