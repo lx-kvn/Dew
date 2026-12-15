@@ -43,7 +43,7 @@
 
 任務單 059 的收尾會依照日誌記錄的 CRC，決定 `remove_file` 的備份要刪除，還是改名搬回原資料夾。捷徑沒有記錄 CRC，如果照這個規則處理，舊捷徑會被當成「使用者改過的檔案」，以 `<名稱> (<舊版本>).lnk` 的名稱搬回開始功能表。
 
-本單要修改 059 的收尾：`remove_file` 的 `path` 通過 `roots.check_shortcut` 時，備份一律刪除，不搬回原處。059 完成後，Opus 會在這裡補上要修改的函式名稱。
+本單要修改 `crates/stub/src/install/finish.rs` 的 `should_keep`：在最前面加一條規則，項目是 `Op::RemoveFile`，而且 `path` 通過 `roots.check_shortcut` 時，回傳 `false`，備份一律刪除。另外，收尾第 1 步第 4 點的改名目標檢查目前是 `check_in_install_dir`，捷徑不會走到那裡，所以不需要修改。
 
 ### 4. 讀取捷徑目標的測試輔助函式
 
@@ -55,7 +55,7 @@
 - `crates/stub/src/install.rs`、`install/tests.rs`
 - `crates/stub/src/ops/shortcut.rs`
 - `crates/stub/src/ops/files.rs`（只限把 `path_key` 改成 `pub(crate)`）
-- 059 收尾所在的檔案（059 完成後補上）
+- `crates/stub/src/install/finish.rs`（只修改 `should_keep`）
 
 ## 做完長什麼樣子
 
