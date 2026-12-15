@@ -1,0 +1,4 @@
+開著的 exe 改名搬走：Ok("成功")
+原位置寫新的：Ok("成功")
+刪掉搬走的那份（程式還開著）：Err(Os { code: 5, kind: PermissionDenied, message: "存取被拒。" })
+程式關掉後再刪：Ok("成功")
