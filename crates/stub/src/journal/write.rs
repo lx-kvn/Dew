@@ -13,7 +13,8 @@ use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use super::read::{parse, read_limited};
 use super::{Op, RunBegin, SCHEMA};
 
-/// 寫一個 run。用法：[`begin`](Self::begin) → 每批動作先 [`record`](Self::record) 再做 → [`commit`](Self::commit)。
+/// 寫一個 run。用法：[`begin`](Self::begin) → 每批動作先 [`record`](Self::record) 再做 → [`commit`](Self::commit)
+/// （失敗的話還原完再 [`abort`](Self::abort)）。
 ///
 /// 沒有 commit 就 drop，這個 run 讀回來就是 `committed = false`（要回滾的那種）。
 pub struct JournalWriter {
@@ -118,18 +119,16 @@ impl JournalWriter {
         self.write_durable(line.as_bytes())
     }
 
+    /// 這段回滾完了：寫入 `abort` 並確定寫進硬碟（ADR-0013 第 3 點）。
+    /// 呼叫的人要在**還原全部做完之後**才寫，寫了之後讀日誌就跳過這一段。
+    pub fn abort(mut self) -> io::Result<()> {
+        let line = self.line(Value::Object(Map::new()), "abort")?;
+        self.write_durable(line.as_bytes())
+    }
+
     /// 組出一行（含 `\n`），並把 seq 往前推。
     fn line(&mut self, body: Value, op: &str) -> io::Result<String> {
-        let Value::Object(mut map) = body else {
-            return Err(invalid("內部錯誤：項目不是 JSON 物件"));
-        };
-        map.insert("op".into(), op.into());
-        map.insert("schema".into(), SCHEMA.into());
-        map.insert("run".into(), self.run.clone().into());
-        map.insert("seq".into(), self.next_seq.into());
-        map.insert("at".into(), now_ms().into());
-        let mut s = serde_json::to_string(&Value::Object(map)).map_err(invalid)?;
-        s.push('\n');
+        let s = make_line(body, op, &self.run, self.next_seq)?;
         self.next_seq += 1;
         Ok(s)
     }
@@ -147,6 +146,56 @@ impl JournalWriter {
         }
         r
     }
+}
+
+/// 寫的那支程式已經不在了（例如當掉後由下一支安裝檔收拾）時，在日誌最後一段補一行 `abort`。
+///
+/// 最後一段必須就是 `run`，而且還沒 `run_commit`、還沒 `abort`，不然不寫、回錯誤。
+/// 最後一行寫到一半就先截掉（讀的規則本來就會丟掉它）。呼叫的人要在還原全部做完之後才呼叫。
+pub fn write_abort(path: &Path, run: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(path)?;
+    let bytes = read_limited(path).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let (runs, valid_len) =
+        parse(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let last = runs
+        .last()
+        .ok_or_else(|| invalid("日誌裡沒有任何一段，不能寫 abort"))?;
+    if last.id != run {
+        return Err(invalid("日誌最後一段不是要 abort 的那一段"));
+    }
+    if last.committed {
+        return Err(invalid("這一段已經完成了，不能 abort"));
+    }
+    if last.aborted {
+        return Err(invalid("這一段已經 abort 過了"));
+    }
+    let seq = last.ops.len() as u64 + 1;
+    let line = make_line(Value::Object(Map::new()), "abort", run, seq)?;
+    if valid_len != bytes.len() {
+        file.set_len(valid_len as u64)?;
+    }
+    file.seek(SeekFrom::End(0))?;
+    file.write_all(line.as_bytes())?;
+    file.sync_data()
+}
+
+/// 組出一行（含 `\n`）。
+fn make_line(body: Value, op: &str, run: &str, seq: u64) -> io::Result<String> {
+    let Value::Object(mut map) = body else {
+        return Err(invalid("內部錯誤：項目不是 JSON 物件"));
+    };
+    map.insert("op".into(), op.into());
+    map.insert("schema".into(), SCHEMA.into());
+    map.insert("run".into(), run.into());
+    map.insert("seq".into(), seq.into());
+    map.insert("at".into(), now_ms().into());
+    let mut s = serde_json::to_string(&Value::Object(map)).map_err(invalid)?;
+    s.push('\n');
+    Ok(s)
 }
 
 fn invalid(e: impl ToString) -> io::Error {

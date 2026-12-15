@@ -49,6 +49,16 @@ fn every_op(dir: &Path) -> Vec<Op> {
         Op::CreateShortcut {
             path: dir.join("StartMenu").join("App.lnk"),
         },
+        Op::ReplaceFile {
+            path: dir.join("bin").join("中文.exe"),
+            backup: dir.join(".dew-x").join("1"),
+            size: 99,
+            crc32: 0x0000_00ff,
+        },
+        Op::RemoveFile {
+            path: dir.join("old.dll"),
+            backup: dir.join(".dew-x").join("2"),
+        },
     ]
 }
 
@@ -281,7 +291,8 @@ fn commit_之後還有同一個_run() {
     let commit_at = lines.iter().position(|l| l.contains("run_commit")).unwrap();
     let mut l = lines[..=commit_at].to_vec();
     let extra = edit_line(&join(&lines), 1, |v| {
-        v["seq"] = (commit_at as u64 + 1).into()
+        // 跟 commit 那行同一個 seq（= ops 數 + 1），「seq 不連續」才不會先擋下來
+        v["seq"] = (commit_at as u64).into()
     });
     l.push(lines_of(&extra)[1].clone());
     l.push(lines[0].clone()); // 讓上一行不是最後一行
@@ -390,4 +401,225 @@ fn base64_來回和嚴格解碼() {
     for bad in ["A", "AA=A", "A===", "TWF=", "TW==TWFu", "TWE?", "TWE"] {
         assert!(b64::decode(bad).is_none(), "{bad:?}");
     }
+}
+
+#[test]
+fn 取代和移除檔案的欄位() {
+    let f = fixture();
+    let bytes = good_journal(&f);
+    // 第 8、9 行（從 0 數 7、8）是 replace_file、remove_file
+    let lines = lines_of(&bytes);
+    let v: serde_json::Value = serde_json::from_str(&lines[7]).unwrap();
+    assert_eq!(v["op"], "replace_file");
+    assert_eq!(v["crc32"], "000000ff");
+    assert_eq!(v["size"], 99);
+    assert!(v["backup"].as_str().unwrap().ends_with(r".dew-x\1"));
+    let v: serde_json::Value = serde_json::from_str(&lines[8]).unwrap();
+    assert_eq!(v["op"], "remove_file");
+    assert!(v.get("size").is_none());
+
+    assert_corrupt(&edit_line(&bytes, 7, |v| v["backup"] = "rel".into()), 8);
+    assert_corrupt(&edit_line(&bytes, 8, |v| v["path"] = "rel".into()), 9);
+    assert_corrupt(
+        &edit_line(&bytes, 8, |v| v["backup"] = v["path"].clone()),
+        9,
+    );
+    assert_corrupt(
+        &edit_line(&bytes, 7, |v| {
+            v.as_object_mut().unwrap().remove("backup");
+        }),
+        8,
+    );
+    assert_corrupt(
+        &edit_line(&bytes, 8, |v| {
+            v.as_object_mut().unwrap().remove("backup");
+        }),
+        9,
+    );
+}
+
+#[test]
+fn 寫入時也檢查取代的欄位() {
+    let f = fixture();
+    let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    let p = f.dir.join("a");
+    assert!(
+        w.record(&[Op::RemoveFile {
+            path: p.clone(),
+            backup: p.clone(),
+        }])
+        .is_err()
+    );
+    assert!(
+        w.record(&[Op::ReplaceFile {
+            path: p,
+            backup: "rel".into(),
+            size: 0,
+            crc32: 0,
+        }])
+        .is_err()
+    );
+}
+
+#[test]
+fn abort_結尾() {
+    let f = fixture();
+    let ops = every_op(&f.dir);
+    let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    w.record(&ops[..2]).unwrap();
+    w.commit().unwrap();
+    let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    w.record(&ops[2..4]).unwrap();
+    w.abort().unwrap();
+
+    let runs = read(&f.path).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(runs[0].committed && !runs[0].aborted);
+    assert!(!runs[1].committed && runs[1].aborted);
+    assert_eq!(runs[1].ops, ops[2..4]);
+
+    // abort 過的段之後還能接新的一段
+    let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    w.record(&ops[4..5]).unwrap();
+    w.commit().unwrap();
+    let runs = read(&f.path).unwrap();
+    assert_eq!(runs.len(), 3);
+    assert!(runs[2].committed);
+}
+
+#[test]
+fn 程式不在了才補_abort() {
+    let f = fixture();
+    let ops = every_op(&f.dir);
+    let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    w.record(&ops[..2]).unwrap();
+    w.commit().unwrap();
+    let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    let id = w.run_id().to_string();
+    w.record(&ops[2..4]).unwrap();
+    drop(w); // 當掉
+
+    // 最後一行寫到一半：補 abort 時先截掉
+    let mut file = fs::OpenOptions::new().append(true).open(&f.path).unwrap();
+    file.write_all(b"{\"schema\":1,\"run\":").unwrap();
+    drop(file);
+
+    assert!(
+        write_abort(&f.path, &"0".repeat(32)).is_err(),
+        "不是最後一段"
+    );
+    write_abort(&f.path, &id).unwrap();
+    let runs = read(&f.path).unwrap();
+    assert!(runs[1].aborted);
+    assert_eq!(runs[1].ops, ops[2..4]);
+    assert!(!fs::read_to_string(&f.path).unwrap().contains("\"run\":{"));
+
+    assert!(write_abort(&f.path, &id).is_err(), "abort 過了不能再 abort");
+    let committed_id = runs[0].id.clone();
+    assert!(write_abort(&f.path, &committed_id).is_err());
+}
+
+#[test]
+fn 已經完成的段不能_abort() {
+    let f = fixture();
+    let w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    let id = w.run_id().to_string();
+    w.commit().unwrap();
+    assert!(write_abort(&f.path, &id).is_err());
+    assert!(read(&f.path).unwrap()[0].committed);
+}
+
+#[test]
+fn abort_的規則() {
+    let f = fixture();
+    let ops = every_op(&f.dir);
+    let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    w.record(&ops[..2]).unwrap();
+    w.abort().unwrap();
+    let bytes = fs::read(&f.path).unwrap();
+    let lines = lines_of(&bytes);
+    assert_eq!(lines.len(), 4);
+    assert!(lines[3].contains("\"abort\""));
+
+    // 下面補的行 seq 都用 3（跟 abort 那行一樣，等於 ops 數 + 1），這樣「seq 不連續」不會先擋下來，
+    // 測到的是 abort／commit 本身的規則。
+    // abort 後面還有同一個 run 的行
+    let mut l = lines.clone();
+    l.push(lines_of(&edit_line(&bytes, 1, |v| v["seq"] = 3.into()))[1].clone());
+    l.push(lines[0].clone()); // 讓上一行不是最後一行
+    assert_corrupt(&join(&l), 5);
+
+    // abort 之後又 commit
+    let mut l = lines.clone();
+    l.push(
+        lines_of(&edit_line(&bytes, 3, |v| {
+            v["seq"] = 3.into();
+            v["op"] = "run_commit".into();
+        }))[3]
+            .clone(),
+    );
+    l.push(lines[0].clone());
+    assert_corrupt(&join(&l), 5);
+
+    // commit 之後又 abort
+    let mut l = lines.clone();
+    l[3] = lines_of(&edit_line(&bytes, 3, |v| v["op"] = "run_commit".into()))[3].clone();
+    l.push(lines_of(&edit_line(&bytes, 3, |v| v["seq"] = 3.into()))[3].clone());
+    l.push(lines[0].clone());
+    assert_corrupt(&join(&l), 5);
+
+    // abort 寫到一半（最後一行）：照舊丟掉，這段還是「沒完成」
+    let cut = bytes.len() - 5;
+    let (runs, _) = parse(&bytes[..cut]).unwrap();
+    assert!(!runs[0].aborted && !runs[0].committed);
+}
+
+#[test]
+fn 找最後一段完成的和跳過退掉的() {
+    let f = fixture();
+    let ops = every_op(&f.dir);
+    let mut ids = Vec::new();
+    // 完成、退掉、完成、退掉、沒完成
+    for (i, end) in ["commit", "abort", "commit", "abort", "none"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+        ids.push(w.run_id().to_string());
+        w.record(&ops[i..=i]).unwrap();
+        match end {
+            "commit" => w.commit().unwrap(),
+            "abort" => w.abort().unwrap(),
+            _ => drop(w),
+        }
+    }
+    let runs = read(&f.path).unwrap();
+    assert_eq!(last_committed(&runs).unwrap().id, ids[2]);
+    let live: Vec<&str> = live_runs(&runs).map(|r| r.id.as_str()).collect();
+    assert_eq!(live, [&ids[0], &ids[2], &ids[4]]);
+
+    assert!(last_committed(&[]).is_none());
+    assert!(last_committed(&runs[1..2]).is_none());
+    assert_eq!(live_runs(&[]).count(), 0);
+}
+
+#[test]
+fn 舊版寫的日誌照樣讀得懂() {
+    // M1～M3 的空殼寫的樣子：只有建立類的項目、沒有 abort
+    let run = "0123456789abcdef0123456789abcdef";
+    let text = format!(
+        concat!(
+            "{{\"schema\":1,\"run\":\"{r}\",\"seq\":0,\"at\":1,\"op\":\"run_begin\",",
+            "\"scope\":\"user\",\"app_id\":\"{r}\",\"app_version\":\"1.0\",",
+            "\"install_dir\":\"C:\\\\x\\\\App\",\"install_dir_created\":true}}\n",
+            "{{\"schema\":1,\"run\":\"{r}\",\"seq\":1,\"at\":1,\"op\":\"create_file\",",
+            "\"path\":\"C:\\\\x\\\\App\\\\a.exe\",\"size\":3,\"crc32\":\"0000abcd\"}}\n",
+            "{{\"schema\":1,\"run\":\"{r}\",\"seq\":2,\"at\":1,\"op\":\"run_commit\"}}\n",
+        ),
+        r = run
+    );
+    let (runs, _) = parse(text.as_bytes()).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert!(runs[0].committed && !runs[0].aborted);
+    assert_eq!(runs[0].ops.len(), 1);
 }

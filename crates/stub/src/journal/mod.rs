@@ -2,6 +2,9 @@
 //!
 //! 檔案是 `<安裝目錄>\uninstall-journal.jsonl`：UTF-8，一行一個 JSON 物件，`\n` 結尾，只往後加。
 //! 這個模組只管日誌本身的格式、寫入、讀取，不執行任何動作、不做還原（還原是 005）。
+//!
+//! 一份日誌可以有好幾段（run）：第一次安裝一段，之後每次升級、重新安裝、降版各接一段（ADR-0013）。
+//! 一段用 `run_commit` 結尾是完成；用 `abort` 結尾是已經回滾完，之後讀的時候跳過它。
 
 mod b64;
 mod read;
@@ -15,7 +18,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use read::{JournalError, Run, read};
-pub use write::JournalWriter;
+pub use write::{JournalWriter, write_abort};
 
 /// 日誌的檔名，放在安裝目錄裡。
 pub const FILE_NAME: &str = "uninstall-journal.jsonl";
@@ -87,6 +90,17 @@ pub enum Op {
     },
     /// 建了一個 .lnk。
     CreateShortcut { path: PathBuf },
+    /// 原本就有的檔案：先改名搬到 `backup`，再寫新的（ADR-0013 第 3 點）。
+    /// `size`／`crc32` 是新檔的。
+    ReplaceFile {
+        path: PathBuf,
+        backup: PathBuf,
+        size: u64,
+        #[serde(with = "crc_hex")]
+        crc32: u32,
+    },
+    /// 舊版有、新版沒有的檔案：改名搬到 `backup`（ADR-0013 第 3 點）。
+    RemoveFile { path: PathBuf, backup: PathBuf },
 }
 
 impl Op {
@@ -98,6 +112,8 @@ impl Op {
             Op::RegCreateKey { .. } => "reg_create_key",
             Op::RegSetValue { .. } => "reg_set_value",
             Op::CreateShortcut { .. } => "create_shortcut",
+            Op::ReplaceFile { .. } => "replace_file",
+            Op::RemoveFile { .. } => "remove_file",
         }
     }
 
@@ -109,6 +125,14 @@ impl Op {
                     return Err("path 不是絕對路徑");
                 }
             }
+            Op::ReplaceFile { path, backup, .. } | Op::RemoveFile { path, backup } => {
+                if !path.is_absolute() || !backup.is_absolute() {
+                    return Err("path 和 backup 都要是絕對路徑");
+                }
+                if path == backup {
+                    return Err("backup 不能跟 path 一樣");
+                }
+            }
             Op::RegCreateKey { key, .. } | Op::RegSetValue { key, .. } => {
                 if key.is_empty() || key.starts_with('\\') || key.contains('\0') {
                     return Err("key 要是不以 \\ 開頭的相對路徑");
@@ -117,6 +141,16 @@ impl Op {
         }
         Ok(())
     }
+}
+
+/// 最後一段已經完成的安裝（ADR-0013 第 1 點：版本、安裝目錄以它為準）。
+pub fn last_committed(runs: &[Run]) -> Option<&Run> {
+    runs.iter().rev().find(|r| r.committed)
+}
+
+/// 跳過已經回滾完（`abort`）的段，其他照日誌順序。
+pub fn live_runs(runs: &[Run]) -> impl Iterator<Item = &Run> {
+    runs.iter().filter(|r| !r.aborted)
 }
 
 impl RunBegin {

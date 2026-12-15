@@ -183,9 +183,10 @@ fn 入口在本體全部拆完之後才拆() {
         .items
         .iter()
         .map(|i| match &i.op {
-            Op::CreateFile { path, .. } | Op::CreateDir { path } => {
-                roots.check_in_uninstall_dir(path).is_ok()
-            }
+            Op::CreateFile { path, .. }
+            | Op::CreateDir { path }
+            | Op::ReplaceFile { path, .. }
+            | Op::RemoveFile { path, .. } => roots.check_in_uninstall_dir(path).is_ok(),
             Op::RegCreateKey { .. } | Op::RegSetValue { .. } => true,
             Op::CreateShortcut { .. } => false,
         })

@@ -560,7 +560,10 @@ fn left_over(report: &Report, note: Option<&str>, install_dir: &Path) -> Vec<Str
     let mut left: Vec<String> = Vec::new();
     for item in report.problems() {
         let text = match &item.op {
-            Op::CreateFile { path, .. } | Op::CreateDir { path } => shown(path, install_dir),
+            Op::CreateFile { path, .. }
+            | Op::CreateDir { path }
+            | Op::ReplaceFile { path, .. }
+            | Op::RemoveFile { path, .. } => shown(path, install_dir),
             Op::CreateShortcut { .. } => "開始功能表的捷徑".to_string(),
             Op::RegCreateKey { .. } | Op::RegSetValue { .. } => "登錄表中的項目".to_string(),
         };

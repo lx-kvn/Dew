@@ -614,6 +614,13 @@ impl AllowedRoots {
                 }
             }
             Op::CreateDir { path } => self.check_in_install_dir(path),
+            // 053 接手：備份要限定在 `<install_dir>\.dew-<run>\` 底下、`path` 也可能在解除安裝資料夾
+            // （uninstall.exe）。在那之前還原根本不會動這兩種（`undo_one` 一律回 `Failed`），
+            // 這裡先用最嚴的：兩個都要在安裝目錄底下。
+            Op::ReplaceFile { path, backup, .. } | Op::RemoveFile { path, backup } => {
+                self.check_in_install_dir(path)?;
+                self.check_in_install_dir(backup)
+            }
             Op::CreateShortcut { path } => {
                 let c = self.check_under(path, &[&self.shortcut_dir])?;
                 let name = c.last().map(|n| String::from_utf16_lossy(n));

@@ -160,6 +160,10 @@ fn undo_one(op: &Op, mode: Mode, roots: &AllowedRoots) -> Outcome {
             key, name, prev, ..
         } => reg(registry::restore_value(key, name, prev.as_ref())),
         Op::RegCreateKey { key, .. } => reg(registry::delete_key_if_empty(key)),
+        // 053 接手。在那之前一律不動，回 `Failed`（不能當成拆掉了、也不能略過）。
+        Op::ReplaceFile { .. } | Op::RemoveFile { .. } => {
+            Outcome::Failed(io::Error::other("這個版本還不會還原取代、移除檔案的紀錄"))
+        }
     }
 }
 

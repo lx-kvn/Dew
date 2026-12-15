@@ -1,6 +1,6 @@
 # 052：日誌新增 replace_file、remove_file、abort
 
-- 狀態：待做
+- 狀態：完成（commit 見 README 總表；2026-12-15）
 - 危險區：是（日誌的格式和讀取）
 - 建議模型：Opus
 - 審查：Opus 自己寫（Claude Code 的分工；換到 OpenCode 時要 `review` 審）
@@ -44,3 +44,11 @@
 
 - 不要升 `schema`。
 - 不要讓讀取時略過不認得的項目（ADR-0002：略過 = 拆不乾淨）。
+
+## 結果
+
+- 2026-12-15：Opus 寫。`Op::ReplaceFile`、`Op::RemoveFile`；`Run.aborted`；`JournalWriter::abort`（寫的那支程式還在時）和 `journal::write_abort(path, run)`（當掉後由下一支安裝檔補，只准補在最後一段、還沒完成也還沒 abort 的）；`last_committed`、`live_runs`。
+- 還沒接手的地方都是「不動、回錯誤」：`undo_one` 遇到新項目回 `Failed`；`check_op` 先要求 `path`、`backup` 都在安裝目錄底下（053 改成備份資料夾的規則）。`left_over`、解除安裝的 `split`、`files_to_check` 已經照最後的行為認得新項目。
+- 測試：每種項目來回（`every_op` 多了兩種，所以原本「從每一個 byte 截斷」也涵蓋到）、新欄位不合規則、寫入時檢查、abort 正常結尾、abort 後接新的一段、當掉後補 abort（含截掉寫一半的最後一行、不是最後一段、已經 abort、已經完成都拒絕）、abort／commit 的順序規則、多段找最後完成的、舊格式照樣讀得懂。
+- 踩到的坑：「commit 之後還有行」這類測試，補的那行 `seq` 寫錯的話會被「seq 不連續」先擋下來，根本測不到要測的規則（原本 003 的測試就是這樣）。改成跟 commit／abort 那行同一個 `seq`，再把規則拿掉確認測試會失敗。
+- 三個檢查都過（stub lib 179 個，一個一個跑）。

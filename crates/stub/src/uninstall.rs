@@ -264,9 +264,10 @@ fn uninstall_with(
 fn split(run: &Run, roots: &AllowedRoots) -> (Run, Run) {
     let key = roots.uninstall_key().to_ascii_lowercase();
     let is_entry = |op: &Op| match op {
-        Op::CreateFile { path, .. } | Op::CreateDir { path } => {
-            roots.check_in_uninstall_dir(path).is_ok()
-        }
+        Op::CreateFile { path, .. }
+        | Op::CreateDir { path }
+        | Op::ReplaceFile { path, .. }
+        | Op::RemoveFile { path, .. } => roots.check_in_uninstall_dir(path).is_ok(),
         Op::RegCreateKey { key: k, .. } | Op::RegSetValue { key: k, .. } => {
             let k = k.to_ascii_lowercase();
             k == key || key.starts_with(&format!("{k}\\")) || k.starts_with(&format!("{key}\\"))
@@ -286,10 +287,12 @@ fn files_to_check(run: &Run) -> Vec<PathBuf> {
     run.ops
         .iter()
         .filter_map(|op| match op {
-            Op::CreateFile { path, .. } => fs::symlink_metadata(path)
-                .ok()
-                .filter(|m| m.is_file())
-                .map(|_| path.clone()),
+            Op::CreateFile { path, .. } | Op::ReplaceFile { path, .. } => {
+                fs::symlink_metadata(path)
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|_| path.clone())
+            }
             _ => None,
         })
         .collect()

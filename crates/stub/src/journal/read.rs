@@ -4,7 +4,8 @@
 //! 1. **最後一行**沒有 `\n` 結尾、或不是合法 JSON → 當作寫到一半當掉，丟掉這一行。
 //! 2. 一個 run 沒有 `run_commit` → `committed = false`（就是要回滾的那種）。
 //! 3. 中間某一行壞掉、`seq` 不連續、`run_begin` 不是 run 的第一行、
-//!    `run_commit` 後面還有同一個 run 的行 → [`JournalError::Corrupt`]。
+//!    `run_commit` 或 `abort` 後面還有同一個 run 的行、同一個 run 兩個都有
+//!    → [`JournalError::Corrupt`]。
 
 use std::fmt;
 use std::fs::File;
@@ -24,6 +25,8 @@ pub struct Run {
     pub ops: Vec<Op>,
     /// 有沒有 `run_commit`。
     pub committed: bool,
+    /// 有沒有 `abort`：這段已經回滾完了（ADR-0013 第 3 點）。跟 `committed` 不會同時是 `true`。
+    pub aborted: bool,
 }
 
 #[derive(Debug)]
@@ -103,6 +106,7 @@ enum Body {
     Begin(RunBegin),
     Action(Op),
     Commit,
+    Abort,
 }
 
 struct Line {
@@ -195,7 +199,9 @@ fn interpret(value: Value, line_no: usize) -> Result<Line, JournalError> {
             Body::Begin(b)
         }
         "run_commit" => Body::Commit,
-        "create_dir" | "create_file" | "reg_create_key" | "reg_set_value" | "create_shortcut" => {
+        "abort" => Body::Abort,
+        "create_dir" | "create_file" | "reg_create_key" | "reg_set_value" | "create_shortcut"
+        | "replace_file" | "remove_file" => {
             let o: Op = serde_json::from_value(Value::Object(map)).map_err(bad_fields)?;
             o.check().map_err(|r| corrupt(r.into()))?;
             Body::Action(o)
@@ -219,6 +225,7 @@ fn apply(runs: &mut Vec<Run>, line: Line) -> Result<(), &'static str> {
             begin,
             ops: Vec::new(),
             committed: false,
+            aborted: false,
         });
         return Ok(());
     }
@@ -232,6 +239,9 @@ fn apply(runs: &mut Vec<Run>, line: Line) -> Result<(), &'static str> {
     if cur.committed {
         return Err("run_commit 後面還有同一個 run 的行");
     }
+    if cur.aborted {
+        return Err("abort 後面還有同一個 run 的行");
+    }
     // seq：run_begin 是 0，之後每行加 1
     if line.seq != cur.ops.len() as u64 + 1 {
         return Err("seq 不連續");
@@ -239,6 +249,7 @@ fn apply(runs: &mut Vec<Run>, line: Line) -> Result<(), &'static str> {
     match line.body {
         Body::Action(op) => cur.ops.push(op),
         Body::Commit => cur.committed = true,
+        Body::Abort => cur.aborted = true,
         Body::Begin(_) => return Err("run_begin 不是 run 的第一行"),
     }
     Ok(())
