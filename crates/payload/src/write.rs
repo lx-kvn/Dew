@@ -2,6 +2,7 @@
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
+use liblzma::stream::{Check, MtStreamBuilder};
 use liblzma::write::XzEncoder;
 
 use crate::PayloadError;
@@ -15,19 +16,32 @@ pub struct WriteOptions {
     pub codec: Codec,
     /// xz 壓縮等級（0～9，可以再加 `liblzma::stream::PRESET_EXTREME`）。
     pub xz_preset: u32,
+    /// 用幾個核心壓。0 是舊的單核心壓縮器（整條一塊）；1 以上會切成好幾塊
+    /// （區塊大小用 liblzma 的預設，字典的 3 倍），安裝時才能多核心解壓。
+    /// 不管哪種，出來的都是標準 xz，讀的程式都讀得懂。
+    pub xz_threads: u32,
 }
 
 impl Default for WriteOptions {
     fn default() -> Self {
         WriteOptions {
             codec: Codec::Xz,
-            // 不加 extreme：實驗 10 量到 448 MB 只小 0.1%，打包卻慢 25%。
-            xz_preset: 9,
+            // 等級 6、最多 4 核心：實驗 11 量到 448 MB 打包從 134 秒降到 35 秒、
+            // 記憶體 678 → 506 MB，安裝檔大 12%；安裝時切好的區塊可以多核心解壓。
+            // 不加 extreme：實驗 10 量到只小 0.1%，打包卻慢 25%（任務單 048）。
+            xz_preset: 6,
+            xz_threads: default_threads(),
         }
     }
 }
 
-/// 用預設選項（xz 等級 9）寫出完整負載：檔頭＋清單＋壓縮資料。見 [`write_payload_with`]。
+/// 預設的壓縮核心數：這台電腦能同時跑幾個，最多 4 個。
+/// 每多一個核心，打包就多吃一份壓縮器的記憶體（等級 6 約 100 MB）。
+fn default_threads() -> u32 {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(4) as u32)
+}
+
+/// 用預設選項（xz 等級 6、多核心）寫出完整負載：檔頭＋清單＋壓縮資料。見 [`write_payload_with`]。
 pub fn write_payload<W, R>(
     w: W,
     manifest: &Manifest,
@@ -90,7 +104,17 @@ where
     match opts.codec {
         Codec::None => write_files(&mut w, manifest, contents)?,
         Codec::Xz => {
-            let mut enc = XzEncoder::new(&mut w, opts.xz_preset);
+            let mut enc = if opts.xz_threads == 0 {
+                XzEncoder::new(&mut w, opts.xz_preset)
+            } else {
+                let stream = MtStreamBuilder::new()
+                    .preset(opts.xz_preset)
+                    .threads(opts.xz_threads)
+                    .check(Check::Crc64)
+                    .encoder()
+                    .map_err(io::Error::from)?;
+                XzEncoder::new_stream(&mut w, stream)
+            };
             write_files(&mut enc, manifest, contents)?;
             enc.finish()?;
         }

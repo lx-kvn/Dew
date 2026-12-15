@@ -239,6 +239,7 @@ pub mod testing {
             &payload::WriteOptions {
                 codec,
                 xz_preset: 1,
+                xz_threads: 0,
             },
         )
         .expect("寫負載失敗");

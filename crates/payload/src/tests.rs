@@ -57,6 +57,7 @@ fn xz_fast() -> WriteOptions {
     WriteOptions {
         codec: Codec::Xz,
         xz_preset: 1,
+        xz_threads: 0,
     }
 }
 
@@ -64,6 +65,7 @@ fn plain() -> WriteOptions {
     WriteOptions {
         codec: Codec::None,
         xz_preset: 0,
+        xz_threads: 0,
     }
 }
 
@@ -130,6 +132,32 @@ fn 來回_各種內容() {
         assert_round_trip(&sample_files(), &opts);
         assert_round_trip(&[("app.exe", b"")], &opts);
     }
+}
+
+#[test]
+fn 來回_預設選項_多核心切塊() {
+    // 預設是等級 6 多核心；等級 0 字典 256 KB、區塊 768 KB，3 MB 會切成好幾塊。
+    // 讀的程式還是舊的單核心解壓器，要讀得懂切了塊的 xz。
+    let mut state = 1u32;
+    let mut big = vec![0u8; 3 << 20];
+    for b in &mut big {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        *b = (state >> 24) as u8 & 0x0f;
+    }
+    let files = [
+        ("app.exe", big.as_slice()),
+        ("b/空的", b"".as_slice()),
+        ("c.bin", &big[..1_000_001]),
+    ];
+    for threads in [1, 2, 4] {
+        let opts = WriteOptions {
+            codec: Codec::Xz,
+            xz_preset: 0,
+            xz_threads: threads,
+        };
+        assert_round_trip(&files, &opts);
+    }
+    assert_round_trip(&sample_files(), &WriteOptions::default());
 }
 
 #[test]
