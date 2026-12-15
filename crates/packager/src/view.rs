@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
-use windows_numerics::{Matrix3x2, Vector2};
+use windows_numerics::Vector2;
 
 use crate::form::Form;
 use crate::make::Built;
@@ -1742,24 +1742,20 @@ impl App {
         } else {
             t.sub
         };
-        let arrow_rect = rect(FIELD_X, 354.0, FIELD_X + 12.0, 378.0);
-        let arrow_center = Vector2 {
-            X: (arrow_rect.left + arrow_rect.right) / 2.0,
-            Y: (arrow_rect.top + arrow_rect.bottom) / 2.0,
+        // 箭頭用兩條線畫，中心就是轉動的支點。用字「›」的話字形不在格子正中間，轉起來像繞著一邊。
+        // 朝右時三個點是 (-2,-4)、(2,0)、(-2,4)，外框正好以中心對稱；展開時轉 90° 朝下。
+        let (cx, cy) = (FIELD_X + 6.0, 366.0);
+        let angle = adv * std::f32::consts::FRAC_PI_2;
+        let (sin, cos) = angle.sin_cos();
+        let pt = |x: f32, y: f32| Vector2 {
+            X: cx + x * cos - y * sin,
+            Y: cy + x * sin + y * cos,
         };
-        let mut old = Matrix3x2::identity();
-        // SAFETY: 一般 COM 呼叫；箭頭畫完把轉換改回來
-        unsafe {
-            rt.GetTransform(&mut old);
-            rt.SetTransform(
-                // D2D 的旋轉吃「度」不是弧度
-                &(Matrix3x2::rotation_around(adv * 90.0, arrow_center) * old),
-            );
-        }
-        draw_text("›", &fonts.body, arrow_rect, toggle_color);
+        let brush = color(toggle_color);
         // SAFETY: 一般 COM 呼叫
         unsafe {
-            rt.SetTransform(&old);
+            rt.DrawLine(pt(-2.0, -4.0), pt(2.0, 0.0), brush, 1.5, &g.round);
+            rt.DrawLine(pt(2.0, 0.0), pt(-2.0, 4.0), brush, 1.5, &g.round);
         }
         draw_text(
             "進階",
