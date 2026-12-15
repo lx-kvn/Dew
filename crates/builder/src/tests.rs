@@ -50,6 +50,7 @@ fn plan(src: &Path) -> Plan {
         publisher: "Test".into(),
         copyright: String::new(),
         folder_name: "DewTest".into(),
+        conflict_folder_name: None,
         main_exe: "app.exe".into(),
         icon: IconSource::None,
         round_icon: false,
@@ -479,6 +480,34 @@ fn 版本字串轉數字() {
     assert_eq!(res::numeric("1.0-beta"), [1, 0, 0, 0]);
     assert_eq!(res::numeric("v2"), [0, 0, 0, 0]);
     assert_eq!(res::numeric("1.70000.3"), [1, 0, 0, 0]);
+}
+
+#[test]
+fn 撞名時的名稱帶進清單() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let out = t.0.join("setup.exe");
+    let mut p = plan(&src);
+    p.conflict_folder_name = Some("DewTest Alternative".into());
+    build(&p, &stub(), &out, &mut no_progress()).unwrap();
+    let opened = payload::open(&out).unwrap().unwrap();
+    assert_eq!(
+        opened.manifest().conflict_folder_name.as_deref(),
+        Some("DewTest Alternative")
+    );
+    assert_eq!(
+        opened.manifest().conflict_folder_name_or_default(),
+        "DewTest Alternative"
+    );
+
+    let out2 = t.0.join("setup2.exe");
+    build(&plan(&src), &stub(), &out2, &mut no_progress()).unwrap();
+    let opened = payload::open(&out2).unwrap().unwrap();
+    assert_eq!(opened.manifest().conflict_folder_name, None);
+    assert_eq!(
+        opened.manifest().conflict_folder_name_or_default(),
+        "DewTest 2"
+    );
 }
 
 #[test]

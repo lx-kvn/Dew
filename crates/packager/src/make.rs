@@ -128,6 +128,7 @@ mod tests {
             publisher: "Test".into(),
             copyright: String::new(),
             folder_name: "DewTestApp".into(),
+            conflict_folder_name: None,
             main_exe: "App.exe".into(),
             icon: IconSource::None,
             round_icon: false,

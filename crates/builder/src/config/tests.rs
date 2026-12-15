@@ -31,6 +31,7 @@ fn sample(root: &Path) -> BuildConfig {
         publisher: "Lai".into(),
         copyright: String::new(),
         folder_name: "Haze".into(),
+        conflict_folder_name: None,
         main_exe: "Haze.exe".into(),
         icon: IconSource::Png(root.join("assets").join("icon.png")),
         round_icon: true,
@@ -267,6 +268,113 @@ fn 存檔失敗不留暫存檔() {
         Err(ConfigError::Write { .. })
     ));
     assert!(!temp_path(&file).exists());
+}
+
+#[test]
+fn 撞名時的名稱_存了再讀回來_沒填不寫() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    let mut c = sample(&root);
+    c.save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("conflict_folder_name"), "{text}");
+    assert_eq!(BuildConfig::load(&file).unwrap().conflict_folder_name, None);
+
+    c.conflict_folder_name = Some("Haze Alternative".into());
+    c.save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("\"conflict_folder_name\": \"Haze Alternative\""),
+        "{text}"
+    );
+    assert_eq!(BuildConfig::load(&file).unwrap(), c);
+}
+
+#[test]
+fn 撞名時的名稱_舊設定檔沒有這個欄位照樣讀得懂() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    fs::write(
+        &file,
+        "{\"format\":1,\"readable_id\":\"com.lai.haze\",\"name\":\"Haze\",\
+         \"folder_name\":\"Haze\",\"main_exe\":\"Haze.exe\",\
+         \"icon\":{\"kind\":\"none\"},\"source\":\"dist/haze-0.2.0\"}",
+    )
+    .unwrap();
+    let c = BuildConfig::load(&file).unwrap();
+    assert_eq!(c.conflict_folder_name, None);
+    c.save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("conflict_folder_name"), "{text}");
+}
+
+#[test]
+fn 撞名時的名稱_不合格或跟安裝資料夾名一樣就拒絕() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    let body = |name: &str| {
+        format!(
+            "{{\"format\":1,\"readable_id\":\"com.lai.haze\",\"name\":\"Haze\",\
+             \"folder_name\":\"Haze\",\"conflict_folder_name\":{},\"main_exe\":\"Haze.exe\",\
+             \"icon\":{{\"kind\":\"none\"}},\"source\":\"s\"}}",
+            serde_json::to_string(name).unwrap()
+        )
+    };
+
+    // 跟安裝資料夾名一樣，不分大小寫
+    for same in ["Haze", "haze", "HAZE"] {
+        let mut c = sample(&root);
+        c.conflict_folder_name = Some(same.into());
+        for r in [
+            c.save(&file).map_err(|e| e.to_string()),
+            c.to_plan("1.0").map(|_| ()).map_err(|e| e.to_string()),
+        ] {
+            let msg = r.unwrap_err();
+            assert!(msg.contains("撞名時的名稱"), "{msg}");
+            assert!(msg.contains("安裝資料夾名"), "{msg}");
+        }
+        fs::write(&file, body(same)).unwrap();
+        let e = BuildConfig::load(&file).unwrap_err();
+        assert!(
+            matches!(e, ConfigError::BadConflictFolderName(_)),
+            "{same:?}：{e}"
+        );
+        assert!(e.to_string().contains("安裝資料夾名"), "{e}");
+    }
+
+    // 不合規則的名字
+    for bad in ["測試", "a/b", "..", "CON", "nul.txt", "x ", "a:b", ""] {
+        let mut c = sample(&root);
+        c.conflict_folder_name = Some(bad.into());
+        assert!(
+            matches!(c.save(&file), Err(ConfigError::BadConflictFolderName(_))),
+            "{bad:?}"
+        );
+        assert!(
+            matches!(c.to_plan("1.0"), Err(ConfigError::BadConflictFolderName(_))),
+            "{bad:?}"
+        );
+        fs::write(&file, body(bad)).unwrap();
+        let e = BuildConfig::load(&file).unwrap_err();
+        assert!(
+            matches!(e, ConfigError::BadConflictFolderName(_)),
+            "{bad:?}：{e}"
+        );
+        assert!(e.to_string().contains("撞名時的名稱"), "{bad:?}：{e}");
+    }
+}
+
+#[test]
+fn to_plan_帶著撞名時的名稱() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let mut c = sample(&root);
+    c.conflict_folder_name = Some("Haze Alternative".into());
+    let p = c.to_plan("0.2.0").unwrap();
+    assert_eq!(p.conflict_folder_name.as_deref(), Some("Haze Alternative"));
 }
 
 #[test]

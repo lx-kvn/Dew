@@ -207,6 +207,7 @@ pub mod testing {
             app_version: "1.2.3".into(),
             publisher: "Dew 測試".into(),
             folder_name: "TestApp".into(),
+            conflict_folder_name: None,
             main_exe: files.first().map(|f| f.0).unwrap_or("app.exe").into(),
             files: files
                 .iter()

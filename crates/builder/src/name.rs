@@ -1,3 +1,6 @@
+/// 檢查安裝資料夾名或撞名時的名稱：跟負載清單用同一個檢查（`payload::check_folder_name`）。
+pub use payload::check_folder_name;
+
 /// 從程式名稱取安裝資料夾名：只留 ASCII 可見字元和空白，拿掉 Windows 不准的字元，
 /// 去掉頭尾空白和結尾的 `.`。取完是空的或是 Windows 保留名就回傳 `None`。
 pub fn folder_from_name(name: &str) -> Option<String> {

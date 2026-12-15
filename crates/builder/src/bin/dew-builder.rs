@@ -3,6 +3,7 @@
 //! ```text
 //! dew-builder init  <來源資料夾> -o <設定檔> [--id <可讀 ID>] [--name …] [--publisher …]
 //!                   [--main …] [--icon <PNG>] [--round-icon] [--folder <安裝資料夾名>]
+//!                   [--conflict-folder-name <名稱>]
 //! dew-builder build <設定檔> [--source <來源資料夾>] [--version <版本>] [-o <輸出 exe>] [--stub <空殼 exe>]
 //! ```
 //!
@@ -18,7 +19,7 @@ const USAGE: &str = "\
 用法：
   dew-builder init  <來源資料夾> -o <設定檔> [--id <可讀 ID>] [--name <名稱>] [--publisher <發行者>]
                     [--main <主程式相對路徑>] [--icon <PNG>] [--round-icon]
-                    [--folder <安裝資料夾名>]
+                    [--folder <安裝資料夾名>] [--conflict-folder-name <名稱>]
   dew-builder build <設定檔> [--source <來源資料夾>] [--version <版本>] [-o <輸出 exe>] [--stub <空殼 exe>]
 
 init   掃描來源資料夾、猜好值，寫出設定檔（已經存在就不覆蓋）。
@@ -87,6 +88,7 @@ fn init(mut a: Vec<String>) -> Result<(), Fail> {
     let main_arg = take_opt(&mut a, &["--main"])?;
     let icon_arg = take_opt(&mut a, &["--icon"])?;
     let folder_arg = take_opt(&mut a, &["--folder"])?;
+    let conflict_folder_arg = take_opt(&mut a, &["--conflict-folder-name"])?;
     let round_icon = take_flag(&mut a, "--round-icon");
     let pos = positionals(a, 1, "來源資料夾")?;
     let Some(out) = out else {
@@ -147,6 +149,7 @@ fn init(mut a: Vec<String>) -> Result<(), Fail> {
         publisher,
         copyright: String::new(),
         folder_name,
+        conflict_folder_name: conflict_folder_arg,
         main_exe: main,
         icon,
         round_icon,
@@ -163,6 +166,9 @@ fn init(mut a: Vec<String>) -> Result<(), Fail> {
         println!("  發行者     ：{}", config.publisher);
     }
     println!("  安裝資料夾 ：{}", config.folder_name);
+    if let Some(name) = &config.conflict_folder_name {
+        println!("  撞名時的名稱：{name}");
+    }
     println!("  主程式     ：{}", config.main_exe);
     match &config.icon {
         IconSource::None => println!("  圖示       ：不放"),

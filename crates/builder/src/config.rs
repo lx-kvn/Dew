@@ -17,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::name::check_folder_name;
 use crate::{IconSource, IdError, Plan, app_id_from, normalize_readable_id, temp_path};
 
 /// 目前認得的設定檔格式版本。
@@ -37,6 +38,8 @@ pub enum ConfigError {
     BadFormat(u32),
     /// 可讀 ID 不合格。
     BadId(IdError),
+    /// 撞名時的名稱不合格。
+    BadConflictFolderName(String),
     /// 路徑轉絕對路徑失敗。
     BadPath { path: String, source: io::Error },
 }
@@ -53,6 +56,7 @@ impl fmt::Display for ConfigError {
             ),
             Self::BadFormat(n) => write!(f, "設定檔的格式版本 {n} 不對，應該是 {FORMAT}"),
             Self::BadId(e) => write!(f, "設定檔裡的{e}"),
+            Self::BadConflictFolderName(why) => write!(f, "撞名時的名稱{why}"),
             Self::BadPath { path, source } => write!(f, "路徑 {path} 無法使用：{source}"),
         }
     }
@@ -71,6 +75,8 @@ pub struct BuildConfig {
     /// 著作權。空的就打包時自動填「© 年份 發行者」（見 `Plan::copyright`）。
     pub copyright: String,
     pub folder_name: String,
+    /// 撞名時改用的安裝資料夾名，可以省略；不填時安裝檔用「<folder_name> 2」。
+    pub conflict_folder_name: Option<String>,
     /// 用 `/` 分隔、相對來源資料夾。
     pub main_exe: String,
     pub icon: IconSource,
@@ -104,6 +110,8 @@ struct FileRepr {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     copyright: String,
     folder_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conflict_folder_name: Option<String>,
     main_exe: String,
     icon: IconRepr,
     #[serde(default)]
@@ -139,21 +147,40 @@ impl BuildConfig {
             IconRepr::FromMainExe => IconSource::FromMainExe,
             IconRepr::Png { path } => IconSource::Png(resolve(&dir, &path)?),
         };
-        Ok(BuildConfig {
+        let config = BuildConfig {
             readable_id: normalize_readable_id(&repr.readable_id).map_err(ConfigError::BadId)?,
             name: repr.name,
             publisher: repr.publisher,
             copyright: repr.copyright,
             folder_name: repr.folder_name,
+            conflict_folder_name: repr.conflict_folder_name,
             main_exe: repr.main_exe,
             icon,
             round_icon: repr.round_icon,
             source: resolve(&dir, &repr.source)?,
-        })
+        };
+        config.check_conflict_folder_name()?;
+        Ok(config)
+    }
+
+    /// 撞名時的名稱有沒有填；有填就照安裝資料夾名的規則檢查，而且不能跟它一樣。
+    fn check_conflict_folder_name(&self) -> Result<(), ConfigError> {
+        let Some(name) = &self.conflict_folder_name else {
+            return Ok(());
+        };
+        check_folder_name(name)
+            .map_err(|why| ConfigError::BadConflictFolderName(why.to_string()))?;
+        if name.eq_ignore_ascii_case(&self.folder_name) {
+            return Err(ConfigError::BadConflictFolderName(
+                "不能跟安裝資料夾名一樣（不分大小寫）".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// 存檔：縮排兩格，先寫暫存檔再改名。可讀 ID 不合格會拒絕。
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        self.check_conflict_folder_name()?;
         let dir = config_dir(path)?;
         let icon = match &self.icon {
             IconSource::None => IconRepr::None,
@@ -169,6 +196,7 @@ impl BuildConfig {
             publisher: self.publisher.clone(),
             copyright: self.copyright.clone(),
             folder_name: self.folder_name.clone(),
+            conflict_folder_name: self.conflict_folder_name.clone(),
             main_exe: self.main_exe.clone(),
             icon,
             round_icon: self.round_icon,
@@ -197,6 +225,7 @@ impl BuildConfig {
 
     /// 轉成打包用的 `Plan`。App ID 從可讀 ID 算；版本號直接放進去，格式由 `build` 檢查。
     pub fn to_plan(&self, version: &str) -> Result<Plan, ConfigError> {
+        self.check_conflict_folder_name()?;
         let readable = normalize_readable_id(&self.readable_id).map_err(ConfigError::BadId)?;
         Ok(Plan {
             source: self.source.clone(),
@@ -206,6 +235,7 @@ impl BuildConfig {
             publisher: self.publisher.clone(),
             copyright: self.copyright.clone(),
             folder_name: self.folder_name.clone(),
+            conflict_folder_name: self.conflict_folder_name.clone(),
             main_exe: self.main_exe.clone(),
             icon: self.icon.clone(),
             round_icon: self.round_icon,

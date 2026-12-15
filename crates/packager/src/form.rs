@@ -50,6 +50,8 @@ pub struct Form {
     source: PathBuf,
     /// 設定檔裡的著作權，畫面上不能改，存設定檔時原樣寫回；空的就是自動
     copyright: String,
+    /// 撞名時的名稱，畫面不改，從設定檔原樣帶著、存回去
+    conflict_folder_name: Option<String>,
     /// 使用者（或舊設定檔）自己指定的安裝資料夾名；沒有就一直跟著名稱算
     folder_custom: Option<String>,
     /// 名稱是設定檔的或使用者打的，換主程式時就不重猜
@@ -90,6 +92,7 @@ impl Form {
             round_icon: config.is_some_and(|c| c.round_icon),
             source: scan.source.clone(),
             copyright: config.map(|c| c.copyright.clone()).unwrap_or_default(),
+            conflict_folder_name: config.and_then(|c| c.conflict_folder_name.clone()),
             // 設定檔的資料夾名剛好是當初從名稱自動算的，就當作「跟著名稱」
             folder_custom: config
                 .filter(|c| c.folder_name != auto_folder(&c.name))
@@ -160,6 +163,7 @@ impl Form {
             publisher: self.publisher.trim().to_string(),
             copyright: self.copyright.clone(),
             folder_name,
+            conflict_folder_name: self.conflict_folder_name.clone(),
             main_exe: self.main.clone(),
             icon: self.icon.clone(),
             round_icon: self.round_icon,
@@ -221,6 +225,7 @@ mod tests {
             publisher: "Lai".into(),
             copyright: "© 2024 Lai".into(),
             folder_name: "HazeDir".into(),
+            conflict_folder_name: None,
             main_exe: "Haze.exe".into(),
             icon: IconSource::None,
             round_icon: true,

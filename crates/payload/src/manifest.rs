@@ -29,6 +29,9 @@ pub struct Manifest {
     pub publisher: String,
     /// 安裝資料夾名，只能 ASCII，規則同路徑元件。
     pub folder_name: String,
+    /// 撞名時改用的安裝資料夾名，可以省略。沒填時安裝檔用「`<folder_name> 2`」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_folder_name: Option<String>,
     /// 主程式的相對路徑，必須出現在 `files` 裡。
     pub main_exe: String,
     /// 依資料區的順序排列。
@@ -148,6 +151,13 @@ mod crc_hex {
 }
 
 impl Manifest {
+    /// 撞名時要用的安裝資料夾名：有填就用，沒填就是「`<folder_name> 2`」。
+    pub fn conflict_folder_name_or_default(&self) -> String {
+        self.conflict_folder_name
+            .clone()
+            .unwrap_or_else(|| format!("{} 2", self.folder_name))
+    }
+
     /// 所有檔案大小的總和；溢位回傳 `None`。
     pub fn total_size(&self) -> Option<u64> {
         self.files
@@ -171,10 +181,10 @@ impl Manifest {
         check_text(&self.app_version, "app_version", 64, false)?;
         check_text(&self.publisher, "publisher", 256, true)?;
 
-        if !self.folder_name.is_ascii() {
-            return Err(bad_path(&self.folder_name, "安裝資料夾名只能用 ASCII"));
+        check_folder_name(&self.folder_name).map_err(|r| bad_path(&self.folder_name, r))?;
+        if let Some(name) = &self.conflict_folder_name {
+            check_folder_name(name).map_err(|r| bad_path(name, r))?;
         }
-        check_component(&self.folder_name).map_err(|r| bad_path(&self.folder_name, r))?;
 
         let mut files = HashSet::new();
         let mut dirs = HashSet::new();
@@ -253,6 +263,15 @@ pub(crate) fn check_path(path: &str) -> Result<(), PayloadError> {
 }
 
 /// 檢查單一路徑元件（資料夾名或檔名）。
+/// 安裝資料夾名（`folder_name`、`conflict_folder_name`）的規則：只能用 ASCII，再加上一般路徑元件的規則。
+/// 打包工具也用這個檢查，兩邊才不會不一樣。
+pub fn check_folder_name(name: &str) -> Result<(), &'static str> {
+    if !name.is_ascii() {
+        return Err("安裝資料夾名只能用 ASCII");
+    }
+    check_component(name)
+}
+
 pub(crate) fn check_component(c: &str) -> Result<(), &'static str> {
     if c.is_empty() {
         return Err("有空的路徑元件");

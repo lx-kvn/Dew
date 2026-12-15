@@ -43,6 +43,8 @@ pub struct Plan {
     /// 發行者也空的就不寫（ADR-0012）。
     pub copyright: String,
     pub folder_name: String,
+    /// 撞名時改用的安裝資料夾名，可以省略。
+    pub conflict_folder_name: Option<String>,
     /// 用 `/` 分隔、相對 `source`。
     pub main_exe: String,
     pub icon: IconSource,
@@ -142,6 +144,7 @@ pub fn build(
         app_version: plan.app_version.clone(),
         publisher: plan.publisher.clone(),
         folder_name: plan.folder_name.clone(),
+        conflict_folder_name: plan.conflict_folder_name.clone(),
         main_exe: plan.main_exe.clone(),
         files: entries,
         icon_png,

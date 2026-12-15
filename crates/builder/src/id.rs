@@ -156,6 +156,7 @@ mod tests {
                 app_version: "1.0".into(),
                 publisher: String::new(),
                 folder_name: "Test".into(),
+                conflict_folder_name: None,
                 main_exe: "a.exe".into(),
                 files: vec![FileEntry {
                     path: "a.exe".into(),

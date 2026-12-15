@@ -40,6 +40,7 @@ fn manifest_for(files: &[(&str, &[u8])]) -> Manifest {
         app_version: "1.2.3".into(),
         publisher: String::new(),
         folder_name: "TestApp".into(),
+        conflict_folder_name: None,
         main_exe: files.first().map(|f| f.0).unwrap_or("app.exe").into(),
         files: files
             .iter()
@@ -903,6 +904,98 @@ fn 圖示_壞資料_寫入也拒絕() {
 
 fn b64_of(data: &[u8]) -> String {
     crate::manifest::b64::encode(data)
+}
+
+// ---------- 撞名時的名稱（任務單 055） ----------
+
+/// 清單 JSON 裡的 `conflict_folder_name` 換成指定值；`None` 是拿掉這個鍵。
+fn json_with_conflict(files: &[(&str, &[u8])], value: Option<&str>) -> String {
+    let mut v = serde_json::to_value(manifest_for(files)).unwrap();
+    match value {
+        Some(name) => v["conflict_folder_name"] = serde_json::json!(name),
+        None => {
+            v.as_object_mut().unwrap().remove("conflict_folder_name");
+        }
+    }
+    v.to_string()
+}
+
+#[test]
+fn 撞名時的名稱_有跟沒有都能來回() {
+    let files = sample_files();
+    for name in [None, Some("TestApp 2"), Some("TestApp Custom")] {
+        let mut m = manifest_for(&files);
+        m.conflict_folder_name = name.map(str::to_string);
+        for opts in [xz_fast(), plain()] {
+            let bytes = build_manifest(&m, &files, &opts);
+            let (got, data) = read_all(&bytes).unwrap().unwrap();
+            assert_eq!(got, m);
+            assert_eq!(data.len(), files.len());
+        }
+    }
+}
+
+#[test]
+fn 撞名時的名稱_沒有的時候_json_裡不寫這個欄位() {
+    let json = serde_json::to_string(&manifest_for(&sample_files())).unwrap();
+    assert!(!json.contains("conflict_folder_name"), "{json}");
+    let mut m = manifest_for(&sample_files());
+    m.conflict_folder_name = Some("TestApp Alternative".into());
+    let json = serde_json::to_string(&m).unwrap();
+    assert!(
+        json.contains(r#""conflict_folder_name":"TestApp Alternative""#),
+        "{json}"
+    );
+}
+
+#[test]
+fn 撞名時的名稱_舊的清單沒有這個欄位_照樣讀得懂() {
+    let files = sample_files();
+    let json = json_with_conflict(&files, None);
+    let (m, _) = read_all(&build_raw_json(&json, &files)).unwrap().unwrap();
+    assert_eq!(m.conflict_folder_name, None);
+    assert_eq!(m.conflict_folder_name_or_default(), "TestApp 2");
+}
+
+#[test]
+fn 撞名時的名稱_默認值() {
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.folder_name = "Haze".into();
+    assert_eq!(m.conflict_folder_name_or_default(), "Haze 2");
+    m.conflict_folder_name = Some("Haze Copy".into());
+    assert_eq!(m.conflict_folder_name_or_default(), "Haze Copy");
+}
+
+#[test]
+fn 撞名時的名稱_不合格讀取失敗() {
+    let files = [("app.exe", b"".as_slice())];
+    for name in ["測試", "a/b", "..", "CON", "nul.txt", "x ", "", "a:b"] {
+        let json = json_with_conflict(&files, Some(name));
+        let r = read_all(&build_raw_json(&json, &files));
+        assert!(
+            matches!(r, Err(PayloadError::BadPath { .. })),
+            "{name:?}：{r:?}"
+        );
+    }
+}
+
+#[test]
+fn 撞名時的名稱_不合格寫入拒絕() {
+    let files = [("app.exe", b"".as_slice())];
+    for name in ["測試", "a/b", "..", "CON", "x "] {
+        let mut m = manifest_for(&files);
+        m.conflict_folder_name = Some(name.into());
+        let mut c = Cursor::new(Vec::new());
+        let r = write_payload_with(&mut c, &m, [b"".as_slice()], &plain());
+        assert!(
+            matches!(r, Err(PayloadError::BadPath { .. })),
+            "{name:?}：{r:?}"
+        );
+        assert!(
+            c.into_inner().is_empty(),
+            "{name:?}：拒絕時不該寫出任何東西"
+        );
+    }
 }
 
 #[test]
