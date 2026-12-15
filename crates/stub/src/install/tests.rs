@@ -38,6 +38,8 @@ pub(crate) struct Setup {
     pub(crate) files: Vec<(String, Vec<u8>)>,
     /// 清單裡的圖示（預設有一張，`without_icon` 沒有）。
     pub(crate) icon: Option<Vec<u8>>,
+    /// 清單裡的版本（預設 1.2.3）。
+    pub(crate) version: String,
 }
 
 /// 測試用的圖示：PNG 開頭加一點內容就好，安裝只檢查開頭和大小，不解碼。
@@ -83,13 +85,14 @@ impl Setup {
             t,
             files,
             icon: Some(test_icon()),
+            version: "1.2.3".into(),
         };
         s.rebuild();
         s
     }
 
     /// 照 `files`、`icon` 重寫安裝檔。
-    fn rebuild(&self) {
+    pub(crate) fn rebuild(&self) {
         let refs: Vec<(&str, &[u8])> = self
             .files
             .iter()
@@ -97,6 +100,7 @@ impl Setup {
             .collect();
         let mut manifest = manifest_for(&refs);
         manifest.icon_png = self.icon.clone();
+        manifest.app_version = self.version.clone();
         let contents: Vec<&[u8]> = self.files.iter().map(|(_, d)| d.as_slice()).collect();
         write_installer(
             &self.exe,
@@ -318,7 +322,7 @@ pub(crate) fn assert_installed(s: &Setup, report: &InstallReport) {
 
     let key = s.key();
     assert_eq!(reg_string(&key, "DisplayName").unwrap(), "測試程式");
-    assert_eq!(reg_string(&key, "DisplayVersion").unwrap(), "1.2.3");
+    assert_eq!(reg_string(&key, "DisplayVersion").unwrap(), s.version);
     assert_eq!(reg_string(&key, "Publisher").unwrap(), "Dew 測試");
     assert_eq!(
         reg_string(&key, "InstallLocation").unwrap(),
@@ -422,18 +426,18 @@ fn 空資料夾也可以裝() {
 }
 
 #[test]
-fn 裝完再裝一次會擋下來_什麼都沒動() {
+fn 裝完再裝一次是重新安裝_換一個資料夾照舊擋下來() {
     let s = Setup::new();
     s.plain().unwrap();
-    let before = look(&s);
-    let err = s.plain().unwrap_err();
-    assert!(
-        matches!(&err, InstallError::AlreadyInstalled { version: Some(v) } if v == "1.2.3"),
-        "{err:?}"
-    );
-    assert_eq!(look(&s), before);
+    // 同一個資料夾：重新安裝（任務單 058），日誌多一段，清單裡的檔案內容都一樣，所以都不動。
+    let report = s.plain().unwrap();
     assert!(!s.marker());
-    // 換一個資料夾也一樣擋（看的是 App ID）。
+    assert_eq!(report.install_dir, s.dir);
+    let runs = journal::read(&s.udir().join(journal::FILE_NAME)).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().all(|r| r.committed));
+    // 換一個資料夾仍然擋（看的是 App ID，而且日誌裡裝在別處）。
+    let before = look(&s);
     let other = s.t.env.programs_dir.join("Other");
     let err = install(&s.t.env, &s.exe, &other).unwrap_err();
     assert!(matches!(err, InstallError::AlreadyInstalled { .. }));
@@ -628,15 +632,13 @@ fn commit_之後才失敗_不回滾_只是警告() {
     assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
     assert!(s.marker(), "刪標記沒做到，標記應該還在");
     assert!(s.dir.join("app.exe").is_file());
-    // 下次開：標記指的 run 其實已經 commit → 只刪標記，然後因為已經裝了而擋下。
-    let before = look(&s);
-    let err = s.plain().unwrap_err();
-    assert!(
-        matches!(err, InstallError::AlreadyInstalled { .. }),
-        "{err:?}"
-    );
+    // 下次開：標記指的 run 其實已經 commit → 只刪標記，然後照已經裝了處理（重新安裝）。
+    let report = s.plain().unwrap();
+    assert!(report.previous_cleanup.is_some());
     assert!(!s.marker());
-    assert_eq!(look(&s), before);
+    let runs = journal::read(&s.udir().join(journal::FILE_NAME)).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().all(|r| r.committed));
 }
 
 #[test]
@@ -649,11 +651,12 @@ fn commit_之後當機_下次只刪標記() {
     };
     assert!(s.go(&hooks).is_err());
     assert!(s.marker());
-    let before = look(&s);
-    let err = s.plain().unwrap_err();
-    assert!(matches!(err, InstallError::AlreadyInstalled { .. }));
+    let report = s.plain().unwrap();
+    assert!(report.previous_cleanup.is_some());
     assert!(!s.marker());
-    assert_eq!(look(&s), before);
+    let runs = journal::read(&s.udir().join(journal::FILE_NAME)).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().all(|r| r.committed));
 }
 
 #[test]
@@ -1258,11 +1261,8 @@ fn check_裝過了() {
     assert_eq!(c.version_order, Some(VersionOrder::Same));
     // 裝在哪以日誌為準（這個 Setup 裝到 Foo，不是預設的 TestApp）。
     assert_eq!(c.install_dir, s.dir);
-    // 跟真的安裝的判斷一致。
-    assert!(matches!(
-        s.plain(),
-        Err(InstallError::AlreadyInstalled { .. })
-    ));
+    // 跟真的安裝的判斷一致：照重新安裝處理。
+    s.plain().unwrap();
 }
 
 #[test]
@@ -1307,10 +1307,7 @@ fn check_裝完但標記沒刪掉_算裝過() {
     assert!(!c.previous_unfinished);
     assert!(c.installed.is_some());
     assert_eq!(c.kind, Kind::Reinstall);
-    assert!(matches!(
-        s.plain(),
-        Err(InstallError::AlreadyInstalled { .. })
-    ));
+    s.plain().unwrap();
 }
 
 // ---- 任務單 057：判斷是第一次、升級、重新安裝還是降版 ----
@@ -1382,11 +1379,8 @@ fn check_新版_升級_版本看日誌不看登錄表() {
     );
     assert_eq!(c.install_dir, s.dir);
     assert!(!c.previous_unfinished);
-    // 這張單只判斷：真的安裝照舊擋下來。
-    assert!(matches!(
-        s.plain(),
-        Err(InstallError::AlreadyInstalled { .. })
-    ));
+    // 真的安裝也照升級處理。
+    s.plain().unwrap();
 }
 
 #[test]
@@ -1571,4 +1565,710 @@ fn 停在寫完圖示之後_回滾連圖示一起收掉() {
     }
     assert!(!s.udir().exists(), "解除安裝資料夾還在");
     assert!(!s.dir.exists());
+}
+
+// ---- 任務單 058：升級、重新安裝、降版時只寫有變的檔案 ----
+// 實驗 12 的情境：舊版 1.0 裝好之後，使用者改了一個檔案、放了一個自己的檔案，再裝新版 2.0。
+
+fn v1_files() -> Vec<(String, Vec<u8>)> {
+    Setup::new().files
+}
+
+fn v2_files() -> Vec<(String, Vec<u8>)> {
+    [
+        // 內容有變：取代。
+        ("app.exe", "MZ-fake-main-v2"),
+        // 沒變：跳過。
+        ("a.txt", "第一個檔案"),
+        // 內容有變：取代。
+        ("sub/b.txt", "bbb v2"),
+        // 新增（連資料夾）：新建。
+        ("new/n.txt", "新檔案"),
+        // `sub/deep/c.dat` 和 `d/e.txt` 新版沒有。
+    ]
+    .iter()
+    .map(|(p, d)| (p.to_string(), d.as_bytes().to_vec()))
+    .collect()
+}
+
+fn path_of(s: &Setup, rel: &str) -> PathBuf {
+    let mut p = s.dir.clone();
+    p.extend(rel.split('/'));
+    p
+}
+
+/// 裝好 1.0，再把安裝檔換成 2.0。
+fn ready_to_upgrade() -> Setup {
+    let mut s = Setup::new();
+    s.version = "1.0".into();
+    s.rebuild();
+    s.plain().unwrap();
+    s.files = v2_files();
+    s.version = "2.0".into();
+    s.rebuild();
+    s
+}
+
+/// 使用者改了舊版有、新版沒有的 `sub/deep/c.dat`，另外放了一個自己的檔案。
+fn user_edits(s: &Setup) {
+    fs::write(path_of(s, "sub/deep/c.dat"), "使用者改過的內容").unwrap();
+    fs::write(path_of(s, "mine.txt"), "使用者自己的檔案").unwrap();
+}
+
+/// 備份資料夾的名字裡有 run 識別碼，每次不一樣；比較前換成固定的。
+fn norm(mut l: Look) -> Look {
+    l.fs =
+        l.fs.into_iter()
+            .map(|(k, v)| {
+                let k = k
+                    .split('\\')
+                    .map(|c| if c.starts_with(".dew-") { ".dew-X" } else { c })
+                    .collect::<Vec<_>>()
+                    .join("\\");
+                (k, v)
+            })
+            .collect();
+    l
+}
+
+fn backup_dirs(s: &Setup) -> Vec<PathBuf> {
+    fs::read_dir(&s.dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(crate::product::BACKUP_PREFIX)
+        })
+        .collect()
+}
+
+fn journal_bytes(s: &Setup) -> Vec<u8> {
+    fs::read(journal_path(s)).unwrap()
+}
+
+/// 升級完成之後（新版 `s.files`、`s.version`）該有的樣子，日誌多一段，最後一行是 run_commit。
+fn assert_current(s: &Setup, runs_expected: usize) {
+    for (p, d) in &s.files {
+        assert_eq!(&fs::read(path_of(s, p)).unwrap(), d, "{p}");
+    }
+    let un = fs::read(s.udir().join(UNINSTALL_EXE)).unwrap();
+    let stub = fs::read(&s.exe).unwrap();
+    assert_eq!(un[..], stub[..STUB_LEN]);
+    match &s.icon {
+        Some(png) => assert_eq!(&fs::read(s.udir().join(ICON_PNG)).unwrap(), png),
+        None => assert!(!s.udir().join(ICON_PNG).exists()),
+    }
+    let key = s.key();
+    assert_eq!(reg_string(&key, "DisplayVersion").unwrap(), s.version);
+    assert_eq!(reg_string(&key, "DisplayName").unwrap(), "測試程式");
+    assert!(!s.marker(), "未完成標記應該已經刪掉");
+    let text = String::from_utf8(journal_bytes(s)).unwrap();
+    assert!(
+        text.lines()
+            .last()
+            .unwrap()
+            .contains(r#""op":"run_commit""#),
+        "最後一行不是 run_commit"
+    );
+    let runs = journal::read(&journal_path(s)).unwrap();
+    assert_eq!(runs.len(), runs_expected);
+    assert!(runs.last().unwrap().committed);
+}
+
+#[test]
+fn 升級_新增_取代_沒變_搬走_使用者的檔案不動() {
+    let s = ready_to_upgrade();
+    user_edits(&s);
+    let old_journal = journal_bytes(&s);
+    let report = s.plain().unwrap();
+    assert!(report.previous_cleanup.is_none());
+    assert_current(&s, 2);
+
+    // 前面那段原封不動，只往後加。
+    assert!(journal_bytes(&s).starts_with(&old_journal));
+    // 新版沒有、使用者沒改的：搬走。改過的、使用者自己的：留著。
+    assert!(!path_of(&s, "d/e.txt").exists());
+    assert_eq!(
+        fs::read(path_of(&s, "sub/deep/c.dat")).unwrap(),
+        "使用者改過的內容".as_bytes()
+    );
+    assert_eq!(
+        fs::read(path_of(&s, "mine.txt")).unwrap(),
+        "使用者自己的檔案".as_bytes()
+    );
+
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    let run = &runs[1];
+    assert_eq!(run.begin.app_version, "2.0");
+    assert!(!run.begin.install_dir_created);
+    let names: Vec<(&str, PathBuf)> = run
+        .ops
+        .iter()
+        .filter_map(|o| match o {
+            Op::ReplaceFile { path, .. } => Some(("replace", path.clone())),
+            Op::RemoveFile { path, .. } => Some(("remove", path.clone())),
+            Op::CreateFile { path, .. } => Some(("create", path.clone())),
+            _ => None,
+        })
+        .collect();
+    let has = |kind: &str, p: PathBuf| names.iter().any(|(k, q)| *k == kind && *q == p);
+    assert!(has("replace", path_of(&s, "app.exe")));
+    assert!(has("replace", path_of(&s, "sub/b.txt")));
+    assert!(has("create", path_of(&s, "new/n.txt")));
+    assert!(has("remove", path_of(&s, "d/e.txt")));
+    assert!(has("replace", s.udir().join(UNINSTALL_EXE)));
+    assert!(has("replace", s.udir().join(ICON_PNG)));
+    // 沒變的 a.txt、改過的 c.dat 都沒有任何紀錄。
+    for p in ["a.txt", "sub/deep/c.dat"] {
+        assert!(
+            !run.ops.iter().any(|o| matches!(o,
+                Op::ReplaceFile { path, .. } | Op::RemoveFile { path, .. } | Op::CreateFile { path, .. }
+                    if *path == path_of(&s, p))),
+            "{p}"
+        );
+    }
+    // 新建的資料夾有記，原本就有的沒記。
+    assert!(
+        run.ops
+            .iter()
+            .any(|o| matches!(o, Op::CreateDir { path } if *path == path_of(&s, "new")))
+    );
+    assert!(
+        !run.ops
+            .iter()
+            .any(|o| matches!(o, Op::CreateDir { path } if *path == path_of(&s, "sub")))
+    );
+
+    // 備份資料夾 commit 之後還在（收尾是任務單 059），舊檔都在裡面：
+    // app.exe、sub/b.txt、d/e.txt、uninstall.exe、icon.png。
+    let dirs = backup_dirs(&s);
+    assert_eq!(dirs.len(), 1);
+    assert!(dirs[0].ends_with(crate::roots::backup_dir_name(&run.id)));
+    assert_eq!(fs::read_dir(&dirs[0]).unwrap().count(), 5);
+}
+
+#[test]
+fn 升級之後解除安裝_只留下使用者的東西和備份() {
+    let s = ready_to_upgrade();
+    user_edits(&s);
+    s.plain().unwrap();
+    let done = uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
+    assert!(!registry::key_exists(&s.key()).unwrap());
+    assert!(!s.udir().exists());
+    assert!(!s.t.env.start_menu_dir.join("測試程式.lnk").exists());
+    assert!(!path_of(&s, "app.exe").exists());
+    assert!(!path_of(&s, "new").exists());
+    assert!(!path_of(&s, "a.txt").exists());
+    assert!(path_of(&s, "sub/deep/c.dat").exists());
+    assert!(path_of(&s, "mine.txt").exists());
+    assert!(!done.kept_files.is_empty());
+    // 備份資料夾裡還有舊檔，所以還在，等任務單 059 處理。
+    assert_eq!(backup_dirs(&s).len(), 1);
+}
+
+#[test]
+fn 沒改過的舊檔才搬走_改過的留下() {
+    let s = ready_to_upgrade();
+    // 沒有 user_edits：c.dat 也是沒改過的，會一起搬走。
+    s.plain().unwrap();
+    assert!(!path_of(&s, "sub/deep/c.dat").exists());
+    assert!(!path_of(&s, "d/e.txt").exists());
+    let dirs = backup_dirs(&s);
+    assert_eq!(fs::read_dir(&dirs[0]).unwrap().count(), 6);
+}
+
+#[test]
+fn 重新安裝_修復缺的和壞的() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    // 刪一個、弄壞一個。
+    fs::remove_file(path_of(&s, "a.txt")).unwrap();
+    fs::write(path_of(&s, "sub/b.txt"), "壞掉了").unwrap();
+    let report = s.plain().unwrap();
+    assert!(report.previous_cleanup.is_none());
+    assert_current(&s, 2);
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    let ops = &runs[1].ops;
+    assert!(
+        ops.iter()
+            .any(|o| matches!(o, Op::CreateFile { path, .. } if *path == path_of(&s, "a.txt")))
+    );
+    assert!(
+        ops.iter().any(
+            |o| matches!(o, Op::ReplaceFile { path, .. } if *path == path_of(&s, "sub/b.txt"))
+        )
+    );
+    // 其他檔案沒有紀錄。
+    for p in ["app.exe", "sub/deep/c.dat", "d/e.txt"] {
+        assert!(
+            !ops.iter().any(|o| matches!(o,
+                Op::ReplaceFile { path, .. } | Op::CreateFile { path, .. }
+                    if *path == path_of(&s, p))),
+            "{p}"
+        );
+    }
+    // 備份：壞掉的 b.txt、uninstall.exe、icon.png。
+    let dirs = backup_dirs(&s);
+    assert_eq!(fs::read_dir(&dirs[0]).unwrap().count(), 3);
+    uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
+    assert!(!s.dir.join("app.exe").exists());
+}
+
+#[test]
+fn 降版_換成舊版的檔案() {
+    let mut s = Setup::new();
+    s.files = v2_files();
+    s.version = "2.0".into();
+    s.rebuild();
+    s.plain().unwrap();
+    s.files = v1_files();
+    s.version = "1.0".into();
+    s.rebuild();
+    let c = check(&s.t.env, &s.exe).unwrap();
+    assert_eq!(c.kind, Kind::Downgrade { from: "2.0".into() });
+    s.plain().unwrap();
+    assert_current(&s, 2);
+    assert!(!path_of(&s, "new/n.txt").exists());
+    assert!(path_of(&s, "d/e.txt").exists());
+    uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
+    assert!(!s.udir().exists());
+}
+
+#[test]
+fn 磁碟上已經是新版內容但日誌記的不一樣_照樣取代() {
+    let s = ready_to_upgrade();
+    // 使用者先手動把 sub/b.txt 換成新版的內容：日誌記的還是舊內容，所以不能跳過。
+    fs::write(path_of(&s, "sub/b.txt"), "bbb v2").unwrap();
+    s.plain().unwrap();
+    assert_current(&s, 2);
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    assert!(
+        runs[1].ops.iter().any(
+            |o| matches!(o, Op::ReplaceFile { path, .. } if *path == path_of(&s, "sub/b.txt"))
+        )
+    );
+}
+
+#[test]
+fn 日誌記的跟新版一樣但磁碟上被改過_取代() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    // 大小一樣、內容不一樣：要靠 CRC32 才分得出來。
+    let p = path_of(&s, "a.txt");
+    let mut data = fs::read(&p).unwrap();
+    *data.last_mut().unwrap() ^= 1;
+    fs::write(&p, &data).unwrap();
+    s.plain().unwrap();
+    assert_current(&s, 2);
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    assert!(
+        runs[1]
+            .ops
+            .iter()
+            .any(|o| matches!(o, Op::ReplaceFile { path, .. } if *path == p))
+    );
+}
+
+#[test]
+fn 要取代的目標是資料夾_回滾_舊的都還在() {
+    let s = ready_to_upgrade();
+    user_edits(&s);
+    // 新版要寫 sub/b.txt，磁碟上卻是同名的資料夾。
+    fs::remove_file(path_of(&s, "sub/b.txt")).unwrap();
+    fs::create_dir(path_of(&s, "sub/b.txt")).unwrap();
+    let before = norm(look(&s));
+    let old_journal = journal_bytes(&s);
+    match s.plain() {
+        Err(InstallError::RolledBack { cause, report }) => {
+            assert!(report.is_clean());
+            assert!(cause.to_string().contains("不是一般檔案"), "{cause}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(norm(look(&s)), before);
+    assert_aborted(&s, &old_journal, "");
+}
+
+/// 日誌前面的部分沒變，後面多了一段，最後一行是 abort，標記不在。
+/// 失敗在 `run_begin` 寫進去之前（`after_pending`）日誌完全沒變。
+fn assert_aborted(s: &Setup, old_journal: &[u8], name: &str) {
+    let now = journal_bytes(s);
+    assert!(now.starts_with(old_journal), "前面的紀錄被動到了");
+    if name == "after_pending" {
+        assert_eq!(now, old_journal, "{name}：日誌不該有變");
+        assert!(!s.marker());
+        return;
+    }
+    let text = String::from_utf8(now).unwrap();
+    assert!(
+        text.lines().last().unwrap().contains(r#""op":"abort""#),
+        "最後一行不是 abort"
+    );
+    let runs = journal::read(&journal_path(s)).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(runs[0].committed && runs[1].aborted);
+    assert!(!s.marker());
+}
+
+const GATES: [&str; 5] = [
+    "before_replace",
+    "after_backup",
+    "after_replace",
+    "before_remove_file",
+    "after_remove_file",
+];
+
+/// 升級流程所有的停靠點（名稱、第幾個）。取代的檔案有 app.exe 和 sub/b.txt 兩個，搬走的只有 d/e.txt。
+const UPGRADE_POINTS: [(&str, usize); 24] = [
+    ("after_pending", 0),
+    ("after_begin", 0),
+    ("after_backup_dir", 0),
+    ("before_replace", 0),
+    ("after_backup", 0),
+    ("after_replace", 0),
+    ("before_replace", 1),
+    ("after_backup", 1),
+    ("after_replace", 1),
+    ("after_files", 0),
+    ("before_remove_file", 0),
+    ("after_remove_file", 0),
+    ("after_remove", 0),
+    ("before_replace_uninstall_exe", 0),
+    ("after_backup_uninstall_exe", 0),
+    ("after_uninstall_exe", 0),
+    ("before_replace_icon", 0),
+    ("after_backup_icon", 0),
+    ("after_icon", 0),
+    ("after_registry", 0),
+    ("before_commit", 0),
+    // 下面三個是沒有取代那麼多檔案的情況：第 0 個以外的不存在，所以不會觸發。
+    ("before_remove_file", 1),
+    ("after_replace", 2),
+    ("after_commit", 0),
+];
+
+fn hooks_at(name: &'static str, n: usize, crash: bool, cancel: bool) -> Hooks {
+    let mut h = Hooks {
+        crash,
+        ..Hooks::default()
+    };
+    match (GATES.contains(&name), cancel) {
+        (true, false) => h.fail_nth = Some((name, n)),
+        (true, true) => h.cancel_nth = Some((name, n)),
+        (false, false) => h.fail_point = Some(name),
+        (false, true) => h.cancel_at = Some(name),
+    }
+    h
+}
+
+/// 在還沒 commit 的停靠點（也就是會被回滾的）。
+fn rolls_back(name: &str, n: usize) -> bool {
+    // 不存在的第幾個停靠點不會觸發，整個升級照樣成功。
+    let missing = (name == "before_remove_file" && n >= 1) || (name == "after_replace" && n >= 2);
+    !missing && name != "after_commit"
+}
+
+#[test]
+fn 每個停靠點失敗_只還原這一段_日誌留著() {
+    let probe = ready_to_upgrade();
+    user_edits(&probe);
+    probe.plain().unwrap();
+    let want = norm(look(&probe));
+
+    for (name, n) in UPGRADE_POINTS {
+        let s = ready_to_upgrade();
+        user_edits(&s);
+        let before = norm(look(&s));
+        let old_journal = journal_bytes(&s);
+        let r = s.go(&hooks_at(name, n, false, false));
+        if !rolls_back(name, n) {
+            let report = r.unwrap_or_else(|e| panic!("{name}#{n}：{e:?}"));
+            if name == "after_commit" {
+                // commit 之後刪標記失敗只是警告，標記還在。
+                assert_eq!(report.warnings.len(), 1);
+                assert!(s.marker());
+                assert_eq!(norm(look(&s)), want, "{name}#{n}");
+                continue;
+            }
+            assert_current(&s, 2);
+            assert_eq!(norm(look(&s)), want, "{name}#{n}");
+            continue;
+        }
+        match r {
+            Err(InstallError::RolledBack { report, .. }) => {
+                assert!(report.is_clean(), "{name}#{n}")
+            }
+            other => panic!("{name}#{n}：{other:?}"),
+        }
+        assert_eq!(norm(look(&s)), before, "{name}#{n}：沒有回到升級之前");
+        assert_aborted(&s, &old_journal, name);
+        assert!(backup_dirs(&s).is_empty(), "{name}#{n}：備份資料夾還在");
+        // 舊版完整：解除安裝資料夾、機碼都還在，版本還是 1.0。
+        assert_eq!(reg_string(&s.key(), "DisplayVersion").unwrap(), "1.0");
+        // 之後再升級一次可以成功，結果跟一次成功的一樣。
+        s.plain()
+            .unwrap_or_else(|e| panic!("{name}#{n}：再升級 {e:?}"));
+        assert_current(&s, if name == "after_pending" { 2 } else { 3 });
+        assert_eq!(norm(look(&s)), want, "{name}#{n}：再升級的結果不一樣");
+    }
+}
+
+#[test]
+fn 每個停靠點取消_舊版完整回來() {
+    for (name, n) in UPGRADE_POINTS {
+        if !rolls_back(name, n) {
+            continue;
+        }
+        let s = ready_to_upgrade();
+        user_edits(&s);
+        let before = norm(look(&s));
+        let old_journal = journal_bytes(&s);
+        let cancel = AtomicBool::new(false);
+        let r = s.go_watched(&hooks_at(name, n, false, true), &mut |_| {}, &cancel);
+        let err = r.unwrap_err();
+        assert!(err.is_cancelled(), "{name}#{n}：{err:?}");
+        match &err {
+            InstallError::RolledBack { report, .. } => assert!(report.is_clean(), "{name}#{n}"),
+            other => panic!("{name}#{n}：{other:?}"),
+        }
+        assert_eq!(norm(look(&s)), before, "{name}#{n}");
+        assert_aborted(&s, &old_journal, name);
+    }
+}
+
+#[test]
+fn 每個停靠點當機_再裝一次_回到升級之前再升級完() {
+    let probe = ready_to_upgrade();
+    user_edits(&probe);
+    probe.plain().unwrap();
+    let want = norm(look(&probe));
+
+    for (name, n) in UPGRADE_POINTS {
+        if !rolls_back(name, n) {
+            continue;
+        }
+        let s = ready_to_upgrade();
+        user_edits(&s);
+        let old_journal = journal_bytes(&s);
+        assert!(s.go(&hooks_at(name, n, true, false)).is_err(), "{name}#{n}");
+        // 當機：什麼都沒收，標記還在。
+        assert!(s.marker(), "{name}#{n}：標記不見了");
+        let report = s.plain().unwrap_or_else(|e| panic!("{name}#{n}：{e:?}"));
+        assert!(report.previous_cleanup.is_some(), "{name}#{n}");
+        assert_current(&s, if name == "after_pending" { 2 } else { 3 });
+        assert_eq!(norm(look(&s)), want, "{name}#{n}");
+        // 當機那一段是 abort，前面的紀錄沒被動到。
+        assert!(journal_bytes(&s).starts_with(&old_journal));
+        let runs = journal::read(&journal_path(&s)).unwrap();
+        // 當機在 run_begin 寫進去之前（after_pending）日誌裡沒有那一段。
+        if name == "after_pending" {
+            assert_eq!(runs.len(), 2, "{name}#{n}");
+        } else {
+            assert!(runs[1].aborted, "{name}#{n}");
+        }
+    }
+}
+
+#[test]
+fn commit_之後當機_是升級後的樣子_下次只刪標記() {
+    let s = ready_to_upgrade();
+    user_edits(&s);
+    assert!(s.go(&hooks_at("after_commit", 0, true, false)).is_err());
+    assert!(s.marker());
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(runs[1].committed);
+    for (p, d) in &s.files {
+        assert_eq!(&fs::read(path_of(&s, p)).unwrap(), d, "{p}");
+    }
+    assert_eq!(reg_string(&s.key(), "DisplayVersion").unwrap(), "2.0");
+    let c = check_untouched(&s);
+    assert_eq!(c.kind, Kind::Reinstall);
+    // 下次安裝檔只刪標記（不還原），再接著當成重新安裝。
+    let report = s.plain().unwrap();
+    assert!(report.previous_cleanup.is_some());
+    assert_current(&s, 3);
+}
+
+#[test]
+fn 第n次記日誌失敗_回滾和當機都回到升級之前() {
+    let probe = ready_to_upgrade();
+    user_edits(&probe);
+    probe.plain().unwrap();
+    let want = norm(look(&probe));
+
+    for crash in [false, true] {
+        let mut n = 0;
+        loop {
+            let s = ready_to_upgrade();
+            user_edits(&s);
+            let before = norm(look(&s));
+            let old_journal = journal_bytes(&s);
+            let hooks = Hooks {
+                fail_record_at: Some(n),
+                crash,
+                batch_files: Some(2),
+                ..Hooks::default()
+            };
+            match s.go(&hooks) {
+                Ok(_) => {
+                    assert_current(&s, 2);
+                    break;
+                }
+                Err(InstallError::RolledBack { report, .. }) if !crash => {
+                    assert!(report.is_clean(), "n={n}");
+                    assert_eq!(norm(look(&s)), before, "n={n}");
+                    assert_aborted(&s, &old_journal, "");
+                }
+                Err(InstallError::Step { .. }) if crash => {
+                    assert!(s.marker(), "n={n}");
+                    let report = s.plain().unwrap_or_else(|e| panic!("n={n}：{e:?}"));
+                    assert!(report.previous_cleanup.is_some(), "n={n}");
+                    assert_current(&s, 3);
+                    assert_eq!(norm(look(&s)), want, "n={n}");
+                }
+                Err(e) => panic!("n={n} crash={crash}：{e:?}"),
+            }
+            n += 1;
+        }
+        // 備份資料夾、取代 2 個、搬走 1 個、新建 1 個（含資料夾）、uninstall.exe、icon、登錄表……
+        assert!(n >= 8, "只跑了 {n} 個失敗點");
+    }
+}
+
+#[test]
+fn 當機時日誌最後一行寫到一半_再裝一次照樣收拾() {
+    let s = ready_to_upgrade();
+    user_edits(&s);
+    let old_journal = journal_bytes(&s);
+    assert!(
+        s.go(&hooks_at("after_backup", 0, true, false)).is_err(),
+        "應該當機"
+    );
+    // 模擬寫到一半被殺掉：最後多一行不完整的。
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .open(journal_path(&s))
+        .unwrap();
+    std::io::Write::write_all(&mut f, br#"{"schema":1,"op":"replace_fi"#).unwrap();
+    drop(f);
+    s.plain().unwrap();
+    assert_current(&s, 3);
+    assert!(journal_bytes(&s).starts_with(&old_journal));
+}
+
+#[test]
+fn 取消時進度照常回報_跳過的檔案也算() {
+    let s = ready_to_upgrade();
+    let cancel = AtomicBool::new(false);
+    let mut seen = Vec::new();
+    s.go_watched(
+        &Hooks {
+            report_every: Some(Duration::ZERO),
+            ..Hooks::default()
+        },
+        &mut |p| seen.push(p),
+        &cancel,
+    )
+    .unwrap();
+    let last = seen.last().unwrap();
+    assert_eq!(last.done_bytes, last.total_bytes);
+    assert!(seen.windows(2).all(|w| w[0].done_bytes <= w[1].done_bytes));
+    // a.txt 是跳過的，它的位元組也算進進度：總量等於新版清單的大小。
+    let total: u64 = s.files.iter().map(|(_, d)| d.len() as u64).sum();
+    assert_eq!(last.total_bytes, total);
+}
+
+#[test]
+fn 認不得的日誌或別的資料夾_升級照舊擋下來() {
+    // 日誌讀不懂。
+    let s = Setup::new();
+    s.plain().unwrap();
+    fs::write(journal_path(&s), "{壞掉\n").unwrap();
+    let before = look(&s);
+    assert!(matches!(
+        s.plain(),
+        Err(InstallError::AlreadyInstalled { .. })
+    ));
+    assert_eq!(look(&s), before);
+
+    // 日誌說裝在別處，這次要裝到 Foo。
+    let s = Setup::new();
+    s.plain().unwrap();
+    let other = s.t.env.programs_dir.join("Other");
+    fs::create_dir_all(&other).unwrap();
+    set_journal_install_dir(&s, &other);
+    let before = look(&s);
+    assert!(matches!(
+        s.plain(),
+        Err(InstallError::AlreadyInstalled { .. })
+    ));
+    assert_eq!(look(&s), before);
+    assert!(!s.marker());
+}
+
+/// 把日誌每一段記的安裝目錄都改成 `dir`。
+fn set_journal_install_dir(s: &Setup, dir: &Path) {
+    let path = journal_path(s);
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    for l in &mut lines {
+        if l.get("op").and_then(|o| o.as_str()) == Some("run_begin") {
+            l["install_dir"] = serde_json::Value::String(dir.display().to_string());
+        }
+    }
+    let mut out = String::new();
+    for l in lines {
+        out.push_str(&serde_json::to_string(&l).unwrap());
+        out.push('\n');
+    }
+    fs::write(&path, out).unwrap();
+}
+
+#[test]
+fn 裝過但安裝資料夾不見了_不建資料夾_照舊擋下來() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    fs::remove_dir_all(&s.dir).unwrap();
+    let before = look(&s);
+    assert!(matches!(
+        s.plain(),
+        Err(InstallError::AlreadyInstalled { .. })
+    ));
+    assert!(!s.dir.exists());
+    assert_eq!(look(&s), before);
+    assert!(!s.marker());
+}
+
+#[test]
+fn 新版沒有圖示_舊的圖示留著() {
+    let mut s = Setup::new();
+    s.plain().unwrap();
+    let old_icon = fs::read(s.udir().join(ICON_PNG)).unwrap();
+    s.icon = None;
+    s.rebuild();
+    s.plain().unwrap();
+    assert_eq!(fs::read(s.udir().join(ICON_PNG)).unwrap(), old_icon);
+}
+
+#[test]
+fn 開始功能表已經有捷徑_不動它() {
+    let s = Setup::new();
+    let report = s.plain().unwrap();
+    let before = fs::read(&report.shortcut).unwrap();
+    let again = s.plain().unwrap();
+    assert_eq!(again.shortcut, report.shortcut);
+    assert_eq!(fs::read(&again.shortcut).unwrap(), before);
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    assert!(
+        !runs[1]
+            .ops
+            .iter()
+            .any(|o| matches!(o, Op::CreateShortcut { .. }))
+    );
 }

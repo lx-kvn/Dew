@@ -623,3 +623,117 @@ fn 舊版寫的日誌照樣讀得懂() {
     assert!(runs[0].committed && !runs[0].aborted);
     assert_eq!(runs[0].ops.len(), 1);
 }
+
+// ---- 任務單 058：接在已經裝好的日誌後面 ----
+
+#[test]
+fn append_run_接在裝好的日誌後面_前面一個_byte_都沒變() {
+    let f = fixture();
+    let ops = every_op(&f.dir);
+    let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    w.record(&ops[..2]).unwrap();
+    w.commit().unwrap();
+    let before = fs::read(&f.path).unwrap();
+
+    let mut w = JournalWriter::append_run(&f.path, begin_info(&f.dir)).unwrap();
+    w.record(&ops[2..3]).unwrap();
+    w.commit().unwrap();
+    let after = fs::read(&f.path).unwrap();
+    assert!(after.starts_with(&before), "只能往後加");
+    let runs = read(&f.path).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(runs[0].committed && runs[1].committed);
+    assert_eq!(runs[1].ops, ops[2..3]);
+}
+
+#[test]
+fn append_run_跳過回滾完的段() {
+    let f = fixture();
+    let w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    w.commit().unwrap();
+    JournalWriter::append_run(&f.path, begin_info(&f.dir))
+        .unwrap()
+        .abort()
+        .unwrap();
+    // 最後一段是 abort，前面那段是 commit：還是可以接。
+    JournalWriter::append_run(&f.path, begin_info(&f.dir))
+        .unwrap()
+        .commit()
+        .unwrap();
+    let runs = read(&f.path).unwrap();
+    assert_eq!(runs.len(), 3);
+    assert!(runs[1].aborted && runs[2].committed);
+}
+
+#[test]
+fn append_run_不能接的情況_日誌不會被動到() {
+    // 檔案不存在：不會建出一份新的。
+    let f = fixture();
+    assert!(JournalWriter::append_run(&f.path, begin_info(&f.dir)).is_err());
+    assert!(!f.path.exists());
+
+    // 空檔案。
+    fs::write(&f.path, b"").unwrap();
+    assert!(JournalWriter::append_run(&f.path, begin_info(&f.dir)).is_err());
+    assert_eq!(fs::read(&f.path).unwrap(), b"");
+
+    // 最後一段沒完成。
+    let f = fixture();
+    let w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    drop(w);
+    let before = fs::read(&f.path).unwrap();
+    assert!(JournalWriter::append_run(&f.path, begin_info(&f.dir)).is_err());
+    assert_eq!(fs::read(&f.path).unwrap(), before);
+
+    // 只剩回滾完的段（沒有任何裝好的）。
+    let f = fixture();
+    JournalWriter::begin(&f.path, begin_info(&f.dir))
+        .unwrap()
+        .abort()
+        .unwrap();
+    let before = fs::read(&f.path).unwrap();
+    assert!(JournalWriter::append_run(&f.path, begin_info(&f.dir)).is_err());
+    assert_eq!(fs::read(&f.path).unwrap(), before);
+
+    // 前面有沒完成的段，後面雖然 commit 了也不接。
+    let f = fixture();
+    let w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    drop(w);
+    JournalWriter::begin(&f.path, begin_info(&f.dir))
+        .unwrap()
+        .commit()
+        .unwrap();
+    let before = fs::read(&f.path).unwrap();
+    assert!(JournalWriter::append_run(&f.path, begin_info(&f.dir)).is_err());
+    assert_eq!(fs::read(&f.path).unwrap(), before);
+}
+
+#[test]
+fn append_run_最後一行寫到一半_不接也不截() {
+    let f = fixture();
+    JournalWriter::begin(&f.path, begin_info(&f.dir))
+        .unwrap()
+        .commit()
+        .unwrap();
+    let mut file = fs::OpenOptions::new().append(true).open(&f.path).unwrap();
+    file.write_all(b"{\"schema\":1,\"run\":").unwrap();
+    drop(file);
+    let before = fs::read(&f.path).unwrap();
+    assert!(JournalWriter::append_run(&f.path, begin_info(&f.dir)).is_err());
+    assert_eq!(fs::read(&f.path).unwrap(), before, "不能偷偷截掉");
+}
+
+#[test]
+fn append_run_中間壞掉不能接() {
+    let f = fixture();
+    let ops = every_op(&f.dir);
+    let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    w.record(&ops[..2]).unwrap();
+    w.commit().unwrap();
+    let bytes = fs::read(&f.path).unwrap();
+    let mut lines = lines_of(&bytes);
+    lines[1] = "{broken".into();
+    fs::write(&f.path, join(&lines)).unwrap();
+    assert!(JournalWriter::append_run(&f.path, begin_info(&f.dir)).is_err());
+    assert_eq!(fs::read(&f.path).unwrap(), join(&lines));
+}

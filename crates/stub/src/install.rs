@@ -18,6 +18,10 @@
 //! 除了未完成標記、安裝目錄、解除安裝資料夾（它們在日誌之前，ADR-0007、ADR-0009），
 //! 所有有副作用的動作都先記日誌再做。
 //!
+//! 升級、重新安裝、降版（任務單 058，ADR-0013）：日誌已經是完整的一次安裝、而且裝在 `Check` 給的
+//! 安裝目錄時，不擋下來，改接在同一份日誌後面開新的一段，只寫有變的檔案（見 [`run_upgrade`]）。
+//! 失敗或取消只還原這一段，寫一行 `abort`，日誌留著。收尾（刪備份、刪空資料夾）是任務單 059。
+//!
 //! 畫面用的（任務單 017）：[`check`] 唯讀地看一眼要裝什麼、是不是裝過了；
 //! [`install_watched`] 一邊裝一邊回報進度，可以中途取消。取消跟一般失敗走同一條回滾。
 
@@ -36,11 +40,11 @@ use windows::core::HSTRING;
 
 use crate::env::Env;
 use crate::journal::{self, JournalWriter, Op, Run, RunBegin, RunScope};
-use crate::ops::files::{self, FileInstaller};
+use crate::ops::files::{self, Backups, FileInstaller, Recorded, Upgrade};
 use crate::ops::registry::{self, RegistryWriter};
-use crate::ops::shortcut::create_shortcut;
+use crate::ops::shortcut::{create_shortcut, shortcut_path};
 use crate::pending::{self, Marker, PendingError};
-use crate::roots::{AllowedRoots, Reject, uninstall_dir};
+use crate::roots::{AllowedRoots, Reject, backup_dir_name, uninstall_dir};
 use crate::undo::{
     Mode, Outcome, Report, remove_install_dir_if_ours, remove_uninstall_dir_if_empty, undo,
 };
@@ -231,6 +235,13 @@ struct Hooks {
     /// 進度回報的節流間隔；`None` 用 [`REPORT_EVERY`]。
     #[cfg(test)]
     report_every: Option<Duration>,
+    /// 升級時，在某個停靠點的第 N 個（從 0 數）失敗，例如 `("after_backup", 1)`。
+    /// 停靠點名稱見 [`files::Upgrade::gate`]。
+    #[cfg(test)]
+    fail_nth: Option<(&'static str, usize)>,
+    /// 升級時，走到某個停靠點的第 N 個時把取消旗標設起來。
+    #[cfg(test)]
+    cancel_nth: Option<(&'static str, usize)>,
 }
 
 /// 測試停靠點：`Hooks` 指定在這裡失敗就回傳錯誤。
@@ -241,6 +252,39 @@ fn point(hooks: &Hooks, name: &'static str) -> Result<(), InstallError> {
     }
     let _ = (hooks, name);
     Ok(())
+}
+
+/// 升級時檔案那邊的停靠點（`n` 是第幾個）：取消了就停，再看測試要不要在這裡失敗。
+/// 測試的 `fail_point`、`cancel_at` 對同名停靠點的每一個都有效，`fail_nth`、`cancel_nth` 只指定那一個。
+fn gate_point(
+    hooks: &Hooks,
+    cancel: &AtomicBool,
+    name: &'static str,
+    n: usize,
+) -> Result<(), files::InstallError> {
+    #[cfg(test)]
+    {
+        if hooks.cancel_at == Some(name) || hooks.cancel_nth == Some((name, n)) {
+            cancel.store(true, Ordering::Release);
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(files::InstallError::Stopped);
+        }
+        if hooks.fail_point == Some(name) || hooks.fail_nth == Some((name, n)) {
+            return Err(files::InstallError::Interrupted {
+                why: format!("測試在 {name} 第 {n} 個故意失敗"),
+            });
+        }
+        Ok(())
+    }
+    #[cfg(not(test))]
+    {
+        let _ = (hooks, name, n);
+        if cancel.load(Ordering::Acquire) {
+            return Err(files::InstallError::Stopped);
+        }
+        Ok(())
+    }
 }
 
 fn report_every(hooks: &Hooks) -> Duration {
@@ -275,6 +319,16 @@ struct Ctx<'a> {
     log: &'a mut dyn FnMut(&str),
     report: Reporter<'a>,
     cancel: &'a AtomicBool,
+    /// 升級、重新安裝、降版時，日誌裡已經裝好的那幾段；第一次安裝是 `None`。
+    prior: Option<&'a Prior>,
+}
+
+/// 升級開始前讀到的日誌。
+struct Prior {
+    /// 跳過回滾完的段，每一段都已經 commit（`uninstall::installed` 的結果）。
+    runs: Vec<Run>,
+    /// 日誌裡全部的段數（含回滾完的）。這次的新一段會是第 `total` 段（從 0 數），回滾靠它找到自己那段。
+    total: usize,
 }
 
 impl Ctx<'_> {
@@ -362,8 +416,10 @@ impl Reporter<'_> {
 /// 這次做到哪了；失敗要回滾時需要。
 #[derive(Default)]
 struct Made {
-    /// 安裝目錄是這次建出來的（決定 `install_dir_created`）。
+    /// 安裝目錄是這次建出來的（決定 `install_dir_created`）。升級時安裝目錄原本就在，一定是 `false`。
     created_dir: bool,
+    /// 這次是升級、重新安裝或降版：值是開始前日誌裡的段數（見 [`Prior::total`]）。
+    upgrade_base: Option<usize>,
 }
 
 /// 安裝。`exe` 是負載所在的安裝檔。
@@ -422,7 +478,8 @@ pub struct Check {
     /// 真的會裝到哪：升級、重新安裝、降版是日誌最後一段裝好的安裝目錄；
     /// 其他是預設安裝目錄 `programs_dir\<folder_name>`（撞名的處理是 061）。
     pub install_dir: PathBuf,
-    /// 已經裝過就是 `Some`，這時 [`install_watched`] 會回 `AlreadyInstalled`（真的升級是 058）。
+    /// 已經裝過就是 `Some`。`kind` 認得的話（升級、重新安裝、降版）[`install_watched`] 會接著升級，
+    /// 認不得（`Kind::Unrecognized`）才回 `AlreadyInstalled`。
     pub installed: Option<Installed>,
     /// 第一次、升級、重新安裝還是降版（ADR-0013 第 1 點）。
     pub kind: Kind,
@@ -629,18 +686,48 @@ fn install_with(
         } else {
             (key_there, journal_there)
         };
+    // 已經裝過：日誌認得、而且就是裝在這個安裝目錄，就是升級、重新安裝或降版（ADR-0013 第 1 點）。
+    // 認不得（只有登錄表、日誌讀不懂或對不起來、裝在別的資料夾）照舊擋下來。
+    let mut prior = None;
     if key_there || journal_there {
-        let version = if key_there {
-            installed_version(&uninstall_key)
-        } else {
-            None
-        };
-        log("這個程式已經安裝了，什麼都不做");
-        return Err(InstallError::AlreadyInstalled { version });
+        if journal_there {
+            prior = recognize_prior(env, &journal_path, &app_id, install_dir);
+        }
+        if prior.is_none() {
+            let version = if key_there {
+                installed_version(&uninstall_key)
+            } else {
+                None
+            };
+            log("這個程式已經安裝了，什麼都不做");
+            return Err(InstallError::AlreadyInstalled { version });
+        }
     }
 
     // 3. 檢查安裝目錄。
     match fs::symlink_metadata(install_dir) {
+        Ok(m) if prior.is_some() => {
+            // 升級：安裝目錄原本就該在。
+            if !m.is_dir() {
+                return Err(InstallError::DirNotEmpty {
+                    path: install_dir.to_path_buf(),
+                });
+            }
+            roots
+                .check_is_install_dir(install_dir)
+                .map_err(InstallError::Roots)?;
+        }
+        Err(e) if prior.is_some() && e.kind() == io::ErrorKind::NotFound => {
+            // 日誌說裝過、資料夾卻不在了（例如上次解除安裝拆到一半）：升級不建安裝資料夾，
+            // 照舊當成已經安裝，使用者要先解除安裝。
+            log("日誌說已經安裝，但安裝資料夾不在，什麼都不做");
+            let version = if key_there {
+                installed_version(&uninstall_key)
+            } else {
+                None
+            };
+            return Err(InstallError::AlreadyInstalled { version });
+        }
         Ok(m) => {
             if !m.is_dir()
                 || fs::read_dir(install_dir)
@@ -688,8 +775,12 @@ fn install_with(
             last_done: None,
         },
         cancel,
+        prior: prior.as_ref(),
     };
-    let mut prog = Made::default();
+    let mut prog = Made {
+        upgrade_base: prior.as_ref().map(|p| p.total),
+        ..Made::default()
+    };
     match run_steps(&mut ctx, &mut prog) {
         Ok(done) => {
             // 已經 commit：從這裡開始不理會取消。
@@ -721,6 +812,27 @@ fn install_with(
             Err(roll_back(&mut ctx, &prog, cause))
         }
     }
+}
+
+/// 日誌認得、可以接著升級嗎？日誌讀得懂、跳過回滾完的段之後每一段都已經 commit、
+/// 同一個 App ID、同一個安裝目錄，而且那個安裝目錄就是這次要裝的位置（`Check` 給的）。
+/// 任何一項不符都是 `None`，呼叫的人照舊擋下來。
+fn recognize_prior(
+    env: &Env,
+    journal_path: &Path,
+    app_id: &str,
+    install_dir: &Path,
+) -> Option<Prior> {
+    let all = journal::read(journal_path).ok()?;
+    let inst = uninstall::installed(env, &all).ok()?;
+    let last = inst.runs.last()?;
+    if last.begin.app_id != app_id || inst.roots.check_is_install_dir(install_dir).is_err() {
+        return None;
+    }
+    Some(Prior {
+        runs: inst.runs,
+        total: all.len(),
+    })
 }
 
 struct Done {
@@ -759,6 +871,9 @@ fn marker_for(ctx: &Ctx, run: Option<String>) -> Marker {
 /// 測試停靠點：`after_pending`、`after_dir`、`after_uninstall_dir`、`after_begin`、`after_files`、
 /// `after_uninstall_exe`、`after_icon`、`after_registry`、`before_commit`（commit 之後還有 `after_commit`）。
 fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
+    if let Some(prior) = ctx.prior {
+        return run_upgrade(ctx, prog, prior);
+    }
     #[cfg(test)]
     let hooks = ctx.hooks;
     let manifest = ctx.manifest().clone();
@@ -879,35 +994,7 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
 
     // 10. 登錄表。
     let main_exe = relative_path(ctx.install_dir, &manifest.main_exe);
-    let key = ctx.roots.uninstall_key();
-    let total = manifest.total_size().unwrap_or(0).saturating_add(stub_len);
-    let size_kb = u32::try_from(total.div_ceil(1024)).unwrap_or(u32::MAX);
-    let uninstall_string = format!("\"{}\"", uninstall_exe.display());
-    {
-        let mut reg = RegistryWriter::new(&mut w);
-        let r = (|| -> io::Result<()> {
-            reg.ensure_key(&key)?;
-            reg.set_string(&key, "DisplayName", &manifest.app_name)?;
-            reg.set_string(&key, "DisplayVersion", &manifest.app_version)?;
-            reg.set_string(&key, "Publisher", &manifest.publisher)?;
-            reg.set_string(
-                &key,
-                "InstallLocation",
-                &ctx.install_dir.display().to_string(),
-            )?;
-            reg.set_string(&key, "DisplayIcon", &main_exe.display().to_string())?;
-            reg.set_string(&key, "UninstallString", &uninstall_string)?;
-            reg.set_string(
-                &key,
-                "QuietUninstallString",
-                &format!("{uninstall_string} /quiet"),
-            )?;
-            reg.set_dword(&key, "EstimatedSize", size_kb)?;
-            reg.set_dword(&key, "NoModify", 1)?;
-            reg.set_dword(&key, "NoRepair", 1)
-        })();
-        r.map_err(step("寫登錄表"))?;
-    }
+    write_registry(&mut w, ctx, &main_exe, &uninstall_exe, stub_len)?;
     ctx.say("已寫入登錄表的解除安裝資訊");
     ctx.stop_point("after_registry")?;
 
@@ -927,6 +1014,344 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     w.commit().map_err(step("寫入完成記號"))?;
     ctx.say("日誌已 commit");
     Ok(Done { main_exe, shortcut })
+}
+
+/// 升級、重新安裝、降版（任務單 058）。接在同一份日誌後面開新的一段，只寫有變的檔案。
+///
+/// 順序：
+/// 1. 寫未完成標記。
+/// 2. 接著寫日誌（`run_begin`，`install_dir_created` 是 `false`），把 run 識別碼補進標記。
+/// 3. 記 `create_dir`，建備份暫存資料夾 `<安裝目錄>\.dew-<run>\`。
+/// 4. 檔案：不存在就新建，內容一樣就跳過，其他的先記 `replace_file`、舊檔改名搬進備份、再寫新檔。
+/// 5. 舊版有、新版沒有、而且使用者沒改過的檔案，記 `remove_file` 並搬進備份。
+/// 6. `uninstall.exe`、`icon.png` 一律換成新的。
+/// 7. 登錄表。
+/// 8. 開始功能表捷徑：不存在才建，已經存在就不動。
+/// 9. commit。
+///
+/// 測試停靠點：`after_pending`、`after_begin`、`after_backup_dir`、`before_replace`、`after_backup`、
+/// `after_replace`（後三個每個取代的檔案各一次）、`after_files`、`before_remove_file`、
+/// `after_remove_file`、`after_remove`、`before_replace_uninstall_exe`、`after_backup_uninstall_exe`、
+/// `after_uninstall_exe`、`before_replace_icon`、`after_backup_icon`、`after_icon`、`after_registry`、
+/// `before_commit`（commit 之後還有 `after_commit`）。
+///
+/// 這段不收尾：備份暫存資料夾和裡面的舊檔留著，由任務單 059 處理。
+fn run_upgrade(ctx: &mut Ctx, prog: &mut Made, prior: &Prior) -> Result<Done, InstallError> {
+    let hooks = ctx.hooks;
+    let cancel = ctx.cancel;
+    let roots = ctx.roots;
+    let manifest = ctx.manifest().clone();
+    let app_id = manifest.app_id.clone();
+
+    // 1. 未完成標記（在動任何東西之前）。
+    pending::write(ctx.env, &app_id, &marker_for(ctx, None)).map_err(step("寫未完成標記"))?;
+    ctx.say("已寫入未完成標記");
+    ctx.stop_point("after_pending")?;
+
+    // 2. 接著寫日誌。安裝資料夾和解除安裝資料夾都原本就在，不建。
+    let mut w = JournalWriter::append_run(&ctx.journal_path(), begin_info(ctx, prog))
+        .map_err(step("接續日誌"))?;
+    #[cfg(test)]
+    {
+        w.fail_record_at = hooks.fail_record_at;
+    }
+    let run_id = w.run_id().to_string();
+    pending::write(ctx.env, &app_id, &marker_for(ctx, Some(run_id.clone())))
+        .map_err(step("更新未完成標記"))?;
+    ctx.say("日誌已接續");
+    ctx.stop_point("after_begin")?;
+
+    // 3. 備份暫存資料夾。
+    let backup_dir = ctx.install_dir.join(backup_dir_name(&run_id));
+    let op = Op::CreateDir {
+        path: backup_dir.clone(),
+    };
+    roots.check_op(&op, &run_id).map_err(InstallError::Roots)?;
+    w.record(&[op]).map_err(step("記備份資料夾"))?;
+    fs::create_dir(&backup_dir).map_err(step("建備份資料夾"))?;
+    ctx.say("已建立備份資料夾");
+    ctx.stop_point("after_backup_dir")?;
+
+    let mut backups = Backups::new(backup_dir);
+    let recorded = Recorded::from_runs(&prior.runs);
+    let mut guard = |op: &Op| roots.check_op(op, &run_id).map_err(|r| r.to_string());
+    let mut gate = |name: &'static str, n: usize| gate_point(hooks, cancel, name, n);
+
+    // 4. 檔案。每一塊都回報進度、問一次要不要取消。
+    {
+        let report = &mut ctx.report;
+        let mut watch = |done: u64| {
+            report.during(done);
+            !cancel.load(Ordering::Acquire)
+        };
+        let installer =
+            FileInstaller::new(&mut w, ctx.install_dir.to_path_buf()).with_watch(&mut watch);
+        #[cfg(test)]
+        let installer = match hooks.batch_files {
+            Some(n) => installer.with_batch(n, u64::MAX),
+            None => installer,
+        };
+        let mut installer = installer;
+        let files = ctx.payload.files().map_err(step("讀安裝內容"))?;
+        let mut up = Upgrade {
+            recorded: &recorded,
+            backups: &mut backups,
+            guard: &mut guard,
+            gate: &mut gate,
+        };
+        let stats = installer
+            .upgrade_all(&manifest, files, &mut up)
+            .map_err(upgrade_err)?;
+        let msg = format!(
+            "新建 {} 個、取代 {} 個、沒變 {} 個檔案，新建 {} 個資料夾",
+            stats.created, stats.replaced, stats.skipped, stats.dirs
+        );
+        ctx.say(&msg);
+    }
+    ctx.stop_point("after_files")?;
+
+    // 5. 舊版有、新版沒有的檔案。
+    {
+        let report = &mut ctx.report;
+        let mut watch = |done: u64| {
+            report.during(done);
+            !cancel.load(Ordering::Acquire)
+        };
+        let mut installer =
+            FileInstaller::new(&mut w, ctx.install_dir.to_path_buf()).with_watch(&mut watch);
+        let mut up = Upgrade {
+            recorded: &recorded,
+            backups: &mut backups,
+            guard: &mut guard,
+            gate: &mut gate,
+        };
+        let gone = installer
+            .remove_obsolete(&manifest, &mut up)
+            .map_err(upgrade_err)?;
+        let msg = format!(
+            "新版已經沒有的檔案：搬走 {} 個、使用者改過所以留下 {} 個",
+            gone.removed.len(),
+            gone.kept.len()
+        );
+        ctx.say(&msg);
+    }
+    ctx.stop_point("after_remove")?;
+
+    // 6. uninstall.exe（一律換成新的）和圖示。
+    let udir = ctx.uninstall_dir();
+    let uninstall_exe = udir.join(UNINSTALL_EXE);
+    let stub_len = ctx.payload.stub_len();
+    let exe = ctx.exe;
+    put_file(
+        &mut w,
+        &PutFile {
+            roots,
+            run: &run_id,
+            dest: &uninstall_exe,
+            content: Content::Prefix { exe, len: stub_len },
+            what: "寫 uninstall.exe",
+            points: ("before_replace_uninstall_exe", "after_backup_uninstall_exe"),
+        },
+        &mut backups,
+        &mut |name| ctx.stop_point(name),
+    )?;
+    ctx.say("已寫入 uninstall.exe");
+    ctx.stop_point("after_uninstall_exe")?;
+
+    // 新版沒有圖示、舊版有的話，舊的 `icon.png` 留著（`remove_file` 只能搬安裝目錄底下的檔案）。
+    if let Some(png) = &manifest.icon_png {
+        put_file(
+            &mut w,
+            &PutFile {
+                roots,
+                run: &run_id,
+                dest: &udir.join(ICON_PNG),
+                content: Content::Bytes(png),
+                what: "寫圖示",
+                points: ("before_replace_icon", "after_backup_icon"),
+            },
+            &mut backups,
+            &mut |name| ctx.stop_point(name),
+        )?;
+        ctx.say("已寫入圖示");
+    }
+    ctx.stop_point("after_icon")?;
+
+    // 7. 登錄表。
+    let main_exe = relative_path(ctx.install_dir, &manifest.main_exe);
+    write_registry(&mut w, ctx, &main_exe, &uninstall_exe, stub_len)?;
+    ctx.say("已更新登錄表的解除安裝資訊");
+    ctx.stop_point("after_registry")?;
+
+    // 8. 捷徑：已經存在就不動（不是我們建的、或使用者改過的，都不能蓋掉）。
+    fs::create_dir_all(&ctx.env.start_menu_dir).map_err(step("建開始功能表資料夾"))?;
+    let existing = shortcut_path(&ctx.env.start_menu_dir, &manifest.app_name, &main_exe);
+    let shortcut = match fs::symlink_metadata(&existing) {
+        Ok(_) => {
+            ctx.say("開始功能表已經有捷徑，沒有更動");
+            existing
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let made = create_shortcut(
+                &mut w,
+                &ctx.env.start_menu_dir,
+                &manifest.app_name,
+                &main_exe,
+            )
+            .map_err(step("建開始功能表捷徑"))?;
+            ctx.say("已建立開始功能表捷徑");
+            made
+        }
+        Err(e) => return Err(step("檢查開始功能表捷徑")(e)),
+    };
+    ctx.stop_point("before_commit")?;
+
+    // 9. commit。
+    w.commit().map_err(step("寫入完成記號"))?;
+    ctx.say("日誌已 commit");
+    Ok(Done { main_exe, shortcut })
+}
+
+/// 升級時檔案那邊的錯誤轉成安裝的錯誤：取消照樣是取消。
+fn upgrade_err(e: files::InstallError) -> InstallError {
+    match e {
+        files::InstallError::Stopped => InstallError::Cancelled,
+        e => step("寫檔案")(e),
+    }
+}
+
+/// 要寫進解除安裝資料夾的內容。
+enum Content<'a> {
+    /// 安裝檔自己的前 `len` bytes（uninstall.exe）。
+    Prefix {
+        exe: &'a Path,
+        len: u64,
+    },
+    Bytes(&'a [u8]),
+}
+
+/// [`put_file`] 的參數。
+struct PutFile<'a> {
+    roots: &'a AllowedRoots,
+    run: &'a str,
+    dest: &'a Path,
+    content: Content<'a>,
+    what: &'static str,
+    /// 取代時的兩個停靠點：記完日誌之後、搬進備份之後。
+    points: (&'static str, &'static str),
+}
+
+/// 升級時寫一個檔案：原本不存在就先記 `create_file` 再用 `create_new` 寫；
+/// 原本有就先記 `replace_file`，舊檔改名搬進備份，再用 `create_new` 寫。
+/// 目標是資料夾或連結就失敗。每個動作都先過允許的根檢查才記日誌。
+fn put_file(
+    w: &mut JournalWriter,
+    p: &PutFile,
+    backups: &mut Backups,
+    stop: &mut dyn FnMut(&'static str) -> Result<(), InstallError>,
+) -> Result<(), InstallError> {
+    let what = p.what;
+    // 先算出大小和 CRC32（讀一遍來源）。
+    let (size, crc) = match &p.content {
+        Content::Prefix { exe, len } => {
+            let mut src = File::open(exe).map_err(step(what))?;
+            (
+                *len,
+                copy_prefix(&mut src, *len, &mut io::sink()).map_err(step(what))?,
+            )
+        }
+        Content::Bytes(b) => (b.len() as u64, crc32fast::hash(b)),
+    };
+    let backup = match fs::symlink_metadata(p.dest) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Ok(m) if m.is_file() => Some(backups.take()),
+        Ok(_) => {
+            return Err(step_msg(
+                what,
+                format!("目標不是一般檔案：{}", p.dest.display()),
+            ));
+        }
+        Err(e) => return Err(step(what)(e)),
+    };
+    let op = match &backup {
+        None => Op::CreateFile {
+            path: p.dest.to_path_buf(),
+            size,
+            crc32: crc,
+        },
+        Some(b) => Op::ReplaceFile {
+            path: p.dest.to_path_buf(),
+            backup: b.clone(),
+            size,
+            crc32: crc,
+        },
+    };
+    p.roots.check_op(&op, p.run).map_err(InstallError::Roots)?;
+    w.record(&[op]).map_err(step(what))?;
+
+    if let Some(b) = &backup {
+        stop(p.points.0)?;
+        files::move_aside(p.dest, b).map_err(step(what))?;
+        stop(p.points.1)?;
+    }
+    let mut out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(p.dest)
+        .map_err(step(what))?;
+    let crc2 = match &p.content {
+        Content::Prefix { exe, len } => {
+            let mut src = File::open(exe).map_err(step(what))?;
+            copy_prefix(&mut src, *len, &mut out).map_err(step(what))?
+        }
+        Content::Bytes(b) => {
+            out.write_all(b).map_err(step(what))?;
+            crc
+        }
+    };
+    out.sync_all().map_err(step(what))?;
+    if crc2 != crc {
+        return Err(step_msg(what, "安裝檔在讀取途中被改過"));
+    }
+    Ok(())
+}
+
+/// 寫登錄表的解除安裝資訊（第一次安裝和升級共用）。機碼已經在的話值照舊先記舊值再覆蓋。
+fn write_registry(
+    w: &mut JournalWriter,
+    ctx: &Ctx,
+    main_exe: &Path,
+    uninstall_exe: &Path,
+    stub_len: u64,
+) -> Result<(), InstallError> {
+    let manifest = ctx.manifest();
+    let key = ctx.roots.uninstall_key();
+    let total = manifest.total_size().unwrap_or(0).saturating_add(stub_len);
+    let size_kb = u32::try_from(total.div_ceil(1024)).unwrap_or(u32::MAX);
+    let uninstall_string = format!("\"{}\"", uninstall_exe.display());
+    let mut reg = RegistryWriter::new(w);
+    let r = (|| -> io::Result<()> {
+        reg.ensure_key(&key)?;
+        reg.set_string(&key, "DisplayName", &manifest.app_name)?;
+        reg.set_string(&key, "DisplayVersion", &manifest.app_version)?;
+        reg.set_string(&key, "Publisher", &manifest.publisher)?;
+        reg.set_string(
+            &key,
+            "InstallLocation",
+            &ctx.install_dir.display().to_string(),
+        )?;
+        reg.set_string(&key, "DisplayIcon", &main_exe.display().to_string())?;
+        reg.set_string(&key, "UninstallString", &uninstall_string)?;
+        reg.set_string(
+            &key,
+            "QuietUninstallString",
+            &format!("{uninstall_string} /quiet"),
+        )?;
+        reg.set_dword(&key, "EstimatedSize", size_kb)?;
+        reg.set_dword(&key, "NoModify", 1)?;
+        reg.set_dword(&key, "NoRepair", 1)
+    })();
+    r.map_err(step("寫登錄表"))
 }
 
 /// 讀 `DisplayVersion`（字串值），讀不到就是 `None`。
@@ -1023,6 +1448,9 @@ fn copy_prefix(src: &mut File, len: u64, out: &mut dyn Write) -> io::Result<u32>
 /// 刪解除安裝資料夾（空了的話）、刪標記。
 /// 有任何一項沒拆乾淨就不刪標記，讓下次開安裝檔再試一次。
 fn roll_back(ctx: &mut Ctx, prog: &Made, cause: InstallError) -> InstallError {
+    if let Some(base) = prog.upgrade_base {
+        return roll_back_upgrade(ctx, base, cause);
+    }
     let journal_path = ctx.journal_path();
     let app_id = ctx.manifest().app_id.clone();
     let begin = begin_info(ctx, prog);
@@ -1070,6 +1498,61 @@ fn roll_back(ctx: &mut Ctx, prog: &Made, cause: InstallError) -> InstallError {
         return incomplete(cause, report, Some(format!("刪未完成標記失敗：{e}")));
     }
     ctx.say("已還原乾淨");
+    InstallError::RolledBack {
+        cause: Box::new(cause),
+        report,
+    }
+}
+
+/// 升級失敗後回滾：只還原這一段，寫一行 `abort`，日誌和前面的段都不動（ADR-0013 第 3 點）。
+///
+/// 這一段是日誌裡第 `base` 段（從 0 數，`base` 是升級開始前的段數）。
+/// 日誌裡沒有這一段（失敗在 `run_begin` 寫進去之前）就沒有東西要還原，只刪標記。
+/// 這一段已經 commit 了就不回滾，標記留著。還原有項目沒拆乾淨、或 `abort` 寫不進去，標記也留著，
+/// 下次開安裝檔會由 `cleanup_previous` 再試一次。
+fn roll_back_upgrade(ctx: &mut Ctx, base: usize, cause: InstallError) -> InstallError {
+    let journal_path = ctx.journal_path();
+    let app_id = ctx.manifest().app_id.clone();
+    let incomplete = |cause: InstallError, report: Report, note: Option<String>| {
+        InstallError::RollbackIncomplete {
+            cause: Box::new(cause),
+            report,
+            note,
+        }
+    };
+    let runs = match journal::read(&journal_path) {
+        Ok(r) => r,
+        Err(e) => {
+            let note = format!("讀回日誌失敗：{e}");
+            return incomplete(cause, Report::default(), Some(note));
+        }
+    };
+    ctx.say("升級失敗，開始還原這一次的動作");
+    let mut report = Report::default();
+    if runs.len() > base {
+        if runs.len() != base + 1 {
+            let note = "日誌裡多了不明的段，為了安全先不動".to_string();
+            return incomplete(cause, report, Some(note));
+        }
+        let ours = &runs[base];
+        if ours.committed {
+            let note = "這一段已經 commit，不能還原".to_string();
+            return incomplete(cause, report, Some(note));
+        }
+        if !ours.aborted {
+            report = undo(std::slice::from_ref(ours), Mode::Rollback, ctx.roots);
+            if !report.is_clean() {
+                return incomplete(cause, report, None);
+            }
+            if let Err(e) = journal::write_abort(&journal_path, &ours.id) {
+                return incomplete(cause, report, Some(format!("寫入 abort 失敗：{e}")));
+            }
+        }
+    }
+    if let Err(e) = pending::remove(ctx.env, &app_id) {
+        return incomplete(cause, report, Some(format!("刪未完成標記失敗：{e}")));
+    }
+    ctx.say("已還原，回到升級之前的狀態");
     InstallError::RolledBack {
         cause: Box::new(cause),
         report,
@@ -1130,25 +1613,44 @@ fn cleanup_previous(
         drop_marker()?;
         return Ok(Some(Report::default()));
     }
-    if runs.len() != 1 {
-        return Err(InstallError::PendingMismatch(format!(
-            "日誌裡有 {} 個 run，只預期一個",
-            runs.len()
-        )));
+    // 日誌可以有好幾段（升級接在後面）。最後一段以外都要已經完成或回滾完。
+    let Some((run, earlier)) = runs.split_last() else {
+        unreachable!("前面已經處理過空日誌");
+    };
+    if earlier.iter().any(|r| !r.committed && !r.aborted) {
+        return Err(InstallError::PendingMismatch(
+            "日誌裡有不只一段沒完成".into(),
+        ));
     }
-    let run = &runs[0];
+    let single = earlier.is_empty();
+    // 標記的 run 是 `None` 而最後一段已經完成或回滾完：代表新的一段連 `run_begin` 都還沒寫，
+    // 這時標記的安裝資料夾是這次要裝的位置，不一定等於日誌裡的。
+    let finished = run.committed || run.aborted;
+    let skip_dir = marker.run.is_none() && finished;
     if marker.run.as_ref().is_some_and(|id| *id != run.id)
         || run.begin.app_id != app_id
-        || run.begin.install_dir != marker.install_dir
+        || (!skip_dir && run.begin.install_dir != marker.install_dir)
     {
         return Err(InstallError::PendingMismatch(
             "標記和日誌的 run、App ID 或安裝資料夾不一樣".into(),
         ));
     }
-    if run.committed {
-        log("上次其實已經裝完，只是沒來得及刪標記，只刪標記");
+    if finished {
+        log("上次其實已經做完，只是沒來得及刪標記，只刪標記");
         pending::remove(env, app_id).map_err(step("刪未完成標記"))?;
         return Ok(Some(Report::default()));
+    }
+
+    if !single {
+        // 升級做到一半：只還原最後這一段，寫 abort，日誌和前面的段都留著。
+        let report = undo(std::slice::from_ref(run), Mode::Rollback, &roots);
+        if !report.is_clean() {
+            return Err(InstallError::PreviousCleanupIncomplete { report });
+        }
+        journal::write_abort(&journal_path, &run.id).map_err(step("寫上次的 abort"))?;
+        pending::remove(env, app_id).map_err(step("刪未完成標記"))?;
+        log("上次沒做完的升級已經還原，回到升級之前的狀態");
+        return Ok(Some(report));
     }
 
     let report = undo(&runs, Mode::Rollback, &roots);

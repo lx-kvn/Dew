@@ -37,11 +37,26 @@ impl JournalWriter {
     /// 檔案已經存在時先整份讀過：中間壞掉就失敗（不往壞掉的日誌後面接）；
     /// 最後一行寫到一半就先截掉，讀的規則本來就會丟掉它。
     pub fn begin(path: &Path, info: RunBegin) -> io::Result<JournalWriter> {
+        Self::open(path, info, false)
+    }
+
+    /// 接在一份已經裝好的日誌後面開新的一段（升級、重新安裝、降版，ADR-0013 第 2 點）。
+    ///
+    /// 比 [`begin`](Self::begin) 嚴格，不符合下列任何一項就失敗，而且不會改動日誌：
+    /// 1. 日誌檔案必須已經存在。
+    /// 2. 最後一行必須是完整的一行。寫到一半的最後一行代表上一段的收尾沒有寫完，
+    ///    這時不截掉它、也不往後接，由呼叫的人先照未完成標記處理。
+    /// 3. 跳過已經回滾完（`abort`）的段之後，至少剩一段，而且每一段都已經 `run_commit`。
+    pub fn append_run(path: &Path, info: RunBegin) -> io::Result<JournalWriter> {
+        Self::open(path, info, true)
+    }
+
+    fn open(path: &Path, info: RunBegin, strict: bool) -> io::Result<JournalWriter> {
         info.check().map_err(invalid)?;
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
+            .create(!strict)
             .truncate(false)
             .share_mode(FILE_SHARE_READ.0)
             .open(path)?;
@@ -49,11 +64,22 @@ impl JournalWriter {
         if len > 0 {
             let bytes =
                 read_limited(path).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            let (_, valid_len) =
+            let (runs, valid_len) =
                 parse(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            if strict {
+                if valid_len as u64 != len {
+                    return Err(invalid("日誌最後一行寫到一半，不能接著寫"));
+                }
+                let mut live = runs.iter().filter(|r| !r.aborted).peekable();
+                if live.peek().is_none() || !live.all(|r| r.committed) {
+                    return Err(invalid("日誌裡有還沒完成的一段，不能接著寫"));
+                }
+            }
             if valid_len as u64 != len {
                 file.set_len(valid_len as u64)?;
             }
+        } else if strict {
+            return Err(invalid("日誌是空的，沒有裝好的安裝可以接"));
         }
         file.seek(SeekFrom::End(0))?;
 

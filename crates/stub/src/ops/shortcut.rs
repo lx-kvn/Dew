@@ -124,18 +124,10 @@ fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
-/// 在 `dir` 底下建 `<name>.lnk`，指向 `target`，工作目錄是 `target` 所在資料夾。
+/// `create_shortcut` 會建在哪裡：`dir` 底下的 `<名稱>.lnk`。
 ///
-/// 先 `record(CreateShortcut { path })`，成功後才建。檔案已經存在 → `AlreadyExists`，
-/// 原本的檔案不動。`name` 會先換掉不能用的字元；整個變空字串時改用 `target`
-/// 所在資料夾的名字（也就是安裝資料夾名），再不行用 `target` 的檔名。
-/// `dir` 要是已經存在的資料夾，`target` 要是絕對路徑（不必真的存在）。
-pub fn create_shortcut(
-    journal: &mut JournalWriter,
-    dir: &Path,
-    name: &str,
-    target: &Path,
-) -> io::Result<PathBuf> {
+/// 名稱的處理規則見 [`create_shortcut`]。升級時要先知道這個位置，才能看捷徑是不是已經存在。
+pub fn shortcut_path(dir: &Path, name: &str, target: &Path) -> PathBuf {
     let mut stem = sanitize_name(name);
     if stem.is_empty() {
         let fallback = target
@@ -150,7 +142,22 @@ pub fn create_shortcut(
             fallback
         };
     }
-    let path = dir.join(format!("{stem}.lnk"));
+    dir.join(format!("{stem}.lnk"))
+}
+
+/// 在 `dir` 底下建 `<name>.lnk`，指向 `target`，工作目錄是 `target` 所在資料夾。
+///
+/// 先 `record(CreateShortcut { path })`，成功後才建。檔案已經存在 → `AlreadyExists`，
+/// 原本的檔案不動。`name` 會先換掉不能用的字元；整個變空字串時改用 `target`
+/// 所在資料夾的名字（也就是安裝資料夾名），再不行用 `target` 的檔名。
+/// `dir` 要是已經存在的資料夾，`target` 要是絕對路徑（不必真的存在）。
+pub fn create_shortcut(
+    journal: &mut JournalWriter,
+    dir: &Path,
+    name: &str,
+    target: &Path,
+) -> io::Result<PathBuf> {
+    let path = shortcut_path(dir, name, target);
 
     // 記日誌之前先擋：不然日誌會記著一個不是我們建的檔案，回滾時就刪到別人的東西。
     match fs::symlink_metadata(&path) {

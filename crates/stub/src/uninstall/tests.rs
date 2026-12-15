@@ -330,14 +330,14 @@ fn 拆到一半停下_重跑會拆完() {
 }
 
 #[test]
-fn 拆到一半停下_直接跑安裝檔_先收完再裝() {
+fn 拆到一半停下_直接跑安裝檔_還看得到就修復_看不到就先收完再裝() {
     // 全新安裝的樣子，拿來比。
     let fresh = {
         let (s, _) = installed();
         look(&s)
     };
     let n_ops = op_count(&installed().0);
-    let mut resumed = 0;
+    let (mut resumed, mut repaired) = (0, 0);
     for n in 0..=n_ops {
         let (s, _) = installed();
         let hooks = Hooks {
@@ -348,20 +348,61 @@ fn 拆到一半停下_直接跑安裝檔_先收完再裝() {
         let listed = registry::read_value(&s.key(), "DisplayName")
             .unwrap()
             .is_some();
-        match s.plain() {
-            Ok(report) => {
-                assert!(!listed, "第 {n} 項：設定裡還看得到，不該接著拆");
-                assert_installed(&s, &report);
-                assert_eq!(look(&s), fresh, "第 {n} 項之後停");
-                resumed += 1;
-            }
-            Err(InstallError::AlreadyInstalled { .. }) => {
-                assert!(listed, "第 {n} 項：設定裡已經看不到，應該接著拆");
-            }
-            Err(e) => panic!("第 {n} 項之後停：{e:?}"),
+        let report = s
+            .plain()
+            .unwrap_or_else(|e| panic!("第 {n} 項之後停：{e:?}"));
+        if !listed {
+            // 設定裡已經看不到：先接著把解除安裝收完，再全新安裝。
+            assert_installed(&s, &report);
+            assert_eq!(look(&s), fresh, "第 {n} 項之後停");
+            resumed += 1;
+            continue;
         }
+
+        // 設定裡還看得到：日誌每段都 commit，當成重新安裝（修復），缺的檔案和捷徑補回來。
+        for (p, d) in &s.files {
+            let mut path = s.dir.clone();
+            path.extend(p.split('/'));
+            assert_eq!(&fs::read(&path).unwrap(), d, "第 {n} 項：{p}");
+        }
+        assert!(report.shortcut.is_file(), "第 {n} 項：捷徑");
+        assert!(report.shortcut.starts_with(&s.t.env.start_menu_dir));
+        let key = s.key();
+        assert!(
+            registry::read_value(&key, "DisplayName").unwrap().is_some(),
+            "第 {n} 項：DisplayName"
+        );
+        let version = registry::read_value(&key, "DisplayVersion")
+            .unwrap()
+            .unwrap_or_else(|| panic!("第 {n} 項：沒有 DisplayVersion"));
+        assert_eq!(version.kind, 1, "第 {n} 項");
+        assert!(s.udir().join("uninstall.exe").is_file(), "第 {n} 項");
+        assert!(!s.marker(), "第 {n} 項：標記還在");
+        let runs = journal::read(&journal_of(&s)).unwrap();
+        assert_eq!(runs.len(), 2, "第 {n} 項：日誌應該多一段");
+        assert!(runs[0].committed && runs[1].committed, "第 {n} 項");
+
+        // 再解除安裝一次：機碼、捷徑、解除安裝資料夾都拆掉。
+        go(&s).unwrap_or_else(|e| panic!("第 {n} 項之後修復、再解除安裝：{e:?}"));
+        assert!(!registry::key_exists(&key).unwrap(), "第 {n} 項：機碼");
+        assert!(!report.shortcut.exists(), "第 {n} 項：捷徑");
+        assert!(!s.udir().exists(), "第 {n} 項：解除安裝資料夾");
+        // 安裝資料夾裡除了備份暫存資料夾 `.dew-<run>` 之外不剩我們的檔案。
+        // 修復時被取代的舊檔（uninstall.exe、icon.png 等）搬進了備份，
+        // 備份資料夾要等任務單 059 的收尾才會刪，所以這裡還在。
+        let left: Vec<String> = fs::read_dir(&s.dir)
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            left.iter().all(|n| n.starts_with(".dew-")),
+            "第 {n} 項：安裝資料夾剩下 {left:?}"
+        );
+        repaired += 1;
     }
-    assert!(resumed > 0);
+    assert!(resumed > 0 && repaired > 0);
 }
 
 #[test]
@@ -603,13 +644,26 @@ fn 三段日誌_拆到一半停下_重跑會拆完() {
 }
 
 #[test]
-fn 好幾段都裝好_安裝檔照樣說裝過了() {
+fn 好幾段都裝好_安裝檔接著升級_日誌多一段() {
+    // 任務單 058 之前這裡是擋下來；現在日誌認得、裝在同一個資料夾，就是重新安裝。
     let (s, _) = three_runs();
-    let err = s.plain().unwrap_err();
-    assert!(
-        matches!(err, InstallError::AlreadyInstalled { .. }),
-        "{err:?}"
-    );
+    let report = s.plain().unwrap();
+    assert!(report.previous_cleanup.is_none());
+    assert!(!s.marker());
+    for (p, d) in &s.files {
+        let mut path = s.dir.clone();
+        path.extend(p.split('/'));
+        assert_eq!(&fs::read(&path).unwrap(), d, "{p}");
+    }
+    let runs = journal::read(&journal_of(&s)).unwrap();
+    assert_eq!(runs.len(), 4);
+    assert!(runs[0].committed && runs[1].committed);
+    assert!(runs[2].aborted);
+    assert!(runs[3].committed);
+    // 接著解除安裝，登錄表和解除安裝資料夾都拆掉。
+    go(&s).unwrap();
+    assert!(!registry::key_exists(&s.key()).unwrap());
+    assert!(!s.udir().exists());
 }
 
 #[test]

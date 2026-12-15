@@ -3,15 +3,15 @@
 //! 每一批動作都先 `journal.record(...)` 成功，才真的建資料夾、寫檔案（先記再做）。
 //! 出錯直接回傳，不自己回滾；回滾是呼叫的人用 005 的 `undo` 做的。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use payload::{FileEntry, FileReader, Manifest, PayloadError};
 
-use crate::journal::{JournalWriter, Op};
+use crate::journal::{JournalWriter, Op, Run};
 
 #[cfg(test)]
 mod tests;
@@ -51,6 +51,18 @@ pub enum InstallError {
     Verify { path: PathBuf, why: String },
     /// 呼叫的人要求停下來（例如使用者取消）；寫到一半的檔案已經記過日誌，回滾會刪掉。
     Stopped,
+    /// 升級時，要取代的目標不是一般檔案（是資料夾或連結）：不取代。
+    NotAFile { path: PathBuf },
+    /// 升級時，要記進日誌的動作沒有通過允許的根檢查：什麼都不做。
+    Refused { why: String },
+    /// 升級時，把檔案改名搬到備份位置失敗（備份位置要跟原位置在同一顆磁碟）。
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+        source: io::Error,
+    },
+    /// 呼叫的人在停靠點讓它失敗（只有測試會用到）。
+    Interrupted { why: String },
 }
 
 impl fmt::Display for InstallError {
@@ -71,6 +83,19 @@ impl fmt::Display for InstallError {
             Self::Payload { path, source } => write!(f, "讀負載失敗（{path}）：{source}"),
             Self::Verify { path, why } => write!(f, "核對失敗（{}）：{why}", path.display()),
             Self::Stopped => f.write_str("被要求停下來"),
+            Self::NotAFile { path } => write!(
+                f,
+                "要取代的目標不是一般檔案（是資料夾或連結），不取代：{}",
+                path.display()
+            ),
+            Self::Refused { why } => write!(f, "動作沒有通過允許的根檢查：{why}"),
+            Self::Move { from, to, source } => write!(
+                f,
+                "搬到備份位置失敗（{} → {}）：{source}",
+                from.display(),
+                to.display()
+            ),
+            Self::Interrupted { why } => write!(f, "中途停下來：{why}"),
         }
     }
 }
@@ -81,6 +106,7 @@ impl std::error::Error for InstallError {
             Self::Journal { source }
             | Self::CreateDir { source, .. }
             | Self::Open { source, .. }
+            | Self::Move { source, .. }
             | Self::Write { source, .. } => Some(source),
             Self::Payload { source, .. } => Some(source),
             _ => None,
@@ -115,6 +141,176 @@ pub struct FileInstaller<'a> {
 struct Batch<'m> {
     dirs: Vec<PathBuf>,
     files: Vec<(&'m FileEntry, PathBuf)>,
+}
+
+/// 升級時每個檔案要怎麼處理。
+enum Action {
+    /// 磁碟上沒有：新建。
+    Create,
+    /// 跟新版一樣，日誌也記著一樣：不動。
+    Skip,
+    /// 搬到這個備份位置，再寫新的。
+    Replace(PathBuf),
+}
+
+/// 升級時一批的計畫。
+struct UpgradeBatch<'m> {
+    dirs: Vec<PathBuf>,
+    files: Vec<(&'m FileEntry, PathBuf, Action)>,
+}
+
+/// [`FileInstaller::upgrade_all`] 做完的統計。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UpgradeStats {
+    /// 這次新建的資料夾數。
+    pub dirs: usize,
+    /// 新建的檔案數（原本不存在）。
+    pub created: usize,
+    /// 取代的檔案數（舊檔已經搬到備份位置）。
+    pub replaced: usize,
+    /// 跳過的檔案數（內容一樣，沒有動）。
+    pub skipped: usize,
+    /// 清單裡所有檔案的大小加總（含跳過的）。
+    pub bytes: u64,
+}
+
+/// [`FileInstaller::remove_obsolete`] 的結果。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Obsolete {
+    /// 已經搬到備份位置的舊檔案。
+    pub removed: Vec<PathBuf>,
+    /// 日誌裡有、新版沒有，但內容跟日誌不一樣（使用者改過），所以留在原處的檔案。
+    pub kept: Vec<PathBuf>,
+}
+
+/// 日誌裡每個檔案最後記的內容，路徑不分大小寫。升級時用它判斷磁碟上的檔案是不是我們寫的、有沒有被改過。
+#[derive(Debug, Default)]
+pub struct Recorded {
+    /// 依第一次出現的順序。
+    order: Vec<String>,
+    map: HashMap<String, (PathBuf, Option<(u64, u32)>)>,
+}
+
+impl Recorded {
+    /// 依日誌順序讀過每一段：`create_file`、`replace_file` 記下新的大小和 CRC32，
+    /// `remove_file` 記成「已經不在了」。
+    pub fn from_runs(runs: &[Run]) -> Recorded {
+        let mut r = Recorded::default();
+        for run in runs {
+            for op in &run.ops {
+                match op {
+                    Op::CreateFile { path, size, crc32 }
+                    | Op::ReplaceFile {
+                        path, size, crc32, ..
+                    } => r.set(path, Some((*size, *crc32))),
+                    Op::RemoveFile { path, .. } => r.set(path, None),
+                    _ => {}
+                }
+            }
+        }
+        r
+    }
+
+    fn set(&mut self, path: &Path, v: Option<(u64, u32)>) {
+        let key = path_key(path);
+        match self.map.get_mut(&key) {
+            Some(e) => e.1 = v,
+            None => {
+                self.order.push(key.clone());
+                self.map.insert(key, (path.to_path_buf(), v));
+            }
+        }
+    }
+
+    /// 日誌最後記的內容：外層 `None` 是日誌沒提過這個路徑，內層 `None` 是最後被 `remove_file` 搬走了。
+    pub fn last(&self, path: &Path) -> Option<Option<(u64, u32)>> {
+        self.map.get(&path_key(path)).map(|e| e.1)
+    }
+
+    /// 依第一次出現的順序：(比對用的鍵, 日誌裡的路徑, 最後記的內容)。
+    fn entries(&self) -> impl Iterator<Item = (&String, &PathBuf, Option<(u64, u32)>)> {
+        self.order.iter().map(|k| {
+            let (p, v) = &self.map[k];
+            (k, p, *v)
+        })
+    }
+}
+
+/// 比對路徑用的鍵：`/` 當 `\`、不分大小寫（跟允許的根的比對規則一致）。
+fn path_key(p: &Path) -> String {
+    p.to_string_lossy().replace('/', "\\").to_lowercase()
+}
+
+/// 備份位置 `<安裝目錄>\.dew-<run>\` 底下依序取名：`0`、`1`、`2`……
+/// 用數字當檔名，就不會遇到檔名太長或撞名。
+#[derive(Debug)]
+pub struct Backups {
+    dir: PathBuf,
+    next: u64,
+}
+
+impl Backups {
+    pub fn new(dir: PathBuf) -> Backups {
+        Backups { dir, next: 0 }
+    }
+
+    /// 下一個備份路徑（還沒建出來）。
+    pub fn take(&mut self) -> PathBuf {
+        let p = self.dir.join(self.next.to_string());
+        self.next += 1;
+        p
+    }
+}
+
+/// 升級時呼叫的人提供的東西。
+pub struct Upgrade<'u> {
+    /// 日誌裡已經裝好的檔案內容。
+    pub recorded: &'u Recorded,
+    pub backups: &'u mut Backups,
+    /// 每個動作記日誌前都先問它（允許的根檢查）；回傳錯誤就整個停下來。
+    pub guard: &'u mut dyn FnMut(&Op) -> Result<(), String>,
+    /// 停靠點，參數是名稱和第幾個（從 0 數）：`before_replace`、`after_backup`、`after_replace`、
+    /// `before_remove_file`、`after_remove_file`。回傳錯誤就停下來（測試用來故意失敗或取消）。
+    pub gate: &'u mut dyn FnMut(&'static str, usize) -> Result<(), InstallError>,
+}
+
+/// 把 `from` 改名搬到 `to`（要在同一顆磁碟，改名失敗就是錯誤，不會複製）。
+/// `to` 已經有東西就失敗，因為改名會蓋掉它。
+pub fn move_aside(from: &Path, to: &Path) -> Result<(), InstallError> {
+    let fail = |source| InstallError::Move {
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        source,
+    };
+    match fs::symlink_metadata(to) {
+        Ok(_) => {
+            return Err(fail(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "備份位置已經有東西",
+            )));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(fail(e)),
+    }
+    fs::rename(from, to).map_err(fail)
+}
+
+/// 讀整個檔案算 CRC32。
+fn crc_of(path: &Path) -> Result<u32, InstallError> {
+    let fail = |source| InstallError::Open {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut f = File::open(path).map_err(fail)?;
+    let mut hasher = crc32fast::Hasher::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(fail)?;
+        if n == 0 {
+            return Ok(hasher.finalize());
+        }
+        hasher.update(&buf[..n]);
+    }
 }
 
 impl<'a> FileInstaller<'a> {
@@ -237,40 +433,51 @@ impl<'a> FileInstaller<'a> {
         end
     }
 
+    /// 算出 `entry` 的目標路徑，並把還不存在的上層資料夾（由淺到深）加進 `dirs`。
+    /// 上層是檔案或連結就是錯誤。這裡不做任何寫入。
+    fn plan_path(
+        &mut self,
+        entry: &FileEntry,
+        planned: &mut HashSet<PathBuf>,
+        dirs: &mut Vec<PathBuf>,
+    ) -> Result<PathBuf, InstallError> {
+        let mut parts: Vec<&str> = entry.path.split('/').collect();
+        let Some(_name) = parts.pop() else {
+            return Err(bad_path(&entry.path, "路徑是空的"));
+        };
+        let mut cur = self.dest.clone();
+        for part in parts {
+            check_component(&entry.path, part)?;
+            cur.push(part);
+            if self.known_dirs.contains(&cur) || planned.contains(&cur) {
+                continue;
+            }
+            match fs::symlink_metadata(&cur) {
+                Ok(m) if m.is_dir() => {
+                    self.known_dirs.insert(cur.clone());
+                }
+                Ok(_) => return Err(InstallError::AlreadyExists { path: cur }),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    planned.insert(cur.clone());
+                    dirs.push(cur.clone());
+                }
+                Err(source) => {
+                    return Err(InstallError::CreateDir { path: cur, source });
+                }
+            }
+        }
+        let name = entry.path.rsplit('/').next().unwrap_or_default();
+        check_component(&entry.path, name)?;
+        Ok(cur.join(name))
+    }
+
     /// 算出這批要建的新資料夾和要寫的檔案；順便擋掉已經存在的目標。這裡不做任何寫入。
     fn plan<'m>(&mut self, entries: &'m [FileEntry]) -> Result<Batch<'m>, InstallError> {
         let mut dirs = Vec::new();
         let mut files = Vec::new();
         let mut planned: HashSet<PathBuf> = HashSet::new();
         for entry in entries {
-            let mut parts: Vec<&str> = entry.path.split('/').collect();
-            let Some(_name) = parts.pop() else {
-                return Err(bad_path(&entry.path, "路徑是空的"));
-            };
-            let mut cur = self.dest.clone();
-            for part in parts {
-                check_component(&entry.path, part)?;
-                cur.push(part);
-                if self.known_dirs.contains(&cur) || planned.contains(&cur) {
-                    continue;
-                }
-                match fs::symlink_metadata(&cur) {
-                    Ok(m) if m.is_dir() => {
-                        self.known_dirs.insert(cur.clone());
-                    }
-                    Ok(_) => return Err(InstallError::AlreadyExists { path: cur }),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                        planned.insert(cur.clone());
-                        dirs.push(cur.clone());
-                    }
-                    Err(source) => {
-                        return Err(InstallError::CreateDir { path: cur, source });
-                    }
-                }
-            }
-            let name = entry.path.rsplit('/').next().unwrap_or_default();
-            check_component(&entry.path, name)?;
-            let path = cur.join(name);
+            let path = self.plan_path(entry, &mut planned, &mut dirs)?;
             match fs::symlink_metadata(&path) {
                 Ok(_) => return Err(InstallError::AlreadyExists { path }),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -281,6 +488,218 @@ impl<'a> FileInstaller<'a> {
         // 記過、馬上要建的資料夾，之後的批次當作已經存在。
         self.known_dirs.extend(dirs.iter().cloned());
         Ok(Batch { dirs, files })
+    }
+
+    /// 升級、重新安裝、降版時依清單順序處理所有檔案（任務單 058，ADR-0013 第 2 點）。
+    ///
+    /// 每個檔案依磁碟上的現況分三種：
+    /// 1. 不存在：記 `create_file` 後新建。
+    /// 2. 內容跟新版一樣，而且日誌最後記的也是這個內容：什麼都不記、不寫，只讀過負載裡的資料（壓縮串流無法跳過）。
+    /// 3. 其他：記 `replace_file`，把舊檔改名搬到備份位置，再寫新檔。
+    ///
+    /// 目標是資料夾或連結時回 [`InstallError::NotAFile`]，這一批什麼都還沒做。
+    /// 每一批的動作都先通過 `up.guard`（允許的根檢查）才記日誌。
+    /// 停靠點的名稱見 [`Upgrade::gate`]。
+    pub fn upgrade_all(
+        &mut self,
+        manifest: &Manifest,
+        mut files: FileReader<'_>,
+        up: &mut Upgrade<'_>,
+    ) -> Result<UpgradeStats, InstallError> {
+        let mut stats = UpgradeStats::default();
+        let mut replace_n = 0usize;
+        let mut idx = 0;
+        while idx < manifest.files.len() {
+            self.tick()?;
+            let end = self.batch_end(&manifest.files, idx);
+            let batch = self.plan_upgrade(&manifest.files[idx..end], up)?;
+
+            let mut ops: Vec<Op> = Vec::with_capacity(batch.dirs.len() + batch.files.len());
+            ops.extend(batch.dirs.iter().map(|p| Op::CreateDir { path: p.clone() }));
+            for (entry, path, action) in &batch.files {
+                match action {
+                    Action::Skip => {}
+                    Action::Create => ops.push(Op::CreateFile {
+                        path: path.clone(),
+                        size: entry.size,
+                        crc32: entry.crc32,
+                    }),
+                    Action::Replace(backup) => ops.push(Op::ReplaceFile {
+                        path: path.clone(),
+                        backup: backup.clone(),
+                        size: entry.size,
+                        crc32: entry.crc32,
+                    }),
+                }
+            }
+            // 先檢查再記：不通過的動作不會進日誌，也就不會被還原時才發現。
+            for op in &ops {
+                (up.guard)(op).map_err(|why| InstallError::Refused { why })?;
+            }
+            if !ops.is_empty() {
+                self.journal
+                    .record(&ops)
+                    .map_err(|source| InstallError::Journal { source })?;
+            }
+
+            for dir in &batch.dirs {
+                self.make_dir(dir)?;
+                stats.dirs += 1;
+            }
+            for (entry, path, action) in &batch.files {
+                self.tick()?;
+                let Some(next) = files.next_file() else {
+                    return Err(payload_err(
+                        &entry.path,
+                        PayloadError::Decompress("負載的檔案比清單少".into()),
+                    ));
+                };
+                let (got, reader) = next.map_err(|e| payload_err(&entry.path, e))?;
+                debug_assert_eq!(got.path, entry.path);
+                match action {
+                    Action::Skip => {
+                        self.drain(entry, reader)?;
+                        stats.skipped += 1;
+                    }
+                    Action::Create => {
+                        self.write_file(entry, path, reader)?;
+                        stats.created += 1;
+                    }
+                    Action::Replace(backup) => {
+                        let n = replace_n;
+                        replace_n += 1;
+                        (up.gate)("before_replace", n)?;
+                        move_aside(path, backup)?;
+                        (up.gate)("after_backup", n)?;
+                        self.write_file(entry, path, reader)?;
+                        (up.gate)("after_replace", n)?;
+                        stats.replaced += 1;
+                    }
+                }
+                stats.bytes += entry.size;
+            }
+            idx = end;
+        }
+        if let Some(r) = files.next_file() {
+            match r {
+                Err(e) => return Err(payload_err("(負載結尾)", e)),
+                Ok(_) => {
+                    return Err(payload_err(
+                        "(負載結尾)",
+                        PayloadError::Decompress("負載的檔案比清單多".into()),
+                    ));
+                }
+            }
+        }
+        Ok(stats)
+    }
+
+    /// 舊版有、新版沒有的檔案（ADR-0013 第 2 點）：日誌最後記的內容跟磁碟上一樣（使用者沒改過），
+    /// 才記 `remove_file` 並改名搬到備份位置。改過的留在原處，不存在的什麼都不做。
+    /// 只處理安裝目錄底下的檔案，解除安裝資料夾裡的不在這裡處理。
+    pub fn remove_obsolete(
+        &mut self,
+        manifest: &Manifest,
+        up: &mut Upgrade<'_>,
+    ) -> Result<Obsolete, InstallError> {
+        let wanted: HashSet<String> = manifest
+            .files
+            .iter()
+            .map(|e| path_key(&self.dest.join(&e.path)))
+            .collect();
+        let mut prefix = path_key(&self.dest);
+        prefix.push('\\');
+
+        let mut out = Obsolete::default();
+        let mut n = 0usize;
+        for (key, path, last) in up.recorded.entries() {
+            let Some((size, crc)) = last else { continue };
+            if !key.starts_with(&prefix) || wanted.contains(key) {
+                continue;
+            }
+            self.tick()?;
+            match fs::symlink_metadata(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => {
+                    return Err(InstallError::Open {
+                        path: path.clone(),
+                        source,
+                    });
+                }
+                Ok(m) if !m.is_file() || m.len() != size => {
+                    out.kept.push(path.clone());
+                    continue;
+                }
+                Ok(_) => {}
+            }
+            if crc_of(path)? != crc {
+                out.kept.push(path.clone());
+                continue;
+            }
+            let backup = up.backups.take();
+            let op = Op::RemoveFile {
+                path: path.clone(),
+                backup: backup.clone(),
+            };
+            (up.guard)(&op).map_err(|why| InstallError::Refused { why })?;
+            self.journal
+                .record(&[op])
+                .map_err(|source| InstallError::Journal { source })?;
+            (up.gate)("before_remove_file", n)?;
+            move_aside(path, &backup)?;
+            (up.gate)("after_remove_file", n)?;
+            n += 1;
+            out.removed.push(path.clone());
+        }
+        Ok(out)
+    }
+
+    /// 算出這批要建的新資料夾，和每個檔案要新建、跳過還是取代。這裡不做任何寫入。
+    fn plan_upgrade<'m>(
+        &mut self,
+        entries: &'m [FileEntry],
+        up: &mut Upgrade<'_>,
+    ) -> Result<UpgradeBatch<'m>, InstallError> {
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        let mut planned: HashSet<PathBuf> = HashSet::new();
+        for entry in entries {
+            let path = self.plan_path(entry, &mut planned, &mut dirs)?;
+            let action = match fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Action::Create,
+                Err(source) => return Err(InstallError::Open { path, source }),
+                Ok(m) if !m.is_file() => return Err(InstallError::NotAFile { path }),
+                Ok(m) => {
+                    // 兩個條件都要成立才跳過：日誌最後記的就是新版的內容，磁碟上也是。
+                    // 大小不同就不必讀檔。
+                    let journal_same =
+                        up.recorded.last(&path) == Some(Some((entry.size, entry.crc32)));
+                    if journal_same && m.len() == entry.size && crc_of(&path)? == entry.crc32 {
+                        Action::Skip
+                    } else {
+                        Action::Replace(up.backups.take())
+                    }
+                }
+            };
+            files.push((entry, path, action));
+        }
+        self.known_dirs.extend(dirs.iter().cloned());
+        Ok(UpgradeBatch { dirs, files })
+    }
+
+    /// 把負載裡這個檔案的資料讀完（驗證大小和 CRC32）但不寫出去，進度照算。
+    fn drain(&mut self, entry: &FileEntry, mut reader: impl Read) -> Result<(), InstallError> {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(n) => {
+                    self.written += n as u64;
+                    self.tick()?;
+                }
+                Err(e) => return Err(payload_err(&entry.path, PayloadError::from(e))),
+            }
+        }
     }
 
     /// 建一個資料夾（上層已經在前面建好，所以不用 `create_dir_all`）。
