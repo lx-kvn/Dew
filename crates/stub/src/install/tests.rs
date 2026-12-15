@@ -1208,12 +1208,22 @@ fn 一般失敗不算取消() {
 }
 
 /// `check` 前後環境一模一樣，標記也還是原本的樣子。
+/// `look` 只比日誌在不在（內容每次裝都不一樣），這裡另外比日誌和標記的內容一個 byte 都沒變。
 fn check_untouched(s: &Setup) -> Check {
+    let bytes = |p: PathBuf| fs::read(p).ok();
+    let journal = || bytes(s.udir().join(journal::FILE_NAME));
+    let marker_file = || bytes(pending::marker_path(&s.t.env, APP_ID).unwrap());
     let before = look(s);
     let marker = s.marker();
+    let (journal_before, marker_before) = (journal(), marker_file());
     let c = check(&s.t.env, &s.exe).unwrap();
     assert_eq!(look(s), before, "check 動到了東西");
     assert_eq!(s.marker(), marker, "check 動到了未完成標記");
+    assert!(journal() == journal_before, "check 動到了日誌");
+    assert!(
+        marker_file() == marker_before,
+        "check 動到了未完成標記的內容"
+    );
     c
 }
 
@@ -1226,6 +1236,8 @@ fn check_沒裝過() {
     assert_eq!(c.manifest.app_id, APP_ID);
     assert_eq!(c.manifest.app_name, "測試程式");
     assert_eq!(c.install_dir, s.t.env.programs_dir.join("TestApp"));
+    assert_eq!(c.kind, Kind::Fresh);
+    assert_eq!(c.version_order, None);
     // 真的照它說的去裝，裝得起來。
     s.plain().unwrap();
 }
@@ -1242,6 +1254,10 @@ fn check_裝過了() {
         })
     );
     assert!(!c.previous_unfinished);
+    assert_eq!(c.kind, Kind::Reinstall);
+    assert_eq!(c.version_order, Some(VersionOrder::Same));
+    // 裝在哪以日誌為準（這個 Setup 裝到 Foo，不是預設的 TestApp）。
+    assert_eq!(c.install_dir, s.dir);
     // 跟真的安裝的判斷一致。
     assert!(matches!(
         s.plain(),
@@ -1269,6 +1285,8 @@ fn check_有未完成標記() {
         let c = check_untouched(&s);
         assert!(c.installed.is_none(), "{point}：{c:?}");
         assert!(c.previous_unfinished, "{point}");
+        assert_eq!(c.kind, Kind::Fresh, "{point}");
+        assert_eq!(c.install_dir, s.t.env.programs_dir.join("TestApp"));
         // 跟真的安裝的判斷一致：收拾完上次的就裝得起來。
         let report = s.plain().unwrap();
         assert!(report.previous_cleanup.is_some(), "{point}");
@@ -1288,10 +1306,231 @@ fn check_裝完但標記沒刪掉_算裝過() {
     let c = check_untouched(&s);
     assert!(!c.previous_unfinished);
     assert!(c.installed.is_some());
+    assert_eq!(c.kind, Kind::Reinstall);
     assert!(matches!(
         s.plain(),
         Err(InstallError::AlreadyInstalled { .. })
     ));
+}
+
+// ---- 任務單 057：判斷是第一次、升級、重新安裝還是降版 ----
+// 安裝檔裡的版本是 1.2.3；已經裝好的版本改日誌來模擬（版本以日誌為準）。
+
+fn journal_path(s: &Setup) -> PathBuf {
+    s.udir().join(journal::FILE_NAME)
+}
+
+/// 把日誌第一段記的版本改掉（登錄表的 `DisplayVersion` 不動，還是 1.2.3）。
+fn set_journal_version(s: &Setup, v: &str) {
+    let path = journal_path(s);
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(
+        lines[0].get("app_version").is_some(),
+        "第一行要是 run_begin"
+    );
+    lines[0]["app_version"] = v.into();
+    let out: String = lines.iter().map(|v| format!("{v}\n")).collect();
+    fs::write(&path, out).unwrap();
+}
+
+/// 在裝好的日誌後面接一段（裝在同一個地方）。
+fn next_run(s: &Setup, version: &str) -> JournalWriter {
+    next_run_in(s, version, &s.dir)
+}
+
+fn next_run_in(s: &Setup, version: &str, dir: &Path) -> JournalWriter {
+    JournalWriter::begin(
+        &journal_path(s),
+        RunBegin {
+            scope: RunScope::User,
+            app_id: APP_ID.into(),
+            app_version: version.into(),
+            install_dir: dir.to_path_buf(),
+            install_dir_created: false,
+        },
+    )
+    .unwrap()
+}
+
+fn upgrade_from(v: &str) -> Kind {
+    Kind::Upgrade { from: v.into() }
+}
+
+/// 裝好、日誌版本改成 `v` 之後 check。
+fn check_against(v: &str) -> (Setup, Check) {
+    let s = Setup::new();
+    s.plain().unwrap();
+    set_journal_version(&s, v);
+    let c = check_untouched(&s);
+    (s, c)
+}
+
+#[test]
+fn check_新版_升級_版本看日誌不看登錄表() {
+    let (s, c) = check_against("1.0.0");
+    assert_eq!(c.kind, upgrade_from("1.0.0"));
+    assert_eq!(c.version_order, Some(VersionOrder::Newer));
+    assert_eq!(
+        c.installed,
+        Some(Installed {
+            version: Some("1.0.0".into())
+        })
+    );
+    assert_eq!(c.install_dir, s.dir);
+    assert!(!c.previous_unfinished);
+    // 這張單只判斷：真的安裝照舊擋下來。
+    assert!(matches!(
+        s.plain(),
+        Err(InstallError::AlreadyInstalled { .. })
+    ));
+}
+
+#[test]
+fn check_舊版_降版() {
+    let (s, c) = check_against("2.0");
+    assert_eq!(c.kind, Kind::Downgrade { from: "2.0".into() });
+    assert_eq!(c.version_order, Some(VersionOrder::Older));
+    assert_eq!(c.install_dir, s.dir);
+}
+
+#[test]
+fn check_比不出來_當升級() {
+    let (_, c) = check_against("nightly");
+    assert_eq!(c.kind, upgrade_from("nightly"));
+    assert_eq!(c.version_order, Some(VersionOrder::Unknown));
+}
+
+#[test]
+fn check_兩段_取最後一段() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    set_journal_version(&s, "1.0");
+    next_run(&s, "1.2.4").commit().unwrap();
+    let c = check_untouched(&s);
+    assert_eq!(
+        c.kind,
+        Kind::Downgrade {
+            from: "1.2.4".into()
+        }
+    );
+    assert_eq!(c.install_dir, s.dir);
+}
+
+#[test]
+fn check_最後一段回滾完_看前面那段() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    next_run(&s, "9.0").abort().unwrap();
+    let c = check_untouched(&s);
+    assert_eq!(c.kind, Kind::Reinstall);
+    assert!(!c.previous_unfinished);
+}
+
+/// 第二段開始了、還沒 commit 就當掉：日誌有那段，未完成標記也在。
+fn crashed_second_run(s: &Setup, version: &str) {
+    let w = next_run(s, version);
+    let marker = pending::Marker {
+        schema: pending::SCHEMA,
+        run: Some(w.run_id().to_string()),
+        scope: RunScope::User,
+        install_dir: s.dir.clone(),
+        journal: journal_path(s),
+    };
+    pending::write(&s.t.env, APP_ID, &marker).unwrap();
+    drop(w);
+}
+
+#[test]
+fn check_有標記_最後一段沒commit_當它已經還原_看前面那段() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    set_journal_version(&s, "1.0");
+    crashed_second_run(&s, "1.2.3");
+    let c = check_untouched(&s);
+    assert!(c.previous_unfinished);
+    assert_eq!(c.kind, upgrade_from("1.0"));
+    assert_eq!(
+        c.installed,
+        Some(Installed {
+            version: Some("1.0".into())
+        })
+    );
+    assert_eq!(c.install_dir, s.dir);
+}
+
+#[test]
+fn check_有標記_最後一段已經commit_看最後一段() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    set_journal_version(&s, "1.0");
+    next_run(&s, "1.1").commit().unwrap();
+    let marker = pending::Marker {
+        schema: pending::SCHEMA,
+        run: None,
+        scope: RunScope::User,
+        install_dir: s.dir.clone(),
+        journal: journal_path(&s),
+    };
+    pending::write(&s.t.env, APP_ID, &marker).unwrap();
+    let c = check_untouched(&s);
+    assert!(!c.previous_unfinished);
+    assert_eq!(c.kind, upgrade_from("1.1"));
+}
+
+#[test]
+fn check_只有登錄表沒有日誌_認不得_照舊擋() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    fs::remove_file(journal_path(&s)).unwrap();
+    let c = check_untouched(&s);
+    assert_eq!(c.kind, Kind::Unrecognized);
+    assert_eq!(c.version_order, None);
+    // 版本退回登錄表的；裝到哪不猜，照預設。
+    assert_eq!(
+        c.installed,
+        Some(Installed {
+            version: Some("1.2.3".into())
+        })
+    );
+    assert_eq!(c.install_dir, s.t.env.programs_dir.join("TestApp"));
+    assert!(matches!(
+        s.plain(),
+        Err(InstallError::AlreadyInstalled { .. })
+    ));
+}
+
+#[test]
+fn check_日誌對不起來_認不得_照舊擋() {
+    type Case = (&'static str, fn(&Setup));
+    let cases: [Case; 3] = [
+        ("兩段的安裝目錄不一樣", |s| {
+            let other = s.t.env.programs_dir.join("Other");
+            next_run_in(s, "2.0", &other).commit().unwrap();
+        }),
+        ("最後一段沒 commit、也沒有標記", |s| {
+            drop(next_run(s, "2.0"));
+        }),
+        ("日誌讀不懂", |s| {
+            fs::write(journal_path(s), "{壞掉\n").unwrap();
+        }),
+    ];
+    for (name, prep) in cases {
+        let s = Setup::new();
+        s.plain().unwrap();
+        prep(&s);
+        let c = check_untouched(&s);
+        assert_eq!(c.kind, Kind::Unrecognized, "{name}");
+        assert!(c.installed.is_some(), "{name}");
+        assert_eq!(
+            c.install_dir,
+            s.t.env.programs_dir.join("TestApp"),
+            "{name}"
+        );
+    }
 }
 
 // ---- 任務單 026：打包時放的圖示存一份給解除安裝畫面 ----

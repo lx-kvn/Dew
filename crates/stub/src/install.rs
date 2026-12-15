@@ -35,7 +35,7 @@ use windows::Win32::System::Registry::{
 use windows::core::HSTRING;
 
 use crate::env::Env;
-use crate::journal::{self, JournalWriter, Op, RunBegin, RunScope};
+use crate::journal::{self, JournalWriter, Op, Run, RunBegin, RunScope};
 use crate::ops::files::{self, FileInstaller};
 use crate::ops::registry::{self, RegistryWriter};
 use crate::ops::shortcut::create_shortcut;
@@ -45,6 +45,7 @@ use crate::undo::{
     Mode, Outcome, Report, remove_install_dir_if_ours, remove_uninstall_dir_if_empty, undo,
 };
 use crate::uninstall::{self, UninstallError};
+use crate::version::{self, VersionOrder};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -418,10 +419,16 @@ pub fn install_watched(
 pub struct Check {
     /// 安裝檔裡的清單（名稱、版本、之後的圖示）。
     pub manifest: Manifest,
-    /// 預設安裝目錄：`programs_dir\<folder_name>`。
+    /// 真的會裝到哪：升級、重新安裝、降版是日誌最後一段裝好的安裝目錄；
+    /// 其他是預設安裝目錄 `programs_dir\<folder_name>`（撞名的處理是 061）。
     pub install_dir: PathBuf,
-    /// 已經裝過就是 `Some`，這時 [`install_watched`] 會回 `AlreadyInstalled`。
+    /// 已經裝過就是 `Some`，這時 [`install_watched`] 會回 `AlreadyInstalled`（真的升級是 058）。
     pub installed: Option<Installed>,
+    /// 第一次、升級、重新安裝還是降版（ADR-0013 第 1 點）。
+    pub kind: Kind,
+    /// 新版跟日誌裡已經裝好的版本比的結果。只有升級、重新安裝、降版有；
+    /// 畫面靠它分出「比不出來」（`Kind::Upgrade` 也包含比不出來）。
+    pub version_order: Option<VersionOrder>,
     /// 有上次沒裝完的東西，真的開始安裝時會先還原它。
     pub previous_unfinished: bool,
 }
@@ -429,8 +436,25 @@ pub struct Check {
 /// 已經裝過的那一份。
 #[derive(Debug, PartialEq, Eq)]
 pub struct Installed {
-    /// 登錄表裡的 `DisplayVersion`，讀不到就是 `None`。
+    /// 已經裝好的版本：認得日誌的話取日誌最後一段裝好的 `app_version`（登錄表誰都改得到）；
+    /// 認不得日誌就退回登錄表的 `DisplayVersion`，讀不到就是 `None`。
     pub version: Option<String>,
+}
+
+/// 這次安裝是哪一種情況。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    /// 沒裝過（或上次沒裝完、會先還原掉；或上次解除安裝沒收完、會先收完）。
+    Fresh,
+    /// 新版比較新，或比不出來（畫面兩個版本號都寫、不說誰新）。`from` 是已經裝好的版本。
+    Upgrade { from: String },
+    /// 同一版：當成修復，覆蓋一次。
+    Reinstall,
+    /// 新版比較舊：畫面先警告。
+    Downgrade { from: String },
+    /// 裝過，但不是 Dew 正常會留下的樣子：沒有日誌只有登錄表、日誌讀不懂或對不起來。
+    /// 不猜，照舊擋下來（ADR-0013 第 1 點第 3 項）。
+    Unrecognized,
 }
 
 /// 唯讀地看一眼：要裝什麼、裝到哪、是不是已經裝過了。畫面一開就叫它決定要顯示哪一頁。
@@ -450,20 +474,36 @@ pub fn check(env: &Env, exe: &Path) -> Result<Check, InstallError> {
     let journal_path = uninstall_dir(env, &app_id).join(journal::FILE_NAME);
 
     let marker = pending::read(env, &app_id).map_err(InstallError::PendingCorrupt)?;
-    let finished = is_finished_install(&journal_path);
-    // 有標記、日誌又不是完整的一次安裝：安裝會先把它還原掉，之後就不算裝過。
-    // 有標記但日誌已經 commit：安裝只刪標記，接著照一般規則判斷。
+    let journal_there = match fs::symlink_metadata(&journal_path) {
+        Ok(_) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(step("檢查是否已經安裝")(e)),
+    };
+    // 讀不懂就是 `None`：當成認不得，不猜。
+    let runs = journal_there
+        .then(|| journal::read(&journal_path).ok())
+        .flatten();
+    let finished = runs.as_deref().is_some_and(is_finished);
+    // 有標記、日誌又不是每一段都裝好：安裝會先把最後那段還原掉，判斷時當它已經不在。
+    // 有標記但日誌最後一段已經 commit（收尾沒做完）：安裝只刪標記，照最後一段判斷。
     let previous_unfinished = marker.is_some() && !finished;
 
+    // 判斷時算數的段：跳過回滾完的；有上次沒裝完的，再去掉最後面沒 commit 的那段。
+    let counted: Option<Vec<Run>> = runs.as_deref().map(|runs| {
+        let mut live: Vec<Run> = journal::live_runs(runs).cloned().collect();
+        if previous_unfinished {
+            while live.last().is_some_and(|r| !r.committed) {
+                live.pop();
+            }
+        }
+        live
+    });
+
     let installed = if previous_unfinished {
-        None
+        // 還原完之後，前面裝好的段還在的話就還算裝過。
+        counted.as_ref().filter(|c| !c.is_empty()).map(|_| None)
     } else {
         let key_there = registry::key_exists(&uninstall_key).map_err(step("檢查是否已經安裝"))?;
-        let journal_there = match fs::symlink_metadata(&journal_path) {
-            Ok(_) => true,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-            Err(e) => return Err(step("檢查是否已經安裝")(e)),
-        };
         let listed = key_there
             && registry::read_value(&uninstall_key, "DisplayName")
                 .map_err(step("檢查是否已經安裝"))?
@@ -472,32 +512,65 @@ pub fn check(env: &Env, exe: &Path) -> Result<Check, InstallError> {
             // 上次解除安裝拆到登錄表之後停了：安裝會先接著收完，不算裝過。
             None
         } else if key_there || journal_there {
-            Some(Installed {
-                version: if key_there {
-                    installed_version(&uninstall_key)
-                } else {
-                    None
-                },
-            })
+            Some(
+                key_there
+                    .then(|| installed_version(&uninstall_key))
+                    .flatten(),
+            )
         } else {
             None
         }
+    };
+
+    // 認得日誌（每一段都裝好、同一個程式裝在同一個地方）才分得出是哪一種；
+    // 認不得就照舊擋下來，裝到預設位置的判斷也不換。
+    let recognized = counted
+        .as_deref()
+        .filter(|c| !c.is_empty())
+        .and_then(|c| uninstall::installed(env, c).ok())
+        .map(|i| i.runs[i.runs.len() - 1].begin.clone())
+        .filter(|last| last.app_id == app_id);
+
+    let (installed, kind, version_order, install_dir) = match (installed, recognized) {
+        (None, _) => (None, Kind::Fresh, None, install_dir),
+        (Some(_), Some(last)) => {
+            let order = version::compare(&manifest.app_version, &last.app_version);
+            let from = last.app_version.clone();
+            let kind = match order {
+                VersionOrder::Newer | VersionOrder::Unknown => Kind::Upgrade { from },
+                VersionOrder::Same => Kind::Reinstall,
+                VersionOrder::Older => Kind::Downgrade { from },
+            };
+            let installed = Installed {
+                version: Some(last.app_version),
+            };
+            (Some(installed), kind, Some(order), last.install_dir)
+        }
+        (Some(version), None) => (
+            Some(Installed { version }),
+            Kind::Unrecognized,
+            None,
+            install_dir,
+        ),
     };
 
     Ok(Check {
         manifest,
         install_dir,
         installed,
+        kind,
+        version_order,
         previous_unfinished,
     })
 }
 
 /// 日誌是不是一次裝好的安裝：跳過回滾完的段，至少剩一段，而且每一段都已經 commit（任務單 054）。
 fn is_finished_install(journal_path: &Path) -> bool {
-    let Ok(runs) = journal::read(journal_path) else {
-        return false;
-    };
-    let mut live = journal::live_runs(&runs).peekable();
+    journal::read(journal_path).is_ok_and(|runs| is_finished(&runs))
+}
+
+fn is_finished(runs: &[Run]) -> bool {
+    let mut live = journal::live_runs(runs).peekable();
     live.peek().is_some() && live.all(|r| r.committed)
 }
 
