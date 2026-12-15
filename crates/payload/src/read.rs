@@ -13,7 +13,7 @@ use crate::{PayloadError, pe};
 
 /// 只讀檔案開頭這麼多來找 PE 區段表。
 const HEAD_READ: u64 = 64 * 1024;
-/// xz 解壓最多用這麼多記憶體。壓縮等級 9 加上 extreme 只需要約 65 MB；
+/// xz 解壓最多用這麼多記憶體。壓縮等級 9（加不加 extreme 都一樣）只需要約 65 MB；
 /// 擋掉要求超大字典、想吃光記憶體的壞資料。
 const XZ_MEMLIMIT: u64 = 128 << 20;
 

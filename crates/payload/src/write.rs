@@ -13,7 +13,7 @@ use crate::manifest::Manifest;
 pub struct WriteOptions {
     /// 正式發佈一律用 xz；`None` 只給測試。
     pub codec: Codec,
-    /// xz 壓縮等級，例如 `9 | liblzma::stream::PRESET_EXTREME`。
+    /// xz 壓縮等級（0～9，可以再加 `liblzma::stream::PRESET_EXTREME`）。
     pub xz_preset: u32,
 }
 
@@ -21,12 +21,13 @@ impl Default for WriteOptions {
     fn default() -> Self {
         WriteOptions {
             codec: Codec::Xz,
-            xz_preset: 9 | liblzma::stream::PRESET_EXTREME,
+            // 不加 extreme：實驗 10 量到 448 MB 只小 0.1%，打包卻慢 25%。
+            xz_preset: 9,
         }
     }
 }
 
-/// 用預設選項（xz 最高壓縮）寫出完整負載：檔頭＋清單＋壓縮資料。見 [`write_payload_with`]。
+/// 用預設選項（xz 等級 9）寫出完整負載：檔頭＋清單＋壓縮資料。見 [`write_payload_with`]。
 pub fn write_payload<W, R>(
     w: W,
     manifest: &Manifest,
