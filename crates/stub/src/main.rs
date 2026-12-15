@@ -1288,6 +1288,8 @@ mod tests {
             files: 1,
             bytes: 1,
             previous_cleanup: None,
+            kept_beside: vec![],
+            left_behind: vec![],
             warnings: vec![],
         };
         let (o, exe) = outcome_of(Ok(report), Path::new(r"C:\t\Foo"));

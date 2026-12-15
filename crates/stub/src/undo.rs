@@ -329,6 +329,16 @@ pub fn remove_install_dir_if_ours(begin: &RunBegin, roots: &AllowedRoots) -> Out
     remove(&begin.install_dir, Kind::Dir)
 }
 
+/// 刪除一個檔案。`expect` 有值時，大小與 CRC 必須相同才刪除。呼叫前要先通過允許的根檢查。
+pub(crate) fn delete_file(path: &Path, expect: Option<(u64, u32)>) -> Outcome {
+    remove(path, Kind::File(expect))
+}
+
+/// 刪除一個空的資料夾，不是空的就回傳 `Kept`。呼叫前要先通過允許的根檢查。
+pub(crate) fn delete_empty_dir(path: &Path) -> Outcome {
+    remove(path, Kind::Dir)
+}
+
 enum Kind {
     /// 檔案；有給 (大小, CRC32) 的話要一樣才刪。
     File(Option<(u64, u32)>),

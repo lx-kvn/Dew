@@ -296,7 +296,7 @@ pub fn move_aside(from: &Path, to: &Path) -> Result<(), InstallError> {
 }
 
 /// 讀整個檔案算 CRC32。
-fn crc_of(path: &Path) -> Result<u32, InstallError> {
+pub(crate) fn crc_of(path: &Path) -> Result<u32, InstallError> {
     let fail = |source| InstallError::Open {
         path: path.to_path_buf(),
         source,

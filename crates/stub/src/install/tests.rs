@@ -602,6 +602,8 @@ fn report_stub(s: &Setup) -> InstallReport {
         files: 0,
         bytes: 0,
         previous_cleanup: None,
+        kept_beside: Vec::new(),
+        left_behind: Vec::new(),
         warnings: Vec::new(),
     }
 }
@@ -1741,12 +1743,11 @@ fn 升級_新增_取代_沒變_搬走_使用者的檔案不動() {
             .any(|o| matches!(o, Op::CreateDir { path } if *path == path_of(&s, "sub")))
     );
 
-    // 備份資料夾 commit 之後還在（收尾是任務單 059），舊檔都在裡面：
-    // app.exe、sub/b.txt、d/e.txt、uninstall.exe、icon.png。
-    let dirs = backup_dirs(&s);
-    assert_eq!(dirs.len(), 1);
-    assert!(dirs[0].ends_with(crate::roots::backup_dir_name(&run.id)));
-    assert_eq!(fs::read_dir(&dirs[0]).unwrap().count(), 5);
+    // 收尾（任務單 059）：備份的舊檔都沒改過，全部刪掉，備份資料夾也不在了。
+    assert!(backup_dirs(&s).is_empty());
+    assert!(report.kept_beside.is_empty());
+    assert!(report.left_behind.is_empty());
+    assert!(report.warnings.is_empty());
 }
 
 #[test]
@@ -1764,8 +1765,8 @@ fn 升級之後解除安裝_只留下使用者的東西和備份() {
     assert!(path_of(&s, "sub/deep/c.dat").exists());
     assert!(path_of(&s, "mine.txt").exists());
     assert!(!done.kept_files.is_empty());
-    // 備份資料夾裡還有舊檔，所以還在，等任務單 059 處理。
-    assert_eq!(backup_dirs(&s).len(), 1);
+    // 收尾已經把備份和備份資料夾刪掉了。
+    assert!(backup_dirs(&s).is_empty());
 }
 
 #[test]
@@ -1775,8 +1776,8 @@ fn 沒改過的舊檔才搬走_改過的留下() {
     s.plain().unwrap();
     assert!(!path_of(&s, "sub/deep/c.dat").exists());
     assert!(!path_of(&s, "d/e.txt").exists());
-    let dirs = backup_dirs(&s);
-    assert_eq!(fs::read_dir(&dirs[0]).unwrap().count(), 6);
+    // 收尾把六個備份都刪掉，備份資料夾也不在了。
+    assert!(backup_dirs(&s).is_empty());
 }
 
 #[test]
@@ -1809,9 +1810,14 @@ fn 重新安裝_修復缺的和壞的() {
             "{p}"
         );
     }
-    // 備份：壞掉的 b.txt、uninstall.exe、icon.png。
-    let dirs = backup_dirs(&s);
-    assert_eq!(fs::read_dir(&dirs[0]).unwrap().count(), 3);
+    // 備份：壞掉的 b.txt、uninstall.exe、icon.png。收尾把後兩個刪掉，
+    // 壞掉的 b.txt 跟日誌記的不一樣，視為使用者改過，改名留在原資料夾。
+    assert!(backup_dirs(&s).is_empty());
+    assert_eq!(report.kept_beside, vec![path_of(&s, "sub/b (1.2.3).txt")]);
+    assert_eq!(
+        fs::read(path_of(&s, "sub/b (1.2.3).txt")).unwrap(),
+        "壞掉了".as_bytes()
+    );
     uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
     assert!(!s.dir.join("app.exe").exists());
 }
@@ -2271,4 +2277,396 @@ fn 開始功能表已經有捷徑_不動它() {
             .iter()
             .any(|o| matches!(o, Op::CreateShortcut { .. }))
     );
+}
+
+// ---- 任務單 059：升級的收尾 ----
+
+fn files_of(list: &[(&str, &str)]) -> Vec<(String, Vec<u8>)> {
+    list.iter()
+        .map(|(p, d)| (p.to_string(), d.as_bytes().to_vec()))
+        .collect()
+}
+
+/// 裝好舊版 `v1`（版本 `v1_version`），呼叫 `edit` 模擬使用者的改動，再升級成 `v2`（版本 2.0）。
+fn upgraded(
+    v1: &[(&str, &str)],
+    v1_version: &str,
+    v2: &[(&str, &str)],
+    edit: impl FnOnce(&Setup),
+) -> (Setup, InstallReport) {
+    let mut s = Setup::with_files(files_of(v1));
+    s.version = v1_version.into();
+    s.rebuild();
+    s.plain().unwrap();
+    edit(&s);
+    s.files = files_of(v2);
+    s.version = "2.0".into();
+    s.rebuild();
+    let report = s.plain().unwrap();
+    (s, report)
+}
+
+/// 收尾做完之後的共同狀態：標記不在、備份暫存資料夾不在、沒有警告。
+fn assert_finished_clean(s: &Setup, report: &InstallReport) {
+    assert!(!s.marker());
+    assert!(backup_dirs(s).is_empty(), "備份暫存資料夾還在");
+    assert!(report.left_behind.is_empty());
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn 旁邊的名稱_各種檔名() {
+    use std::ffi::{OsStr, OsString};
+    let cases = [
+        ("config.ini", "1.0", 1, "config (1.0).ini"),
+        ("config.ini", "1.0", 2, "config (1.0) 2.ini"),
+        ("README", "1.0", 1, "README (1.0)"),
+        ("lib.tar.gz", "1.0", 1, "lib.tar (1.0).gz"),
+        (".env", "1.0", 1, ".env (1.0)"),
+        ("a.txt", "1.0/beta", 1, "a (1.0_beta).txt"),
+        ("a.txt", "1.0", 99, "a (1.0) 99.txt"),
+        ("a.txt", r#"v\:*?"<>|"#, 1, "a (v________).txt"),
+        ("a.txt", "1\t0", 1, "a (1_0).txt"),
+    ];
+    for (name, version, n, want) in cases {
+        assert_eq!(
+            finish::beside_name(OsStr::new(name), version, n),
+            OsString::from(want),
+            "{name} {version} {n}"
+        );
+    }
+}
+
+#[test]
+fn 收尾_沒改過的備份刪除() {
+    let (s, report) = upgraded(
+        &[("app.exe", "v1"), ("a.txt", "舊")],
+        "1.0",
+        &[("app.exe", "v1"), ("a.txt", "新")],
+        |_| {},
+    );
+    assert_current(&s, 2);
+    assert_finished_clean(&s, &report);
+    assert!(report.kept_beside.is_empty());
+}
+
+#[test]
+fn 收尾_改過的留在旁邊() {
+    let (s, report) = upgraded(
+        &[("app.exe", "v1"), ("config.ini", "舊")],
+        "1.0",
+        &[("app.exe", "v1"), ("config.ini", "新")],
+        |s| fs::write(path_of(s, "config.ini"), "使用者改過").unwrap(),
+    );
+    assert_current(&s, 2);
+    assert_finished_clean(&s, &report);
+    let beside = path_of(&s, "config (1.0).ini");
+    assert_eq!(report.kept_beside, vec![beside.clone()]);
+    assert_eq!(fs::read(&beside).unwrap(), "使用者改過".as_bytes());
+    assert_eq!(
+        fs::read(path_of(&s, "config.ini")).unwrap(),
+        "新".as_bytes()
+    );
+    // 留下來的檔案不記在日誌裡，解除安裝也不會刪它。
+    uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
+    assert!(beside.exists());
+}
+
+#[test]
+fn 收尾_剛好改成新版的直接刪() {
+    let (s, report) = upgraded(
+        &[("app.exe", "v1"), ("config.ini", "舊")],
+        "1.0",
+        &[("app.exe", "v1"), ("config.ini", "新")],
+        |s| fs::write(path_of(s, "config.ini"), "新").unwrap(),
+    );
+    assert_current(&s, 2);
+    assert_finished_clean(&s, &report);
+    assert!(report.kept_beside.is_empty());
+    assert!(!path_of(&s, "config (1.0).ini").exists());
+}
+
+#[test]
+fn 收尾_撞名加數字() {
+    let (s, report) = upgraded(
+        &[("app.exe", "v1"), ("config.ini", "舊")],
+        "1.0",
+        &[("app.exe", "v1"), ("config.ini", "新")],
+        |s| {
+            fs::write(path_of(s, "config.ini"), "使用者改過").unwrap();
+            fs::write(path_of(s, "config (1.0).ini"), "使用者先放的").unwrap();
+        },
+    );
+    assert_finished_clean(&s, &report);
+    let beside = path_of(&s, "config (1.0) 2.ini");
+    assert_eq!(report.kept_beside, vec![beside.clone()]);
+    assert_eq!(fs::read(&beside).unwrap(), "使用者改過".as_bytes());
+    // 既有的檔案沒有被蓋掉。
+    assert_eq!(
+        fs::read(path_of(&s, "config (1.0).ini")).unwrap(),
+        "使用者先放的".as_bytes()
+    );
+}
+
+#[test]
+fn 收尾_撞到99留在備份() {
+    let (s, report) = upgraded(
+        &[("app.exe", "v1"), ("config.ini", "舊")],
+        "1.0",
+        &[("app.exe", "v1"), ("config.ini", "新")],
+        |s| {
+            fs::write(path_of(s, "config.ini"), "使用者改過").unwrap();
+            fs::write(path_of(s, "config (1.0).ini"), "佔名").unwrap();
+            for n in 2..=99 {
+                fs::write(path_of(s, &format!("config (1.0) {n}.ini")), "佔名").unwrap();
+            }
+        },
+    );
+    assert!(!s.marker());
+    assert!(report.kept_beside.is_empty());
+    // 留下的有兩項：備份檔案，和因此刪不掉的備份暫存資料夾。
+    assert_eq!(report.left_behind.len(), 2);
+    assert!(!report.warnings.is_empty());
+    // 備份還在備份暫存資料夾裡，內容是使用者改過的版本。
+    let dirs = backup_dirs(&s);
+    assert_eq!(dirs.len(), 1);
+    assert_eq!(report.left_behind[0].parent().unwrap(), dirs[0]);
+    assert_eq!(report.left_behind[1], dirs[0]);
+    assert_eq!(
+        fs::read(&report.left_behind[0]).unwrap(),
+        "使用者改過".as_bytes()
+    );
+    assert_eq!(fs::read_dir(&dirs[0]).unwrap().count(), 1);
+    // 100 個名稱以外沒有多出別的檔案。
+    assert!(!path_of(&s, "config (1.0) 100.ini").exists());
+}
+
+#[test]
+fn 收尾_版本號有斜線() {
+    let (s, report) = upgraded(
+        &[("app.exe", "v1"), ("config.ini", "舊")],
+        "1.0/beta",
+        &[("app.exe", "v1"), ("config.ini", "新")],
+        |s| fs::write(path_of(s, "config.ini"), "使用者改過").unwrap(),
+    );
+    assert_finished_clean(&s, &report);
+    assert_eq!(
+        report.kept_beside,
+        vec![path_of(&s, "config (1.0_beta).ini")]
+    );
+}
+
+#[test]
+fn 收尾_移除的舊檔備份刪除() {
+    let (s, report) = upgraded(
+        &[("app.exe", "v1"), ("old.txt", "舊檔")],
+        "1.0",
+        &[("app.exe", "v1")],
+        |_| {},
+    );
+    assert_current(&s, 2);
+    assert_finished_clean(&s, &report);
+    assert!(!path_of(&s, "old.txt").exists());
+    assert!(report.kept_beside.is_empty());
+}
+
+#[test]
+fn 收尾_空資料夾刪除() {
+    let (s, report) = upgraded(
+        &[("app.exe", "v1"), ("sub/deep/a.txt", "舊檔")],
+        "1.0",
+        &[("app.exe", "v1")],
+        |_| {},
+    );
+    assert_finished_clean(&s, &report);
+    // 由深到淺：兩層都是空的，都刪掉。
+    assert!(!path_of(&s, "sub").exists());
+    assert!(s.dir.is_dir());
+}
+
+#[test]
+fn 收尾_使用者放東西的資料夾不刪() {
+    let (s, report) = upgraded(
+        &[("app.exe", "v1"), ("sub/deep/a.txt", "舊檔")],
+        "1.0",
+        &[("app.exe", "v1")],
+        |s| fs::write(path_of(s, "sub/mine.txt"), "我的").unwrap(),
+    );
+    assert_finished_clean(&s, &report);
+    assert_eq!(
+        fs::read(path_of(&s, "sub/mine.txt")).unwrap(),
+        "我的".as_bytes()
+    );
+    // 裡面的 `deep` 是空的，已經刪掉；`sub` 因為使用者的檔案還在。
+    assert!(!path_of(&s, "sub/deep").exists());
+}
+
+#[test]
+fn 收尾_新版還有檔案的資料夾不刪() {
+    let (s, report) = upgraded(
+        &[("app.exe", "v1"), ("sub/a.txt", "舊"), ("sub/b.txt", "舊")],
+        "1.0",
+        &[("app.exe", "v1"), ("sub/b.txt", "舊")],
+        |_| {},
+    );
+    assert_finished_clean(&s, &report);
+    assert!(path_of(&s, "sub/b.txt").is_file());
+    assert!(!path_of(&s, "sub/a.txt").exists());
+}
+
+fn names_under(dir: &Path, out: &mut Vec<String>) {
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        out.push(p.file_name().unwrap().to_string_lossy().into_owned());
+        if p.is_dir() {
+            names_under(&p, out);
+        }
+    }
+}
+
+#[test]
+fn 收尾_解除安裝資料夾的備份一律刪() {
+    let (s, report) = upgraded(
+        &[("app.exe", "v1"), ("a.txt", "舊")],
+        "1.0",
+        &[("app.exe", "v1"), ("a.txt", "新")],
+        |s| {
+            // 使用者（或別的程式）動過這兩個檔案，備份跟日誌記的不一樣，仍然一律刪除。
+            fs::write(s.udir().join(UNINSTALL_EXE), "改過的解除安裝程式").unwrap();
+            fs::write(s.udir().join(ICON_PNG), "改過的圖示").unwrap();
+        },
+    );
+    assert_current(&s, 2);
+    assert_finished_clean(&s, &report);
+    assert!(report.kept_beside.is_empty());
+    let mut names = Vec::new();
+    names_under(&s.dir, &mut names);
+    names_under(&s.udir(), &mut names);
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.starts_with("uninstall (") || n.starts_with("icon (")),
+        "{names:?}"
+    );
+}
+
+/// 使用者改了 `app.exe`，新版取代它，所以收尾要把它留在旁邊。
+/// 另外 `sub/b.txt` 沒改過會刪掉，`d`、`sub/deep` 兩個資料夾會變空而刪掉。
+fn finish_scenario() -> Setup {
+    let s = ready_to_upgrade();
+    fs::write(path_of(&s, "app.exe"), "使用者改過的主程式").unwrap();
+    s
+}
+
+#[test]
+fn 收尾_每個停靠點當機後重跑結果一樣() {
+    let probe = finish_scenario();
+    let report = probe.plain().unwrap();
+    assert_finished_clean(&probe, &report);
+    assert_eq!(report.kept_beside, vec![path_of(&probe, "app (1.0).exe")]);
+    assert!(!path_of(&probe, "d").exists());
+    assert!(!path_of(&probe, "sub/deep").exists());
+    let want = norm(look(&probe));
+
+    // 每一種停靠點都要試到沒有第 n 個為止，而且至少試過這麼多個。
+    let kinds = [
+        ("finish_backup", 6),
+        ("finish_dir", 4),
+        ("finish_backup_dir", 1),
+    ];
+    for (name, at_least) in kinds {
+        let mut n = 0;
+        loop {
+            let s = finish_scenario();
+            let hooks = Hooks {
+                fail_nth: Some((name, n)),
+                crash: true,
+                ..Hooks::default()
+            };
+            if s.go(&hooks).is_ok() {
+                break;
+            }
+            assert!(s.marker(), "{name}#{n}：標記不見了");
+            let report = s.plain().unwrap_or_else(|e| panic!("{name}#{n}：{e:?}"));
+            assert!(report.previous_cleanup.is_some(), "{name}#{n}");
+            assert_finished_clean(&s, &report);
+            assert_eq!(norm(look(&s)), want, "{name}#{n}");
+            assert_eq!(
+                fs::read(path_of(&s, "app (1.0).exe")).unwrap(),
+                "使用者改過的主程式".as_bytes(),
+                "{name}#{n}"
+            );
+            n += 1;
+        }
+        assert!(n >= at_least, "{name} 只試了 {n} 個");
+    }
+
+    // commit 之後、收尾之前當機。
+    let s = finish_scenario();
+    assert!(s.go(&hooks_at("after_commit", 0, true, false)).is_err());
+    assert!(s.marker());
+    assert!(!backup_dirs(&s).is_empty());
+    let report = s.plain().unwrap();
+    assert!(report.previous_cleanup.is_some());
+    assert_finished_clean(&s, &report);
+    assert_eq!(norm(look(&s)), want);
+}
+
+/// 升級 commit 之後、收尾之前當機，再用不含 `FILE_SHARE_DELETE` 的方式開著其中一個備份，
+/// 然後執行 v2 的安裝檔：收尾刪不掉那個備份。
+fn locked_leftover() -> (Setup, fs::File, InstallReport) {
+    let s = ready_to_upgrade();
+    user_edits(&s);
+    assert!(s.go(&hooks_at("after_commit", 0, true, false)).is_err());
+    let dirs = backup_dirs(&s);
+    assert_eq!(dirs.len(), 1);
+    let victim = fs::read_dir(&dirs[0])
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    // 1 是 FILE_SHARE_READ：只允許別人讀，不允許刪除、改名或寫入。
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&victim)
+        .unwrap();
+    let report = s.plain().unwrap();
+    (s, handle, report)
+}
+
+#[test]
+fn 收尾_備份被開著_升級成功並留下() {
+    let (s, _handle, report) = locked_leftover();
+    assert_current(&s, 3);
+    assert!(!s.marker());
+    // 留下的有兩項：被開著的備份，和因此刪不掉的備份暫存資料夾。
+    assert_eq!(report.left_behind.len(), 2);
+    assert!(!report.warnings.is_empty());
+    // 備份暫存資料夾還在，裡面只剩被開著的那一個。
+    let dirs = backup_dirs(&s);
+    assert_eq!(dirs.len(), 1);
+    assert_eq!(fs::read_dir(&dirs[0]).unwrap().count(), 1);
+    assert!(report.left_behind[0].starts_with(&dirs[0]));
+}
+
+#[test]
+fn 收尾_留下的備份下次收掉() {
+    let (s, handle, _) = locked_leftover();
+    assert_eq!(backup_dirs(&s).len(), 1);
+    drop(handle);
+    let report = s.plain().unwrap();
+    assert_current(&s, 4);
+    assert_finished_clean(&s, &report);
+}
+
+#[test]
+fn 收尾_第一次安裝不受影響() {
+    let s = Setup::new();
+    let report = s.plain().unwrap();
+    assert!(report.kept_beside.is_empty());
+    assert!(report.left_behind.is_empty());
+    assert!(report.warnings.is_empty());
+    assert!(backup_dirs(&s).is_empty());
 }

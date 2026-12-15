@@ -20,7 +20,8 @@
 //!
 //! 升級、重新安裝、降版（任務單 058，ADR-0013）：日誌已經是完整的一次安裝、而且裝在 `Check` 給的
 //! 安裝目錄時，不擋下來，改接在同一份日誌後面開新的一段，只寫有變的檔案（見 [`run_upgrade`]）。
-//! 失敗或取消只還原這一段，寫一行 `abort`，日誌留著。收尾（刪備份、刪空資料夾）是任務單 059。
+//! 失敗或取消只還原這一段，寫一行 `abort`，日誌留著。commit 之後做收尾（任務單 059，見 [`finish`]）：
+//! 刪掉用不到的備份和空資料夾，使用者改過的舊檔改名留在原資料夾。
 //!
 //! 畫面用的（任務單 017）：[`check`] 唯讀地看一眼要裝什麼、是不是裝過了；
 //! [`install_watched`] 一邊裝一邊回報進度，可以中途取消。取消跟一般失敗走同一條回滾。
@@ -51,6 +52,8 @@ use crate::undo::{
 use crate::uninstall::{self, UninstallError};
 use crate::version::{self, VersionOrder};
 
+mod finish;
+
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -74,6 +77,10 @@ pub struct InstallReport {
     pub bytes: u64,
     /// 有收拾上次沒完成的安裝（或只是清掉一個沒用的標記）就是 `Some`。
     pub previous_cleanup: Option<Report>,
+    /// 升級時使用者改過、已經改名留在原資料夾的檔案。
+    pub kept_beside: Vec<PathBuf>,
+    /// 升級收尾時刪不掉、留在備份暫存資料夾的東西。下次執行安裝檔時會再處理。
+    pub left_behind: Vec<PathBuf>,
     /// 裝好了但有小問題（例如最後刪不掉標記）。
     pub warnings: Vec<String>,
 }
@@ -785,14 +792,42 @@ fn install_with(
         Ok(done) => {
             // 已經 commit：從這裡開始不理會取消。
             ctx.report.finish();
-            // 13. 最後一步：刪未完成標記。裝已經完成了，這步失敗只算警告。
             let mut warnings = Vec::new();
-            let r = point(hooks, "after_commit")
-                .and_then(|()| pending::remove(env, &app_id).map_err(step("刪未完成標記")));
-            match r {
-                Ok(()) => ctx.say("已刪除未完成標記，安裝完成"),
-                Err(e) if crashing(hooks) => return Err(e),
-                Err(e) => warnings.push(e.to_string()),
+            let mut kept_beside = Vec::new();
+            let mut left_behind = Vec::new();
+            // 停靠點失敗（只有測試會）時，標記留著，但收尾照做：收尾不依賴標記有沒有刪掉。
+            let mut remove_marker = true;
+            if let Err(e) = point(hooks, "after_commit") {
+                if crashing(hooks) {
+                    return Err(e);
+                }
+                warnings.push(e.to_string());
+                remove_marker = false;
+            }
+            // 升級的收尾（任務單 059）：失敗只算警告，不影響升級的結果，也不回滾。
+            // 只有模擬當機時 `finish` 會回傳錯誤，這時標記要留著，所以直接回傳。
+            if prior.is_some() {
+                match journal::read(&ctx.journal_path()) {
+                    Ok(runs) => {
+                        let done = finish::finish(&runs, &roots, hooks, &mut *ctx.log)?;
+                        kept_beside = done.kept_beside;
+                        left_behind = done.left_behind;
+                        warnings.extend(done.warnings);
+                    }
+                    Err(e) => {
+                        let msg = format!("升級的收尾沒有做：讀回日誌失敗：{e}");
+                        ctx.say(&msg);
+                        warnings.push(msg);
+                    }
+                }
+            }
+            // 13. 最後一步：刪未完成標記。裝已經完成了，這步失敗只算警告。
+            if remove_marker {
+                match pending::remove(env, &app_id).map_err(step("刪未完成標記")) {
+                    Ok(()) => ctx.say("已刪除未完成標記，安裝完成"),
+                    Err(e) if crashing(hooks) => return Err(e),
+                    Err(e) => warnings.push(e.to_string()),
+                }
             }
             Ok(InstallReport {
                 install_dir: install_dir.to_path_buf(),
@@ -801,6 +836,8 @@ fn install_with(
                 files: payload.manifest().files.len(),
                 bytes: payload.manifest().total_size().unwrap_or(0),
                 previous_cleanup,
+                kept_beside,
+                left_behind,
                 warnings,
             })
         }
@@ -1035,7 +1072,7 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
 /// `after_uninstall_exe`、`before_replace_icon`、`after_backup_icon`、`after_icon`、`after_registry`、
 /// `before_commit`（commit 之後還有 `after_commit`）。
 ///
-/// 這段不收尾：備份暫存資料夾和裡面的舊檔留著，由任務單 059 處理。
+/// 這段不收尾：備份暫存資料夾和裡面的舊檔留著，commit 之後由 [`finish::finish`] 處理。
 fn run_upgrade(ctx: &mut Ctx, prog: &mut Made, prior: &Prior) -> Result<Done, InstallError> {
     let hooks = ctx.hooks;
     let cancel = ctx.cancel;
@@ -1636,7 +1673,14 @@ fn cleanup_previous(
         ));
     }
     if finished {
-        log("上次其實已經做完，只是沒來得及刪標記，只刪標記");
+        if run.committed && runs.len() >= 2 {
+            // 升級已經 commit，只是收尾或刪標記沒做完：接著收尾，最後才刪標記（ADR-0013 第 3 點）。
+            // 收尾失敗只會留下項目和警告，不會讓這裡失敗；這裡不使用測試停靠點。
+            log("上次的升級已經完成，接著做收尾");
+            finish::finish(&runs, &roots, &Hooks::default(), log)?;
+        } else {
+            log("上次其實已經做完，只是沒來得及刪標記，只刪標記");
+        }
         pending::remove(env, app_id).map_err(step("刪未完成標記"))?;
         return Ok(Some(Report::default()));
     }
