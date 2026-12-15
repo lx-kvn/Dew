@@ -117,6 +117,7 @@
 | [047](m3/047-m3-baseline.md) | 量現況：體積、開啟時間、打包和裝拆速度 | 否 | Opus | — | 完成 |
 | [048](m3/048-drop-xz-extreme.md) | 打包的 xz 拿掉 extreme | 否 | Opus | — | 完成 |
 | [049](m3/049-xz-level6-threads.md) | 打包改成 xz 等級 6、最多 4 核心 | 否 | Opus | — | 完成 |
+| [050](m3/050-xz-threaded-decode.md) | 安裝時用多核心解壓 | 是 | Opus | Opus | 完成 |
 
 ## 全部單子共用的規定
 

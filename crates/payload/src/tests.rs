@@ -683,6 +683,28 @@ fn 壓縮資料後面有多餘的內容() {
     assert!(matches!(read_all(&bytes), Err(PayloadError::Decompress(_))));
 }
 
+#[test]
+fn 要求超大字典的壞資料會被擋() {
+    // 單核心壓縮器出來的第一個區塊檔頭：大小、旗標、濾鏡 0x21（LZMA2）、屬性長度 1、
+    // 字典大小代碼、補零，最後 4 bytes 是前 8 bytes 的 CRC32。
+    // 把字典改成約 4 GB（代碼 40），解壓要的記憶體遠超過上限，要失敗而不是真的去要記憶體。
+    let opts = WriteOptions {
+        codec: Codec::Xz,
+        xz_preset: 0,
+        xz_threads: 0,
+    };
+    let mut bytes = build(&sample_files(), &opts);
+    let layout = parse(&mut Cursor::new(bytes.as_slice()), bytes.len() as u64)
+        .unwrap()
+        .unwrap();
+    let block = layout.data_offset as usize + 12;
+    assert_eq!(&bytes[block..block + 4], &[0x02, 0x00, 0x21, 0x01]);
+    bytes[block + 4] = 40;
+    let crc = crc32fast::hash(&bytes[block..block + 8]);
+    bytes[block + 8..block + 12].copy_from_slice(&crc.to_le_bytes());
+    assert!(matches!(read_all(&bytes), Err(PayloadError::Decompress(_))));
+}
+
 // ---------- 真的 exe ----------
 
 #[test]

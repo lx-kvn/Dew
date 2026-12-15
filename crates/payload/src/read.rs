@@ -5,7 +5,7 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use liblzma::read::XzDecoder;
-use liblzma::stream::Stream;
+use liblzma::stream::MtStreamBuilder;
 
 use crate::format::{Codec, HEADER_LEN, Header};
 use crate::manifest::{FileEntry, Manifest};
@@ -13,9 +13,14 @@ use crate::{PayloadError, pe};
 
 /// 只讀檔案開頭這麼多來找 PE 區段表。
 const HEAD_READ: u64 = 64 * 1024;
-/// xz 解壓最多用這麼多記憶體。壓縮等級 9（加不加 extreme 都一樣）只需要約 65 MB；
-/// 擋掉要求超大字典、想吃光記憶體的壞資料。
+/// xz 解壓最多用這麼多記憶體（就算只用一個核心也超過就直接失敗）。壓縮等級 9
+/// （加不加 extreme 都一樣）單核心只需要約 65 MB；擋掉要求超大字典、想吃光記憶體的壞資料。
 const XZ_MEMLIMIT: u64 = 128 << 20;
+/// 多核心解壓最多開幾個核心。實驗 11：4 核心解 448 MB 約 1.4 秒（單核心 3.7 秒）。
+const XZ_MAX_THREADS: u32 = 4;
+/// 多核心解壓的記憶體預算。超過的話 liblzma 自己少開幾個核心，最差退回單核心，
+/// 不會失敗。等級 6、4 核心實測約 226 MB。
+const XZ_THREADS_MEMLIMIT: u64 = 512 << 20;
 
 /// 解析好的負載位置和清單。
 #[derive(Debug)]
@@ -188,7 +193,15 @@ impl<'a, R: Read> FileReader<'a, R> {
         let dec = match layout.codec {
             Codec::None => Decoder::Plain(take),
             Codec::Xz => {
-                let stream = Stream::new_stream_decoder(XZ_MEMLIMIT, 0)
+                // 有切塊的 xz（任務單 049 之後）會分給好幾個核心解；只有一塊的
+                // （舊的安裝檔）就跟以前一樣單核心解。
+                let threads = std::thread::available_parallelism()
+                    .map_or(1, |n| n.get().min(XZ_MAX_THREADS as usize) as u32);
+                let stream = MtStreamBuilder::new()
+                    .threads(threads)
+                    .memlimit_threading(XZ_THREADS_MEMLIMIT)
+                    .memlimit_stop(XZ_MEMLIMIT)
+                    .decoder()
                     .map_err(|e| PayloadError::Decompress(e.to_string()))?;
                 Decoder::Xz(Box::new(XzDecoder::new_stream(take, stream)))
             }
