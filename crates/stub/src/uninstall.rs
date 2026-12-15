@@ -32,7 +32,7 @@ use crate::undo::{
     Mode, Outcome, Report, Why, remove_install_dir_if_ours, remove_uninstall_dir_if_empty, undo,
 };
 
-mod in_use;
+pub(crate) mod in_use;
 #[cfg(test)]
 mod tests;
 

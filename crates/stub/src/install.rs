@@ -123,6 +123,8 @@ pub enum InstallError {
         report: Report,
         note: Option<String>,
     },
+    /// 有程式開著這次升級要取代或搬走的檔案（程式名稱，不重複）。什麼都還沒寫。
+    InUse { apps: Vec<String> },
 }
 
 impl fmt::Display for InstallError {
@@ -171,6 +173,9 @@ impl fmt::Display for InstallError {
                     write!(f, "；{n}")?;
                 }
                 Ok(())
+            }
+            Self::InUse { apps } => {
+                write!(f, "有程式正在使用要更新的檔案：{}", apps.join("、"))
             }
         }
     }
@@ -249,6 +254,9 @@ struct Hooks {
     /// 升級時，走到某個停靠點的第 N 個時把取消旗標設起來。
     #[cfg(test)]
     cancel_nth: Option<(&'static str, usize)>,
+    /// 跳過「有沒有程式開著」的檢查：模擬檢查完到真的動手之間才被開起來。
+    #[cfg(test)]
+    skip_in_use_check: bool,
 }
 
 /// 測試停靠點：`Hooks` 指定在這裡失敗就回傳錯誤。
@@ -638,6 +646,31 @@ fn is_finished(runs: &[Run]) -> bool {
     live.peek().is_some() && live.all(|r| r.committed)
 }
 
+/// 升級前要查的檔案：`files::upgrade_targets` 的結果，加上解除安裝資料夾裡會被取代、而且存在的檔案。
+fn in_use_targets(
+    env: &Env,
+    install_dir: &Path,
+    manifest: &Manifest,
+    prior: &Prior,
+) -> Vec<PathBuf> {
+    let recorded = Recorded::from_runs(&prior.runs);
+    let mut files = files::upgrade_targets(install_dir, manifest, &recorded);
+    let udir = uninstall_dir(env, &manifest.app_id);
+    let exe = udir.join(UNINSTALL_EXE);
+    // 升級一律會取代解除安裝程式。
+    if fs::symlink_metadata(&exe).is_ok() {
+        files.push(exe);
+    }
+    // 新版沒有圖示時，舊圖示不會被動到，所以只在新版有圖示時才查。
+    if manifest.icon_png.is_some() {
+        let icon = udir.join(ICON_PNG);
+        if fs::symlink_metadata(&icon).is_ok() {
+            files.push(icon);
+        }
+    }
+    files
+}
+
 fn install_with(
     env: &Env,
     exe: &Path,
@@ -758,6 +791,29 @@ fn install_with(
         .check_is_uninstall_dir(&uninstall_dir(env, &app_id))
         .map_err(InstallError::Roots)?;
     log("安裝資料夾檢查通過");
+
+    // 4. 升級前先查有沒有程式開著要取代或搬走的檔案（ADR-0013 第 7 點）。
+    //    問不到（Restart Manager 自己失敗）就照常升級，與解除安裝的做法相同。
+    if let Some(p) = &prior {
+        #[cfg(test)]
+        let check = !hooks.skip_in_use_check;
+        #[cfg(not(test))]
+        let check = true;
+        if check {
+            let files = in_use_targets(env, install_dir, payload.manifest(), p);
+            match uninstall::in_use::who_uses(&files) {
+                Ok(apps) if !apps.is_empty() => {
+                    log(&format!(
+                        "有程式正在使用要更新的檔案：{}，什麼都沒做",
+                        apps.join("、")
+                    ));
+                    return Err(InstallError::InUse { apps });
+                }
+                Ok(_) => {}
+                Err(e) => log(&format!("無法查詢是否有程式正在使用檔案（{e}），照常繼續")),
+            }
+        }
+    }
 
     // 收拾上次的、檢查都做完了，還沒寫任何東西：這時取消不用回滾。
     if cancel.load(Ordering::Acquire) {

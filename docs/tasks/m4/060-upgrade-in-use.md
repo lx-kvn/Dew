@@ -1,6 +1,6 @@
 # 060：升級前先查程式有沒有開著
 
-- 狀態：待做
+- 狀態：完成（commit 見 README 總表；2026-12-16 Sonnet 實作、Opus 審查）
 - 危險區：是（決定能不能開始動檔案）
 - 建議模型：Sonnet（Claude Code 的小幫手）
 - 審查：Opus 逐行審查
@@ -223,3 +223,22 @@ cargo test --locked -p stub -- --test-threads=1
 - 不要幫使用者關閉程式。
 - 不要改 `in_use.rs`、`plan_upgrade` 的判斷方式、`run_upgrade` 的步驟順序。
 - 不要在畫面一開時先查（見第 4 節）。
+
+## 結果
+
+Sonnet 依照本單實作，Opus 逐行審查了 `upgrade_targets`、`obsolete_candidates`、`in_use_targets` 與 `install_with` 新增的檢查。
+
+- 檢查位於「安裝資料夾檢查通過」之後、取消檢查之前，早於 `run_upgrade` 寫入未完成標記。查到有程式開著時，安裝檔直接回傳 `InUse`，不寫入任何檔案、日誌或標記。
+- `remove_obsolete` 改為走訪 `obsolete_candidates` 的結果。走訪順序與原本相同，迴圈內的判斷與搬移步驟沒有改變。
+- `upgrade_targets` 跳過檔案的條件與 `plan_upgrade` 相同。遇到讀取錯誤或 CRC 計算失敗時，這個函式會把檔案列入檢查。
+- 本單列出的 11 個測試全部通過。058、059 的既有測試沒有修改斷言，也全部通過。
+- `shots.rs` 沒有對 `Outcome` 做完整的 `match`，所以沒有修改。
+
+實作者自行判斷、經 Opus 審查後接受的事項如下：
+
+1. 測試 1 到 3 的步驟相同，實作者把它們抽成輔助函式 `assert_in_use_changes_nothing`。這個函式另外確認檔案放開後，安裝資料夾、日誌、未完成標記與備份暫存資料夾都沒有變化，而且再升級一次會成功。
+2. 測試 6 除了 `app.exe`，也確認 `sub/b.txt` 與 `d/e.txt` 回滾後仍是 1.0 的內容。
+3. 測試 7 以轉成小寫的路徑字串排序，因為 `path_key` 是私有函式。
+4. 舊版有、新版沒有的檔案只在 CRC 不同時不列入。`crc_of` 失敗時仍會列入。
+5. `view.rs` 的兩個測試放在既有的 `grace_tests` 模組，因為該模組已經有建立 `App` 的輔助函式。
+6. `install_with` 新增的注釋沿用本單的編號「4.」，後面注釋的編號沒有調整。

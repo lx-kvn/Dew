@@ -472,6 +472,24 @@ impl App {
                 names.clone(),
                 vec![btn("關閉", Act::Done, true)],
             ),
+            // 升級前先查過，什麼都沒動，只是要等使用者先結束程式（任務單 060）。
+            Outcome::InstallInUse(names) if names.len() == 1 => {
+                let p = &names[0];
+                Info::new(
+                    Glyph::Info,
+                    format!("「{p}」正在執行"),
+                    format!("沒有變更任何檔案。結束「{p}」後，再安裝一次。"),
+                    vec![],
+                    vec![btn("關閉", Act::Done, true)],
+                )
+            }
+            Outcome::InstallInUse(names) => Info::new(
+                Glyph::Info,
+                format!("有程式正在使用「{n}」"),
+                "沒有變更任何檔案。結束下列程式後，再安裝一次：".into(),
+                names.clone(),
+                vec![btn("關閉", Act::Done, true)],
+            ),
             Outcome::UninstallFailed { removed: false } => Info::new(
                 Glyph::Cross,
                 format!("無法解除安裝「{n}」"),
@@ -1831,6 +1849,27 @@ mod grace_tests {
             already_installed: false,
         };
         App::new(96.0, dw, fonts, screen, false, reduced)
+    }
+
+    #[test]
+    fn 安裝_一個程式開著_標題寫程式名稱() {
+        let a = app(Mode::Install, false);
+        let i = a.info_for(&Outcome::InstallInUse(vec!["Haze".into()]));
+        assert_eq!(i.title, "「Haze」正在執行");
+        assert_eq!(i.msg, "沒有變更任何檔案。結束「Haze」後，再安裝一次。");
+        assert!(i.lines.is_empty());
+        assert_eq!(i.buttons.len(), 1);
+        assert_eq!(i.buttons[0].label, "關閉");
+    }
+
+    #[test]
+    fn 安裝_兩個程式開著_列出程式() {
+        let a = app(Mode::Install, false);
+        let i = a.info_for(&Outcome::InstallInUse(vec!["A".into(), "B".into()]));
+        assert_eq!(i.title, "有程式正在使用「Haze」");
+        assert_eq!(i.msg, "沒有變更任何檔案。結束下列程式後，再安裝一次：");
+        assert_eq!(i.lines, vec!["A".to_string(), "B".to_string()]);
+        assert_eq!(i.buttons.len(), 1);
     }
 
     /// 把圖示拖進目的地放開。

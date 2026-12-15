@@ -313,6 +313,79 @@ pub(crate) fn crc_of(path: &Path) -> Result<u32, InstallError> {
     }
 }
 
+/// 日誌最後記為存在、位於 `dest` 底下、新版清單沒有的檔案：(路徑, 大小, CRC32)，依日誌第一次出現的順序。
+/// `remove_obsolete` 與 `upgrade_targets` 共用這個選法，兩邊才不會選出不同的檔案。
+fn obsolete_candidates(
+    dest: &Path,
+    manifest: &Manifest,
+    recorded: &Recorded,
+) -> Vec<(PathBuf, u64, u32)> {
+    let wanted: HashSet<String> = manifest
+        .files
+        .iter()
+        .map(|e| path_key(&dest.join(&e.path)))
+        .collect();
+    let mut prefix = path_key(dest);
+    prefix.push('\\');
+
+    let mut out = Vec::new();
+    for (key, path, last) in recorded.entries() {
+        let Some((size, crc)) = last else { continue };
+        if !key.starts_with(&prefix) || wanted.contains(key) {
+            continue;
+        }
+        out.push((path.clone(), size, crc));
+    }
+    out
+}
+
+/// 升級時會被取代或搬走、而且現在存在的檔案，依清單順序，再接舊版有、新版沒有的檔案。
+/// 只讀磁碟，不寫任何東西，也不會失敗。判斷方式與 `plan_upgrade`、`remove_obsolete` 相同，
+/// 只是遇到錯誤時一律多列一個檔案，因為多查一個檔案的代價只是多問一次。
+pub fn upgrade_targets(dest: &Path, manifest: &Manifest, recorded: &Recorded) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    'entries: for entry in &manifest.files {
+        let mut path = dest.to_path_buf();
+        for part in entry.path.split('/') {
+            if check_component(&entry.path, part).is_err() {
+                continue 'entries;
+            }
+            path.push(part);
+        }
+        let meta = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                out.push(path);
+                continue;
+            }
+            Ok(m) => m,
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let journal_same = recorded.last(&path) == Some(Some((entry.size, entry.crc32)));
+        if journal_same
+            && meta.len() == entry.size
+            && crc_of(&path).is_ok_and(|crc| crc == entry.crc32)
+        {
+            continue;
+        }
+        out.push(path);
+    }
+    for (path, size, crc) in obsolete_candidates(dest, manifest, recorded) {
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => out.push(path),
+            Ok(m) if !m.is_file() || m.len() != size => {}
+            Ok(_) => match crc_of(&path) {
+                Ok(actual) if actual != crc => {}
+                _ => out.push(path),
+            },
+        }
+    }
+    out
+}
+
 impl<'a> FileInstaller<'a> {
     /// `dest` 要是已經存在的絕對路徑。批次大小用預設值。
     pub fn new(journal: &'a mut JournalWriter, dest: PathBuf) -> Self {
@@ -602,21 +675,10 @@ impl<'a> FileInstaller<'a> {
         manifest: &Manifest,
         up: &mut Upgrade<'_>,
     ) -> Result<Obsolete, InstallError> {
-        let wanted: HashSet<String> = manifest
-            .files
-            .iter()
-            .map(|e| path_key(&self.dest.join(&e.path)))
-            .collect();
-        let mut prefix = path_key(&self.dest);
-        prefix.push('\\');
-
         let mut out = Obsolete::default();
         let mut n = 0usize;
-        for (key, path, last) in up.recorded.entries() {
-            let Some((size, crc)) = last else { continue };
-            if !key.starts_with(&prefix) || wanted.contains(key) {
-                continue;
-            }
+        for (path, size, crc) in obsolete_candidates(&self.dest, manifest, up.recorded) {
+            let path = &path;
             self.tick()?;
             match fs::symlink_metadata(path) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,

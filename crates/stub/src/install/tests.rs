@@ -2670,3 +2670,128 @@ fn 收尾_第一次安裝不受影響() {
     assert!(report.warnings.is_empty());
     assert!(backup_dirs(&s).is_empty());
 }
+
+// ---------- 060：升級前先查程式有沒有開著 ----------
+
+/// 開著 `p`。`share` 為 0 時不允許別人讀、寫、刪除或改名，Restart Manager 認得出這種開法；
+/// 為 1 時只允許別人讀。
+fn open_file(p: &Path, share: u32) -> fs::File {
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(share)
+        .open(p)
+        .unwrap()
+}
+
+/// 開著 `locked`，升級會回傳 `InUse`；放開之後什麼都沒變，再升級一次就成功。
+fn assert_in_use_changes_nothing(locked: impl Fn(&Setup) -> PathBuf) {
+    let s = ready_to_upgrade();
+    let before = look(&s);
+    let old_journal = journal_bytes(&s);
+    let handle = open_file(&locked(&s), 0);
+    match s.plain() {
+        Err(InstallError::InUse { apps }) => assert!(!apps.is_empty()),
+        other => panic!("應該回傳 InUse：{other:?}"),
+    }
+    drop(handle);
+    assert_eq!(look(&s), before);
+    assert_eq!(journal_bytes(&s), old_journal);
+    assert!(!s.marker());
+    assert!(backup_dirs(&s).is_empty());
+    s.plain().unwrap();
+    assert_current(&s, 2);
+}
+
+#[test]
+fn 升級_要取代的檔案開著_什麼都不動() {
+    assert_in_use_changes_nothing(|s| path_of(s, "app.exe"));
+}
+
+#[test]
+fn 升級_要搬走的舊檔開著_什麼都不動() {
+    assert_in_use_changes_nothing(|s| path_of(s, "sub/deep/c.dat"));
+}
+
+#[test]
+fn 升級_解除安裝程式開著_什麼都不動() {
+    assert_in_use_changes_nothing(|s| s.udir().join(UNINSTALL_EXE));
+}
+
+#[test]
+fn 升級_沒變的檔案開著_照常升級() {
+    let s = ready_to_upgrade();
+    let before = fs::read(path_of(&s, "a.txt")).unwrap();
+    let handle = open_file(&path_of(&s, "a.txt"), 1);
+    s.plain().unwrap();
+    assert_current(&s, 2);
+    drop(handle);
+    assert_eq!(fs::read(path_of(&s, "a.txt")).unwrap(), before);
+}
+
+#[test]
+fn 升級_使用者改過而留下的舊檔開著_照常升級() {
+    let s = ready_to_upgrade();
+    user_edits(&s);
+    let handle = open_file(&path_of(&s, "sub/deep/c.dat"), 0);
+    s.plain().unwrap();
+    drop(handle);
+    assert_eq!(
+        fs::read(path_of(&s, "sub/deep/c.dat")).unwrap(),
+        "使用者改過的內容".as_bytes()
+    );
+}
+
+#[test]
+fn 升級_問完才被鎖住_回滾乾淨() {
+    let s = ready_to_upgrade();
+    let old_journal = journal_bytes(&s);
+    let handle = open_file(&path_of(&s, "app.exe"), 0);
+    let hooks = Hooks {
+        skip_in_use_check: true,
+        ..Hooks::default()
+    };
+    assert!(matches!(s.go(&hooks), Err(InstallError::RolledBack { .. })));
+    drop(handle);
+    assert_aborted(&s, &old_journal, "此測試");
+    assert_eq!(
+        fs::read(path_of(&s, "app.exe")).unwrap(),
+        "MZ-fake-main".as_bytes()
+    );
+    assert_eq!(
+        fs::read(path_of(&s, "sub/b.txt")).unwrap(),
+        "bbb bbb bbb".as_bytes()
+    );
+    assert_eq!(
+        fs::read(path_of(&s, "d/e.txt")).unwrap(),
+        "最後一個".as_bytes()
+    );
+    s.plain().unwrap();
+    assert_current(&s, 3);
+}
+
+#[test]
+fn 升級要查的檔案_清單正確() {
+    let s = ready_to_upgrade();
+    user_edits(&s);
+    let prior = recognize_prior(&s.t.env, &journal_path(&s), APP_ID, &s.dir).unwrap();
+    let payload = payload::open(&s.exe).unwrap().unwrap();
+    let mut got = in_use_targets(&s.t.env, &s.dir, payload.manifest(), &prior);
+    let key = |p: &PathBuf| p.to_string_lossy().to_lowercase();
+    got.sort_by_key(key);
+    let mut want = vec![
+        path_of(&s, "app.exe"),
+        path_of(&s, "sub/b.txt"),
+        path_of(&s, "d/e.txt"),
+        s.udir().join(UNINSTALL_EXE),
+        s.udir().join(ICON_PNG),
+    ];
+    want.sort_by_key(key);
+    assert_eq!(got, want);
+}
+
+#[test]
+fn 第一次安裝_檔案開著也不查() {
+    let s = Setup::new();
+    let report = s.plain().unwrap();
+    assert_installed(&s, &report);
+}

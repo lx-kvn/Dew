@@ -524,6 +524,7 @@ fn outcome_of(
         InstallError::PreviousCleanupIncomplete { report } => {
             UiOutcome::InstallIncomplete(left_over(&report, None, install_dir))
         }
+        InstallError::InUse { apps } => UiOutcome::InstallInUse(apps),
         other => UiOutcome::InstallRolledBack(cause_of(&other)),
     };
     (outcome, None)
@@ -1309,6 +1310,21 @@ mod tests {
         assert_eq!(
             of(InstallError::AlreadyInstalled { version: None }),
             UiOutcome::AlreadyInstalled
+        );
+    }
+
+    #[test]
+    fn 程式開著對到正在執行頁() {
+        let dir = Path::new(r"C:\t\Foo");
+        assert_eq!(
+            outcome_of(
+                Err(InstallError::InUse {
+                    apps: vec!["Foo".into()]
+                }),
+                dir
+            )
+            .0,
+            UiOutcome::InstallInUse(vec!["Foo".into()])
         );
     }
 
