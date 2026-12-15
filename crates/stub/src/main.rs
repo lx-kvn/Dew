@@ -763,14 +763,13 @@ fn run_uninstall_ui(env: &Env, journal: &Path, say: &mut dyn FnMut(&str)) -> u8 
 /// 畫面要顯示的資料，全部從日誌和登錄表讀（只讀，不動手）。日誌讀不懂就不開畫面。
 fn uninstall_screen(env: &Env, journal_path: &Path) -> Result<Screen, String> {
     let runs = journal::read(journal_path).map_err(|e| e.to_string())?;
-    let [run] = runs.as_slice() else {
-        return Err(format!("紀錄裡有 {} 次安裝，只預期一次", runs.len()));
+    // 跟真的拆同一套規則（任務單 054）：名稱、版本、安裝目錄取最後一段。
+    let uninstall::Installed { runs, roots } =
+        uninstall::installed(env, &runs).map_err(|e| e.to_string())?;
+    let Some(run) = runs.last() else {
+        return Err("紀錄裡沒有裝好的安裝".into());
     };
-    if !run.committed {
-        return Err("上次安裝沒有完成".into());
-    }
     let dir = &run.begin.install_dir;
-    let roots = AllowedRoots::for_run(env, dir, &run.begin.app_id).map_err(|e| e.to_string())?;
     let key = roots.uninstall_key();
     let name = reg_string(&key, "DisplayName")
         .filter(|s| !s.trim().is_empty())

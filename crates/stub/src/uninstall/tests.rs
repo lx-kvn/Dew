@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::*;
 use crate::install::InstallError;
 use crate::install::tests::{Look, Setup, assert_installed, look};
+use crate::journal::{JournalWriter, RunBegin, RunScope};
 use crate::ops::registry;
 
 fn journal_of(s: &Setup) -> PathBuf {
@@ -228,15 +229,43 @@ fn rewrite(path: &Path, f: impl Fn(&mut Vec<Value>)) {
 #[test]
 fn 日誌不對_什麼都不動() {
     type Case = (&'static str, fn(&Setup) -> PathBuf);
-    let cases: [Case; 5] = [
-        ("兩個 run", |s| {
+    let cases: [Case; 8] = [
+        ("第二段沒 commit", |s| {
+            let mut w = next_run(s);
+            add_file(&mut w, &s.dir.join("new.txt"), b"2.0");
+            drop(w);
+            journal_of(s)
+        }),
+        ("第二段的安裝目錄不一樣", |s| {
+            let other = s.t.env.programs_dir.join("Other");
+            let w = JournalWriter::begin(
+                &journal_of(s),
+                RunBegin {
+                    install_dir: other,
+                    ..begin_info(s)
+                },
+            )
+            .unwrap();
+            w.commit().unwrap();
+            journal_of(s)
+        }),
+        ("第一段的安裝目錄被改成別的", |s| {
+            next_run(s).commit().unwrap();
             rewrite(&journal_of(s), |lines| {
-                let mut again = lines.clone();
-                for v in &mut again {
-                    v["run"] = "another-run".into();
-                }
-                lines.extend(again);
+                lines[0]["install_dir"] = s.t.env.programs_dir.join("Other").to_str().into();
             });
+            journal_of(s)
+        }),
+        ("第二段的 App ID 不一樣", |s| {
+            let w = JournalWriter::begin(
+                &journal_of(s),
+                RunBegin {
+                    app_id: "fedcba9876543210fedcba9876543210".into(),
+                    ..begin_info(s)
+                },
+            )
+            .unwrap();
+            w.commit().unwrap();
             journal_of(s)
         }),
         ("沒 commit", |s| {
@@ -339,9 +368,10 @@ fn 拆到一半停下_直接跑安裝檔_先收完再裝() {
 fn 接著拆沒拆乾淨_不裝() {
     let (s, _) = installed();
     // 拆到 DisplayName 拿掉為止（本體已經拆完，只剩入口的一部分），再把 uninstall.exe 鎖住。
-    let run = &journal::read(&journal_of(&s)).unwrap()[0];
+    let runs = journal::read(&journal_of(&s)).unwrap();
     let roots = AllowedRoots::for_run(&s.t.env, &s.dir, crate::install::tests::APP_ID).unwrap();
-    let (body, entry) = split(run, &roots);
+    let (body, entry) = split(&runs, &roots);
+    let (body, entry) = (&body[0], &entry[0]);
     let i = entry
         .ops
         .iter()
@@ -377,4 +407,238 @@ fn 接著拆沒拆乾淨_不裝() {
     assert!(journal_of(&s).exists());
     assert!(!s.marker());
     s.plain().unwrap();
+}
+
+// ---- 好幾段日誌（任務單 054）----
+// 第一段用真的安裝流程裝；後面的段照 ADR-0013 第 3 點的順序手寫（先記再動手），模擬升級。
+
+fn begin_info(s: &Setup) -> RunBegin {
+    RunBegin {
+        scope: RunScope::User,
+        app_id: crate::install::tests::APP_ID.into(),
+        app_version: "2.0".into(),
+        install_dir: s.dir.clone(),
+        install_dir_created: false,
+    }
+}
+
+/// 在已經裝好的日誌後面接一段。
+fn next_run(s: &Setup) -> JournalWriter {
+    JournalWriter::begin(&journal_of(s), begin_info(s)).unwrap()
+}
+
+fn add_file(w: &mut JournalWriter, p: &Path, data: &[u8]) {
+    w.record(&[Op::CreateFile {
+        path: p.into(),
+        size: data.len() as u64,
+        crc32: crc32fast::hash(data),
+    }])
+    .unwrap();
+    fs::write(p, data).unwrap();
+}
+
+fn backup_of(s: &Setup, w: &JournalWriter, n: u32) -> PathBuf {
+    s.dir
+        .join(crate::roots::backup_dir_name(w.run_id()))
+        .join(n.to_string())
+}
+
+/// 這段的備份資料夾還沒建的話：先記 `create_dir` 再建（ADR-0013），回滾時才會一起收掉。
+fn backup_dir(w: &mut JournalWriter, dir: &Path) {
+    if !dir.exists() {
+        w.record(&[Op::CreateDir { path: dir.into() }]).unwrap();
+        fs::create_dir(dir).unwrap();
+    }
+}
+
+/// 取代：記下來、原檔搬到備份、寫新的。
+fn replace_file(s: &Setup, w: &mut JournalWriter, p: &Path, n: u32, data: &[u8]) {
+    let backup = backup_of(s, w, n);
+    backup_dir(w, backup.parent().unwrap());
+    w.record(&[Op::ReplaceFile {
+        path: p.into(),
+        backup: backup.clone(),
+        size: data.len() as u64,
+        crc32: crc32fast::hash(data),
+    }])
+    .unwrap();
+    fs::rename(p, &backup).unwrap();
+    fs::write(p, data).unwrap();
+}
+
+/// 移除：記下來、原檔搬到備份。
+fn remove_file(s: &Setup, w: &mut JournalWriter, p: &Path, n: u32) {
+    let backup = backup_of(s, w, n);
+    backup_dir(w, backup.parent().unwrap());
+    w.record(&[Op::RemoveFile {
+        path: p.into(),
+        backup: backup.clone(),
+    }])
+    .unwrap();
+    fs::rename(p, &backup).unwrap();
+}
+
+/// commit，再模擬升級的收尾把這段的備份刪掉（真的收尾是 058、059 的事）。
+fn commit_and_drop_backups(s: &Setup, w: JournalWriter) {
+    let backups = s.dir.join(crate::roots::backup_dir_name(w.run_id()));
+    w.commit().unwrap();
+    if backups.exists() {
+        fs::remove_dir_all(backups).unwrap();
+    }
+}
+
+/// 裝好 1.0 → 升級成 2.0（取代 app.exe、移除 d\e.txt、新增 new.txt）→ 再升級一次失敗、
+/// 回滾完（abort）。回傳裝之前的樣子。
+fn three_runs() -> (Setup, Look) {
+    let (s, before) = installed();
+
+    let mut w = next_run(&s);
+    replace_file(&s, &mut w, &s.dir.join("app.exe"), 1, b"MZ-fake-main 2.0");
+    remove_file(&s, &mut w, &s.dir.join(r"d\e.txt"), 2);
+    add_file(&mut w, &s.dir.join("new.txt"), "2.0 才有".as_bytes());
+    commit_and_drop_backups(&s, w);
+
+    let mut w = next_run(&s);
+    let a = s.dir.join("a.txt");
+    replace_file(&s, &mut w, &a, 1, "3.0 沒裝成".as_bytes());
+    add_file(&mut w, &s.dir.join("three.txt"), b"3.0");
+    let runs = journal::read(&journal_of(&s)).unwrap();
+    let roots = AllowedRoots::for_run(&s.t.env, &s.dir, crate::install::tests::APP_ID).unwrap();
+    let rb = undo(&runs[2..], Mode::Rollback, &roots);
+    assert!(rb.is_clean(), "{rb:?}");
+    w.abort().unwrap();
+    assert_eq!(fs::read_to_string(&a).unwrap(), "第一個檔案");
+
+    let runs = journal::read(&journal_of(&s)).unwrap();
+    assert_eq!(runs.len(), 3);
+    assert!(runs[0].committed && runs[1].committed && runs[2].aborted);
+    (s, before)
+}
+
+#[test]
+fn 三段日誌_拆乾淨_跟裝之前一樣() {
+    let (s, before) = three_runs();
+    let r = go(&s).unwrap();
+    assert!(r.report.is_clean(), "{r:?}");
+    assert!(r.kept_files.is_empty() && r.kept_dirs.is_empty(), "{r:?}");
+    assert_gone(&s, &before);
+    // 回滾完的那段不算：它的項目一個都不該出現在報告裡。
+    let aborted_ops = r
+        .report
+        .items
+        .iter()
+        .filter(|i| matches!(&i.op, Op::CreateFile { path, .. } if path.ends_with("three.txt")))
+        .count();
+    assert_eq!(aborted_ops, 0);
+}
+
+#[test]
+fn 兩段日誌_改過的留_使用者自己的不碰_改過的只列一次() {
+    let (s, _) = installed();
+    let exe = s.dir.join("app.exe");
+    let mut w = next_run(&s);
+    replace_file(&s, &mut w, &exe, 1, b"MZ-fake-main 2.0");
+    commit_and_drop_backups(&s, w);
+    // 兩段都記了 app.exe；使用者又改過它，還自己放了一個檔案。
+    fs::write(&exe, "使用者改過").unwrap();
+    let mine = s.dir.join("mine.txt");
+    fs::write(&mine, "我的").unwrap();
+
+    let r = go(&s).unwrap();
+    assert_eq!(r.kept_files, std::slice::from_ref(&exe));
+    assert_eq!(r.kept_dirs, std::slice::from_ref(&s.dir));
+    assert_eq!(fs::read_to_string(&exe).unwrap(), "使用者改過");
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "我的");
+    let mut left: Vec<_> = fs::read_dir(&s.dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["app.exe", "mine.txt"]);
+    assert!(!s.udir().exists());
+    assert!(!registry::key_exists(&s.key()).unwrap());
+}
+
+#[test]
+fn 第二段才有的檔案開著_什麼都不動() {
+    let (s, before) = installed();
+    let mut w = next_run(&s);
+    let new = s.dir.join("new.exe");
+    add_file(&mut w, &new, b"MZ-new");
+    commit_and_drop_backups(&s, w);
+    let snap = look(&s);
+
+    let locked = lock(&new);
+    assert!(!in_use_now(&journal_of(&s)).is_empty(), "倒數前就該查到");
+    let err = go(&s).unwrap_err();
+    assert!(matches!(err, UninstallError::InUse(_)), "{err:?}");
+    drop(locked);
+    assert_eq!(look(&s), snap, "不該動任何東西");
+
+    go(&s).unwrap();
+    assert_gone(&s, &before);
+}
+
+#[test]
+fn 三段日誌_拆到一半停下_重跑會拆完() {
+    let n_ops: usize = {
+        let (s, _) = three_runs();
+        journal::read(&journal_of(&s))
+            .unwrap()
+            .iter()
+            .filter(|r| !r.aborted)
+            .map(|r| r.ops.len())
+            .sum()
+    };
+    for n in 0..=n_ops {
+        let (s, before) = three_runs();
+        let hooks = Hooks {
+            stop_after: Some(n),
+            ..Hooks::default()
+        };
+        uninstall_with(&s.t.env, &journal_of(&s), &hooks).unwrap_err();
+        go(&s).unwrap_or_else(|e| panic!("第 {n} 項之後停：{e:?}"));
+        assert_gone(&s, &before);
+    }
+}
+
+#[test]
+fn 好幾段都裝好_安裝檔照樣說裝過了() {
+    let (s, _) = three_runs();
+    let err = s.plain().unwrap_err();
+    assert!(
+        matches!(err, InstallError::AlreadyInstalled { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn 三段日誌_拆到只剩入口時停下_直接跑安裝檔_先收完再裝() {
+    let fresh = {
+        let (s, _) = installed();
+        look(&s)
+    };
+    let (s, _) = three_runs();
+    let total: usize = journal::read(&journal_of(&s))
+        .unwrap()
+        .iter()
+        .filter(|r| !r.aborted)
+        .map(|r| r.ops.len())
+        .sum();
+    // 只差最後一項：本體和機碼都拆了，設定裡已經看不到它。
+    uninstall_with(
+        &s.t.env,
+        &journal_of(&s),
+        &Hooks {
+            stop_after: Some(total - 1),
+            ..Hooks::default()
+        },
+    )
+    .unwrap_err();
+    assert!(!registry::key_exists(&s.key()).unwrap());
+    assert!(journal_of(&s).exists());
+
+    let report = s.plain().unwrap();
+    assert_installed(&s, &report);
+    assert_eq!(look(&s), fresh);
 }

@@ -128,7 +128,7 @@
 | [051](m4/051-version-compare.md) | 版本號比較 | 否 | DeepSeek | Opus | 完成 |
 | [052](m4/052-journal-new-ops.md) | 日誌新增 replace_file、remove_file、abort | 是 | Opus | — | 完成 |
 | [053](m4/053-undo-new-ops.md) | 倒著還原支援取代、移除檔案 | 是 | Opus | — | 完成 |
-| [054](m4/054-multi-run-uninstall.md) | 解除安裝、判斷「裝過沒」改成看多段日誌 | 是 | Opus | — | 待做 |
+| [054](m4/054-multi-run-uninstall.md) | 解除安裝、判斷「裝過沒」改成看多段日誌 | 是 | Opus | — | 完成 |
 | [055](m4/055-conflict-folder-name.md) | 清單和打包設定多一格「撞名時的名稱」 | 否 | DeepSeek | Opus | 完成 |
 | [056](m4/056-packager-conflict-field.md) | 打包工具放「撞名時的名稱」那一格 | 否 | DeepSeek | Opus＋使用者看實際視窗 | 待做（先給使用者挑放法） |
 | [057](m4/057-check-upgrade-kind.md) | 安裝檔開啟時判斷第一次、升級、重新安裝、降版 | 是 | Opus | — | 待做 |

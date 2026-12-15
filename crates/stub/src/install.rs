@@ -492,9 +492,13 @@ pub fn check(env: &Env, exe: &Path) -> Result<Check, InstallError> {
     })
 }
 
-/// 日誌是不是剛好一次已經 commit 的安裝。
+/// 日誌是不是一次裝好的安裝：跳過回滾完的段，至少剩一段，而且每一段都已經 commit（任務單 054）。
 fn is_finished_install(journal_path: &Path) -> bool {
-    matches!(journal::read(journal_path), Ok(runs) if runs.len() == 1 && runs[0].committed)
+    let Ok(runs) = journal::read(journal_path) else {
+        return false;
+    };
+    let mut live = journal::live_runs(&runs).peekable();
+    live.peek().is_some() && live.all(|r| r.committed)
 }
 
 fn install_with(

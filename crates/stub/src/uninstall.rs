@@ -14,6 +14,11 @@
 //! 重跑就會接著拆完。拆到入口、機碼拿掉之後才當掉的話，「設定 → 應用程式」找不到它，
 //! 由安裝檔處理：解除安裝資料夾裡有已 commit 的日誌、機碼不在 → 先呼叫這裡收完再裝。
 //! 改成兩段之後這條規則還是對的：機碼只會在本體拆完之後才消失。
+//!
+//! 好幾段日誌（任務單 054、ADR-0013）：升級、重裝、降版會在同一份日誌後面接新的段。
+//! 已經回滾完的段（`abort`）跳過，剩下的每一段都要已經 commit，而且是同一個程式
+//! 裝在同一個地方，不然當日誌壞掉、什麼都不動（[`installed`]）。拆的時候倒著退全部的段；
+//! 「本體」「入口」的分法照舊，只是涵蓋全部的段。
 
 use std::fmt;
 use std::fs;
@@ -22,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use crate::env::Env;
 use crate::journal::{self, JournalError, Op, Run};
-use crate::roots::{AllowedRoots, Reject};
+use crate::roots::{AllowedRoots, Reject, Rule};
 use crate::undo::{
     Mode, Outcome, Report, Why, remove_install_dir_if_ours, remove_uninstall_dir_if_empty, undo,
 };
@@ -103,13 +108,56 @@ pub fn in_use_now(journal_path: &Path) -> Vec<String> {
     let Ok(runs) = journal::read(journal_path) else {
         return Vec::new();
     };
-    let [run] = runs.as_slice() else {
-        return Vec::new();
-    };
-    if !run.committed {
+    let live: Vec<Run> = journal::live_runs(&runs).cloned().collect();
+    if live.is_empty() || live.iter().any(|r| !r.committed) {
         return Vec::new();
     }
-    in_use::who_uses(&files_to_check(run)).unwrap_or_default()
+    in_use::who_uses(&files_to_check(&live)).unwrap_or_default()
+}
+
+/// 日誌裡要拆的那幾段，和以最後一段建的允許的根（任務單 054）。
+pub struct Installed {
+    /// 跳過已經回滾完的段，照日誌順序，至少一段，每一段都已經 commit。
+    /// 安裝目錄是不是這次建的只看第一段；安裝目錄、名稱、版本以最後一段為準
+    /// （每一段都 commit 了，所以最後一段就是 `last_committed`）。
+    pub runs: Vec<Run>,
+    pub roots: AllowedRoots,
+}
+
+/// 從讀出來的日誌挑出要拆的段，並檢查它們是同一次安裝：同一個 App ID、同一個安裝目錄。
+/// 有一段沒 commit 就擋下來，那段要先由安裝檔照 ADR-0007 收。
+pub fn installed(env: &Env, runs: &[Run]) -> Result<Installed, UninstallError> {
+    let runs: Vec<Run> = journal::live_runs(runs).cloned().collect();
+    let Some(last) = runs.last() else {
+        return Err(UninstallError::Mismatch("紀錄裡沒有裝好的安裝".into()));
+    };
+    if runs.iter().any(|r| !r.committed) {
+        return Err(UninstallError::Mismatch(
+            "上次安裝沒有完成，請重新執行安裝檔，它會先收拾".into(),
+        ));
+    }
+    let roots = AllowedRoots::for_run(env, &last.begin.install_dir, &last.begin.app_id)
+        .map_err(UninstallError::Roots)?;
+    for (i, r) in runs.iter().enumerate() {
+        if r.begin.app_id != last.begin.app_id {
+            return Err(UninstallError::Mismatch(format!(
+                "第 {} 段的 App ID 跟最後一段不一樣",
+                i + 1
+            )));
+        }
+        // 比對用允許的根的正規化規則（不分大小寫）；順便擋路上的重新導向點。
+        roots
+            .check_is_install_dir(&r.begin.install_dir)
+            .map_err(|e| match e.rule {
+                Rule::OutsideRoots => UninstallError::Mismatch(format!(
+                    "第 {} 段的安裝目錄 {} 跟最後一段不一樣",
+                    i + 1,
+                    r.begin.install_dir.display()
+                )),
+                _ => UninstallError::Roots(e),
+            })?;
+    }
+    Ok(Installed { runs, roots })
 }
 
 /// 照 `journal` 解除安裝。`journal` 必須是這個程式的解除安裝資料夾裡的日誌。
@@ -122,7 +170,7 @@ fn uninstall_with(
     journal_path: &Path,
     hooks: &Hooks,
 ) -> Result<UninstallReport, UninstallError> {
-    // 1. 讀日誌：剛好一個 run，而且已經 commit。
+    // 1. 讀日誌：跳過回滾完的段，剩下的每一段都 commit 了，而且是同一次安裝。
     match fs::symlink_metadata(journal_path) {
         Ok(m) if m.is_file() => {}
         Ok(_) => {
@@ -137,23 +185,11 @@ fn uninstall_with(
         Err(e) => return Err(UninstallError::Journal(JournalError::Io(e))),
     }
     let runs = journal::read(journal_path).map_err(UninstallError::Journal)?;
-    if runs.len() != 1 {
-        return Err(UninstallError::Mismatch(format!(
-            "紀錄裡有 {} 次安裝，只預期一次",
-            runs.len()
-        )));
-    }
-    let run = &runs[0];
-    if !run.committed {
-        return Err(UninstallError::Mismatch(
-            "上次安裝沒有完成，請重新執行安裝檔，它會先收拾".into(),
-        ));
-    }
 
-    // 2、3. 允許的根；日誌必須就在這個程式的解除安裝資料夾裡（防止有人把 uninstall.exe
-    //       和一份改過的日誌搬到別的地方跑）。比對用允許的根的正規化規則，不分大小寫、擋重新導向點。
-    let roots = AllowedRoots::for_run(env, &run.begin.install_dir, &run.begin.app_id)
-        .map_err(UninstallError::Roots)?;
+    // 2、3. 允許的根（以最後一段為準）；日誌必須就在這個程式的解除安裝資料夾裡（防止有人把
+    //       uninstall.exe 和一份改過的日誌搬到別的地方跑）。比對用允許的根的正規化規則，
+    //       不分大小寫、擋重新導向點。
+    let Installed { runs, roots } = installed(env, &runs)?;
     roots
         .check_in_uninstall_dir(journal_path)
         .map_err(UninstallError::Roots)?;
@@ -174,7 +210,7 @@ fn uninstall_with(
     #[cfg(not(test))]
     let check = true;
     if check {
-        let files = files_to_check(run);
+        let files = files_to_check(&runs);
         if let Ok(names) = in_use::who_uses(&files)
             && !names.is_empty()
         {
@@ -183,38 +219,45 @@ fn uninstall_with(
     }
 
     // 5. 拆：先本體，本體乾淨了才拆入口。
-    let (body, entry) = split(run, &roots);
+    let (body, entry) = split(&runs, &roots);
     #[cfg(test)]
     if let Some(n) = hooks.stop_after {
-        // 實際的順序是 body 倒著、再 entry 倒著；取前 n 項，再排回日誌順序交給 undo（它會倒著做）。
-        let order: Vec<Op> = body
-            .ops
-            .iter()
-            .rev()
-            .chain(entry.ops.iter().rev())
-            .cloned()
-            .collect();
-        let mut partial = run.clone();
-        partial.ops = order.into_iter().take(n).rev().collect();
-        let _ = undo(&[partial], Mode::Uninstall, &roots);
+        // 實際的順序是 body 倒著（段倒著、段裡的項目也倒著）、再 entry 倒著；
+        // 照這個順序一項一項做前 n 項（還原要知道每一項是哪一段的）。
+        let order = body.iter().rev().chain(entry.iter().rev()).flat_map(|r| {
+            r.ops.iter().rev().map(move |op| Run {
+                ops: vec![op.clone()],
+                ..r.clone()
+            })
+        });
+        for one in order.take(n) {
+            let _ = undo(&[one], Mode::Uninstall, &roots);
+        }
         return Err(UninstallError::Cleanup("測試用的當機".into()));
     }
     let _ = hooks;
-    let mut report = undo(&[body], Mode::Uninstall, &roots);
+    let mut report = undo(&body, Mode::Uninstall, &roots);
     if report.is_clean() {
         report
             .items
-            .extend(undo(&[entry], Mode::Uninstall, &roots).items);
+            .extend(undo(&entry, Mode::Uninstall, &roots).items);
     }
 
     let mut kept_files = Vec::new();
     let mut kept_dirs = Vec::new();
+    // 好幾段都記了同一個檔案的話（後面的段取代前面的），留下時每一段都會回報一次：只列一次。
+    let push = |list: &mut Vec<PathBuf>, p: &PathBuf| {
+        if !list.contains(p) {
+            list.push(p.clone());
+        }
+    };
     for item in &report.items {
         match (&item.op, &item.outcome) {
-            (Op::CreateFile { path, .. }, Outcome::Kept(Why::Modified)) => {
-                kept_files.push(path.clone());
-            }
-            (Op::CreateDir { path }, Outcome::Kept(Why::NotEmpty)) => kept_dirs.push(path.clone()),
+            (
+                Op::CreateFile { path, .. } | Op::ReplaceFile { path, .. },
+                Outcome::Kept(Why::Modified),
+            ) => push(&mut kept_files, path),
+            (Op::CreateDir { path }, Outcome::Kept(Why::NotEmpty)) => push(&mut kept_dirs, path),
             _ => {}
         }
     }
@@ -227,15 +270,17 @@ fn uninstall_with(
         }));
     }
 
-    // 6. 收尾：刪日誌 → 安裝目錄（我們建的、而且空了）→ 解除安裝資料夾（空了）。
+    // 6. 收尾：刪日誌 → 安裝目錄（第一段建的、而且空了）→ 解除安裝資料夾（空了）。
+    //    「是不是我們建的」只看第一段：後面的段裝的時候目錄早就在了。
     fs::remove_file(journal_path)
         .map_err(|e| UninstallError::Cleanup(format!("刪解除安裝紀錄失敗：{e}")))?;
-    match remove_install_dir_if_ours(&run.begin, &roots) {
-        Outcome::Kept(Why::NotEmpty) => kept_dirs.push(run.begin.install_dir.clone()),
+    let first = &runs[0].begin;
+    match remove_install_dir_if_ours(first, &roots) {
+        Outcome::Kept(Why::NotEmpty) => push(&mut kept_dirs, &first.install_dir),
         o if o.is_problem() => {
             return Err(UninstallError::Cleanup(format!(
                 "安裝資料夾 {}：{o}",
-                run.begin.install_dir.display()
+                first.install_dir.display()
             )));
         }
         _ => {}
@@ -257,11 +302,11 @@ fn uninstall_with(
     })
 }
 
-/// 把一次安裝的項目分成「本體」和「入口」，各自照日誌順序。
+/// 把每一段的項目分成「本體」和「入口」，各自照日誌順序（段的順序也不變）。
 ///
 /// 入口是使用者拿來再解除安裝一次的東西：解除安裝資料夾裡的檔案（uninstall.exe）、
 /// 「設定 → 應用程式」的機碼（本身、它底下的、以及為了它才建的上層）。其他都是本體。
-fn split(run: &Run, roots: &AllowedRoots) -> (Run, Run) {
+fn split(runs: &[Run], roots: &AllowedRoots) -> (Vec<Run>, Vec<Run>) {
     let key = roots.uninstall_key().to_ascii_lowercase();
     let is_entry = |op: &Op| match op {
         Op::CreateFile { path, .. }
@@ -274,26 +319,28 @@ fn split(run: &Run, roots: &AllowedRoots) -> (Run, Run) {
         }
         Op::CreateShortcut { .. } => false,
     };
-    let mut body = run.clone();
-    let mut entry = run.clone();
-    body.ops.retain(|op| !is_entry(op));
-    entry.ops.retain(is_entry);
-    (body, entry)
+    let part = |keep: &dyn Fn(&Op) -> bool| -> Vec<Run> {
+        runs.iter()
+            .map(|r| Run {
+                ops: r.ops.iter().filter(|op| keep(op)).cloned().collect(),
+                ..r.clone()
+            })
+            .collect()
+    };
+    (part(&|op| !is_entry(op)), part(&is_entry))
 }
 
-/// 要問「有沒有程式開著」的檔案：日誌裡建的檔案，現在還在的全部。
+/// 要問「有沒有程式開著」的檔案：每一段日誌裡建的、取代的檔案，現在還在的全部（同一個只列一次）。
 /// 被改過、會留下的也要問：要比對內容才知道該不該留，別的程式獨佔開著的話連比對都打不開。
-fn files_to_check(run: &Run) -> Vec<PathBuf> {
-    run.ops
-        .iter()
-        .filter_map(|op| match op {
-            Op::CreateFile { path, .. } | Op::ReplaceFile { path, .. } => {
-                fs::symlink_metadata(path)
-                    .ok()
-                    .filter(|m| m.is_file())
-                    .map(|_| path.clone())
-            }
-            _ => None,
-        })
-        .collect()
+fn files_to_check(runs: &[Run]) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    for op in runs.iter().flat_map(|r| &r.ops) {
+        if let Op::CreateFile { path, .. } | Op::ReplaceFile { path, .. } = op
+            && !files.contains(path)
+            && fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        {
+            files.push(path.clone());
+        }
+    }
+    files
 }
