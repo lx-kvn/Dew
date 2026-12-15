@@ -12,3 +12,4 @@ pub mod self_delete;
 pub mod ui;
 pub mod undo;
 pub mod uninstall;
+pub mod version;

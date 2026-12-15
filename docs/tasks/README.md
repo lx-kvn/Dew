@@ -125,7 +125,7 @@
 
 | # | 標題 | 危險區 | 建議模型 | 審查 | 狀態 |
 |---|---|---|---|---|---|
-| [051](m4/051-version-compare.md) | 版本號比較 | 否 | DeepSeek | Opus | 待做 |
+| [051](m4/051-version-compare.md) | 版本號比較 | 否 | DeepSeek | Opus | 完成 |
 | [052](m4/052-journal-new-ops.md) | 日誌新增 replace_file、remove_file、abort | 是 | Opus | — | 待做 |
 | [053](m4/053-undo-new-ops.md) | 倒著還原支援取代、移除檔案 | 是 | Opus | — | 待做 |
 | [054](m4/054-multi-run-uninstall.md) | 解除安裝、判斷「裝過沒」改成看多段日誌 | 是 | Opus | — | 待做 |
