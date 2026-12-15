@@ -26,15 +26,15 @@ pub enum ConflictError {
 impl fmt::Display for ConflictError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NonAscii => write!(f, "只能用英文字母、數字和符號。"),
-            Self::BadChar => write!(f, r#"不能有這些字元：\ / : * ? " < > |"#),
-            Self::Trailing => write!(f, "結尾不能是空白或句點。"),
-            Self::Reserved => write!(f, "這是 Windows 保留的名稱，換一個。"),
-            Self::TooLong => write!(f, "名稱太長了。"),
+            Self::NonAscii => write!(f, "只能使用英文字母、數字和符號。"),
+            Self::BadChar => write!(f, r#"不能包含下列字元：\ / : * ? " < > |"#),
+            Self::Trailing => write!(f, "結尾不能是空格或句點。"),
+            Self::Reserved => write!(f, "這是 Windows 保留的名稱。"),
+            Self::TooLong => write!(f, "名稱過長。"),
             Self::SameAsFolder(name) => {
-                write!(f, "不能跟安裝資料夾「{name}」一樣。")
+                write!(f, "不能與安裝資料夾「{name}」相同。")
             }
-            Self::Rejected => write!(f, "這個名稱不能當資料夾名稱。"),
+            Self::Rejected => write!(f, "此名稱無法用作資料夾名稱。"),
         }
     }
 }
@@ -554,19 +554,15 @@ mod tests {
             (
                 "中文",
                 ConflictError::NonAscii,
-                "只能用英文字母、數字和符號。",
+                "只能使用英文字母、數字和符號。",
             ),
             (
                 "a/b",
                 ConflictError::BadChar,
-                r#"不能有這些字元：\ / : * ? " < > |"#,
+                r#"不能包含下列字元：\ / : * ? " < > |"#,
             ),
-            ("Haze.", ConflictError::Trailing, "結尾不能是空白或句點。"),
-            (
-                "CON",
-                ConflictError::Reserved,
-                "這是 Windows 保留的名稱，換一個。",
-            ),
+            ("Haze.", ConflictError::Trailing, "結尾不能是空格或句點。"),
+            ("CON", ConflictError::Reserved, "這是 Windows 保留的名稱。"),
         ] {
             f.set_conflict(name);
             assert_eq!(f.conflict_error(), Some(want), "{name:?}");
@@ -585,7 +581,7 @@ mod tests {
         );
         assert_eq!(
             f.conflict_error().unwrap().to_string(),
-            "不能跟安裝資料夾「Haze」一樣。"
+            "不能與安裝資料夾「Haze」相同。"
         );
         assert!(!f.can_make());
     }

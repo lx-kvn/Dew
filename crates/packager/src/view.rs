@@ -188,7 +188,7 @@ pub fn adv_toggle_rect() -> D2D_RECT_F {
     rect(FIELD_X - 4.0, 354.0, FIELD_X + 60.0, 378.0)
 }
 
-/// 展開後「撞名時改用的資料夾名稱」標籤的 y。
+/// 展開後「備用資料夾名稱」標籤的 y。
 pub fn adv_label_y() -> f32 {
     378.0
 }
@@ -1781,7 +1781,7 @@ impl App {
         if adv > 0.001 {
             let label_y = adv_label_y();
             draw_text(
-                "撞名時改用的資料夾名稱",
+                "備用資料夾名稱",
                 &fonts.label,
                 rect(FIELD_X, label_y, FIELD_R, label_y + 16.0),
                 alpha(t.sub, adv),
@@ -1809,7 +1809,7 @@ impl App {
                 ),
                 None => {
                     let hint = format!(
-                        "預設資料夾被別的程式佔用時改裝到這裡。\n留白就用「{}」。",
+                        "安裝資料夾已被其他程式使用時，改安裝到此資料夾。\n未填寫時使用「{}」。",
                         form.conflict_default()
                     );
                     draw_text(&hint, &fonts.hint, adv_hint_rect(), alpha(t.sub, adv));
