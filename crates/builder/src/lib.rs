@@ -22,6 +22,7 @@ use payload::{FileEntry, Manifest};
 pub use config::{BuildConfig, ConfigError};
 pub use error::BuildError;
 pub use id::{IdError, app_id_from, normalize_readable_id, suggest_readable_id};
+pub use name::check_folder_name;
 pub use name::folder_from_name;
 pub use scan::{Scan, ScanFile, default_output_name, exe_product_name, exe_version, scan};
 

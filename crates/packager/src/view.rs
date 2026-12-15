@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::form::Form;
 use crate::make::Built;
@@ -24,6 +24,8 @@ use crate::make::Built;
 /// 視窗內容的大小（DIP），照實驗 07。
 pub const W: f32 = 560.0;
 pub const H: f32 = 460.0;
+/// 填資料頁展開「進階」時多出來的高度。
+pub const ADV_EXTRA: f32 = 92.0;
 
 /// Tab 會走過的東西：系統的輸入框（第幾個），或自己畫的按鈕、開關、下拉。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,6 +48,8 @@ pub enum Hit {
     IconExe,
     /// 主程式下拉
     MainExe,
+    /// 「進階」開關
+    Advanced,
     Make,
     Reset,
     /// 在檔案總管中顯示做好的安裝檔
@@ -179,6 +183,32 @@ pub fn hint_rect() -> D2D_RECT_F {
     rect(FIELD_X, 258.0, FIELD_R, 290.0)
 }
 
+/// 「進階」的點擊範圍。
+pub fn adv_toggle_rect() -> D2D_RECT_F {
+    rect(FIELD_X - 4.0, 354.0, FIELD_X + 60.0, 378.0)
+}
+
+/// 展開後「撞名時改用的資料夾名稱」標籤的 y。
+pub fn adv_label_y() -> f32 {
+    378.0
+}
+
+/// 撞名時的名稱下面的提示或錯誤，最多兩行。
+pub fn adv_hint_rect() -> D2D_RECT_F {
+    rect(FIELD_X, 432.0, FIELD_R, 464.0)
+}
+
+/// 第五個（撞名時的名稱）系統輸入框的位置，在 `field_box(adv_label_y())` 裡面。
+pub fn adv_edit_rect() -> D2D_RECT_F {
+    let b = field_box(adv_label_y());
+    rect(b.left + 10.0, b.top + 6.0, b.right - 10.0, b.top + 24.0)
+}
+
+/// 填資料頁的內容高度：展開「進階」時 552，收起時 460。
+pub fn form_height(open: bool) -> f32 {
+    if open { H + ADV_EXTRA } else { H }
+}
+
 pub fn preview_rect() -> D2D_RECT_F {
     rect(48.0, 32.0, 144.0, 128.0)
 }
@@ -197,13 +227,21 @@ pub fn switch_track() -> D2D_RECT_F {
 }
 
 /// 填資料頁底下顯示資料夾名稱、檔案數和安裝到哪個資料夾名的地方（最多三行）。
-pub fn info_rect() -> D2D_RECT_F {
-    rect(124.0, 380.0, 400.0, 432.0)
+pub fn info_rect(dy: f32) -> D2D_RECT_F {
+    rect(124.0, 380.0 + dy, 400.0, 432.0 + dy)
 }
 
 /// 填資料頁的紅字（預覽失敗、拖進不能用的東西），在按鈕下面。
-pub fn form_error_rect() -> D2D_RECT_F {
-    rect(32.0, 434.0, W - 32.0, 456.0)
+pub fn form_error_rect(dy: f32) -> D2D_RECT_F {
+    rect(32.0, 434.0 + dy, W - 32.0, 456.0 + dy)
+}
+
+pub fn reset_rect(dy: f32) -> D2D_RECT_F {
+    rect(32.0, 398.0 + dy, 112.0, 430.0 + dy)
+}
+
+pub fn make_rect(dy: f32) -> D2D_RECT_F {
+    rect(412.0, 398.0 + dy, W - 32.0, 430.0 + dy)
 }
 
 /// 估一行字多寬（DIP）：中文字 13、半形 7。版面不用碰 DirectWrite，單元測試也能算。
@@ -377,22 +415,31 @@ pub fn fail_layout(lines: usize) -> FailLayout {
     }
 }
 
-/// 這一頁上所有可以點的東西。完成頁有沒有提醒會影響位置，所以要告訴它。
-fn layout_with(page: Page, note_lines: usize, fail_lines: usize) -> Vec<(Hit, D2D_RECT_F)> {
+/// 這一頁上所有可以點的東西。完成頁有沒有提醒會影響位置，填資料頁展開「進階」也會，所以要告訴它。
+fn layout_with(
+    page: Page,
+    note_lines: usize,
+    fail_lines: usize,
+    adv_open: bool,
+) -> Vec<(Hit, D2D_RECT_F)> {
     match page {
         Page::Empty => {
             let (config, folder) = empty_buttons();
             vec![(Hit::PickConfig, config), (Hit::PickFolder, folder)]
         }
         Page::Loading | Page::Working => Vec::new(),
-        Page::Form => vec![
-            (Hit::Round, switch_row()),
-            (Hit::IconPng, rect(32.0, 196.0, 160.0, 224.0)),
-            (Hit::IconExe, rect(32.0, 230.0, 160.0, 258.0)),
-            (Hit::MainExe, field_box(MAIN_Y)),
-            (Hit::Reset, rect(32.0, 398.0, 112.0, 430.0)),
-            (Hit::Make, rect(412.0, 398.0, W - 32.0, 430.0)),
-        ],
+        Page::Form => {
+            let dy = if adv_open { ADV_EXTRA } else { 0.0 };
+            vec![
+                (Hit::Round, switch_row()),
+                (Hit::IconPng, rect(32.0, 196.0, 160.0, 224.0)),
+                (Hit::IconExe, rect(32.0, 230.0, 160.0, 258.0)),
+                (Hit::MainExe, field_box(MAIN_Y)),
+                (Hit::Advanced, adv_toggle_rect()),
+                (Hit::Reset, reset_rect(dy)),
+                (Hit::Make, make_rect(dy)),
+            ]
+        }
         Page::Done => {
             let d = done_layout(note_lines);
             vec![(Hit::Again, d.again), (Hit::Reveal, d.reveal)]
@@ -423,6 +470,11 @@ pub const DONE_POP_END: f32 = 0.8;
 /// 完成頁的勾：圓直徑，圓心離圖示右下角往內多遠。
 const BADGE_D: f32 = 28.0;
 const BADGE_INSET: f32 = 6.0;
+/// 「進階」展開、收起的彈簧（不做高度動畫）。
+const ADV_RESPONSE: f32 = 0.25;
+const ADV_DAMPING: f32 = 1.0;
+/// 跟 `Spring::run` 一樣的停下來門檻。
+const ADV_EPS: f32 = 0.002;
 
 /// 接場動畫在某個時間點的樣子。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -534,6 +586,12 @@ pub struct App {
     pub focus_field: Option<usize>,
     /// 用鍵盤（Tab）移到哪個自己畫的元件上；只有 Tab 會設，滑鼠點了就清掉，所以有值才畫焦點框
     pub kfocus: Option<Hit>,
+    /// 「進階」展開了嗎
+    pub adv_open: bool,
+    /// 「進階」動畫開始時的進度（0～1）
+    adv_from: f32,
+    /// 「進階」動畫經過的時間（秒）；`None` 就是已經停了
+    adv_t: Option<f32>,
     /// 按住開關時圓鈕拉長的程度（0～1）
     lift: Spring,
     /// 開關的圓鈕位置（0～1）
@@ -581,6 +639,9 @@ impl App {
             form: None,
             focus_field: None,
             kfocus: None,
+            adv_open: false,
+            adv_from: 0.0,
+            adv_t: None,
             lift: Spring::new(0.0, 0.15, 1.0),
             knob: Spring::new(0.0, 0.25, 1.0),
             last_tick: None,
@@ -621,7 +682,7 @@ impl App {
     /// 這一頁現在可以點的東西和位置（完成頁有沒有提醒會影響位置）。
     pub fn layout(&self) -> Vec<(Hit, D2D_RECT_F)> {
         let (note, msg) = self.text_lines();
-        layout_with(self.page, note, msg)
+        layout_with(self.page, note, msg, self.adv_open)
     }
 
     /// 完成頁提醒、失敗頁訊息各排幾行（版面和畫畫都用這個）。
@@ -642,7 +703,10 @@ impl App {
             Page::Empty => btns(&[Hit::PickConfig, Hit::PickFolder]),
             Page::Form => {
                 let mut v: Vec<Stop> = (0..FIELDS.len()).map(Stop::Edit).collect();
-                v.extend(btns(&[Hit::MainExe, Hit::Round, Hit::Make]));
+                if self.adv_open {
+                    v.push(Stop::Edit(FIELDS.len()));
+                }
+                v.extend(btns(&[Hit::MainExe, Hit::Advanced, Hit::Round, Hit::Make]));
                 v
             }
             Page::Done => btns(&[Hit::Again, Hit::Reveal]),
@@ -724,6 +788,8 @@ impl App {
         self.lift = Spring::new(0.0, 0.15, 1.0);
         // 動畫還在播就換頁：直接停
         self.done_t = None;
+        self.adv_t = None;
+        self.adv_from = if self.adv_open { 1.0 } else { 0.0 };
     }
 
     /// 開始背景掃描，畫面換成「正在讀取…」。
@@ -731,6 +797,7 @@ impl App {
         self.page = Page::Loading;
         self.loading_name = name;
         self.error = None;
+        self.adv_open = false;
         self.leave_page();
         self.focus_field = None;
     }
@@ -740,6 +807,10 @@ impl App {
         match loaded.result {
             Ok((scan, config)) => {
                 let form = Form::new(&scan, config.as_ref().map(|(_, c)| c));
+                let adv_open = config
+                    .as_ref()
+                    .and_then(|(_, c)| c.conflict_folder_name.as_deref())
+                    .is_some_and(|name| !name.trim().is_empty());
                 let on = if form.round_icon { 1.0 } else { 0.0 };
                 self.knob = Spring::new(on, 0.25, 1.0);
                 self.form = Some(form);
@@ -748,6 +819,9 @@ impl App {
                 self.page = Page::Form;
                 self.error = None;
                 self.pending = None;
+                self.adv_open = adv_open;
+                self.adv_from = if adv_open { 1.0 } else { 0.0 };
+                self.adv_t = None;
                 self.leave_page();
                 // 舊的預覽不能留到新的資料夾上
                 self.preview = Preview::Pending;
@@ -770,6 +844,9 @@ impl App {
         self.built = None;
         self.fail = None;
         self.focus_field = None;
+        self.adv_open = false;
+        self.adv_from = 0.0;
+        self.adv_t = None;
         // 讓還在算的預覽回來時被丟掉
         self.preview_gen += 1;
     }
@@ -798,7 +875,8 @@ impl App {
             0 => f.name.clone(),
             1 => f.version.clone(),
             2 => f.publisher.clone(),
-            _ => f.id.text.clone(),
+            3 => f.id.text.clone(),
+            _ => f.conflict_text().to_string(),
         }
     }
 
@@ -816,7 +894,8 @@ impl App {
             0 => f.set_name(text),
             1 => f.version = text.to_string(),
             2 => f.set_publisher(text),
-            _ => f.id.user_edit(text),
+            3 => f.id.user_edit(text),
+            _ => f.set_conflict(text),
         }
         f.id.text != before && i != 3
     }
@@ -871,6 +950,32 @@ impl App {
         }
     }
 
+    /// 「進階」現在轉到哪、淡到哪（0～1）。用同一組 `spring_0_to_1`，從現在的位置追到目標。
+    fn adv_progress(&self) -> f32 {
+        let target = if self.adv_open { 1.0 } else { 0.0 };
+        match self.adv_t {
+            Some(t) => {
+                let s = spring_0_to_1(t, ADV_RESPONSE, ADV_DAMPING).clamp(0.0, 1.0);
+                self.adv_from + (target - self.adv_from) * s
+            }
+            None => target,
+        }
+    }
+
+    /// 點「進階」（或鍵盤按空白鍵、Enter）：切換展開。
+    pub fn toggle_advanced(&mut self) {
+        let current = self.adv_progress();
+        self.adv_open = !self.adv_open;
+        self.adv_from = current;
+        self.kick();
+        if self.reduced {
+            self.adv_t = None;
+            self.adv_from = if self.adv_open { 1.0 } else { 0.0 };
+        } else {
+            self.adv_t = Some(0.0);
+        }
+    }
+
     /// 開關按下去（或鍵盤按空白鍵）：換圓角，圓鈕開始動。
     pub fn toggle_round(&mut self) {
         let Some(f) = self.form.as_mut() else { return };
@@ -893,7 +998,7 @@ impl App {
 
     /// 要不要一格一格推動畫。
     pub fn animating(&self) -> bool {
-        self.moving
+        self.moving || self.adv_t.is_some()
     }
 
     pub fn use_exe_icon(&mut self) {
@@ -934,6 +1039,15 @@ impl App {
     fn step_dt(&mut self, dt: f32, now: Instant) {
         let mut moving = self.knob.run(dt, 0.002, self.reduced);
         moving |= self.lift.run(dt, 0.002, self.reduced);
+        if let Some(t) = self.adv_t {
+            if self.reduced || 1.0 - spring_0_to_1(t + dt, ADV_RESPONSE, ADV_DAMPING) < ADV_EPS {
+                self.adv_t = None;
+                self.adv_from = if self.adv_open { 1.0 } else { 0.0 };
+            } else {
+                self.adv_t = Some(t + dt);
+                moving = true;
+            }
+        }
         if self.page == Page::Done
             && let Some(t) = self.done_t
         {
@@ -1456,6 +1570,7 @@ impl App {
             radiusX: radius,
             radiusY: radius,
         };
+        let alpha = |c: D2D1_COLOR_F, a: f32| D2D1_COLOR_F { a, ..c };
 
         // 圖示預覽（沒算好之前先留空）
         self.draw_icon(g, preview_rect(), &t);
@@ -1619,9 +1734,97 @@ impl App {
             t.sub,
         );
 
+        // 「進階」和展開後的撞名時的名稱
+        let adv = self.adv_progress().clamp(0.0, 1.0);
+        let conflict_error = form.conflict_error();
+        let toggle_color = if !self.adv_open && conflict_error.is_some() {
+            t.red
+        } else {
+            t.sub
+        };
+        let arrow_rect = rect(FIELD_X, 354.0, FIELD_X + 12.0, 378.0);
+        let arrow_center = Vector2 {
+            X: (arrow_rect.left + arrow_rect.right) / 2.0,
+            Y: (arrow_rect.top + arrow_rect.bottom) / 2.0,
+        };
+        let mut old = Matrix3x2::identity();
+        // SAFETY: 一般 COM 呼叫；箭頭畫完把轉換改回來
+        unsafe {
+            rt.GetTransform(&mut old);
+            rt.SetTransform(
+                // D2D 的旋轉吃「度」不是弧度
+                &(Matrix3x2::rotation_around(adv * 90.0, arrow_center) * old),
+            );
+        }
+        draw_text("›", &fonts.body, arrow_rect, toggle_color);
+        // SAFETY: 一般 COM 呼叫
+        unsafe {
+            rt.SetTransform(&old);
+        }
+        draw_text(
+            "進階",
+            &fonts.field,
+            rect(FIELD_X + 18.0, 354.0, FIELD_X + 60.0, 378.0),
+            toggle_color,
+        );
+        if self.kfocus == Some(Hit::Advanced) {
+            let r = adv_toggle_rect();
+            // SAFETY: 一般 COM 呼叫
+            unsafe {
+                rt.DrawRoundedRectangle(
+                    &rounded(
+                        rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
+                        9.0,
+                    ),
+                    color(t.accent),
+                    2.0,
+                    None,
+                );
+            }
+        }
+        if adv > 0.001 {
+            let label_y = adv_label_y();
+            draw_text(
+                "撞名時改用的資料夾名稱",
+                &fonts.label,
+                rect(FIELD_X, label_y, FIELD_R, label_y + 16.0),
+                alpha(t.sub, adv),
+            );
+            let bx = rounded(field_box(label_y), 6.0);
+            let focus = self.focus_field == Some(4);
+            let (edge, width) = if conflict_error.is_some() {
+                (t.red, 1.5)
+            } else if focus {
+                (t.accent, 2.0)
+            } else {
+                (t.box_border, 1.0)
+            };
+            // SAFETY: 一般 COM 呼叫
+            unsafe {
+                rt.FillRoundedRectangle(&bx, color(alpha(t.box_bg, adv)));
+                rt.DrawRoundedRectangle(&bx, color(alpha(edge, adv)), width, None);
+            }
+            match &conflict_error {
+                Some(e) => draw_text(
+                    &e.to_string(),
+                    &fonts.hint,
+                    adv_hint_rect(),
+                    alpha(t.red, adv),
+                ),
+                None => {
+                    let hint = format!(
+                        "預設資料夾被別的程式佔用時改裝到這裡。\n留白就用「{}」。",
+                        form.conflict_default()
+                    );
+                    draw_text(&hint, &fonts.hint, adv_hint_rect(), alpha(t.sub, adv));
+                }
+            }
+        }
+
         // 底下：重選、資料夾資訊、製作
+        let dy = if self.adv_open { ADV_EXTRA } else { 0.0 };
         let (folder, stats) = self.source_lines();
-        let info = info_rect();
+        let info = info_rect(dy);
         let info_w = info.right - info.left;
         draw_text(
             &folder,
@@ -1655,7 +1858,7 @@ impl App {
             _ => None,
         });
         if let Some(e) = error {
-            draw_text(&e, &fonts.error, form_error_rect(), t.red);
+            draw_text(&e, &fonts.error, form_error_rect(dy), t.red);
         }
     }
 }
@@ -1799,9 +2002,9 @@ impl Fonts {
 mod tests {
     use super::*;
 
-    /// 沒有提醒時這一頁的按鈕。
+    /// 沒有提醒、進階收起時這一頁的按鈕。
     fn layout(page: Page) -> Vec<(Hit, D2D_RECT_F)> {
-        layout_with(page, 0, 1)
+        layout_with(page, 0, 1, false)
     }
 
     fn overlap(a: &D2D_RECT_F, b: &D2D_RECT_F) -> bool {
@@ -1890,8 +2093,8 @@ mod tests {
         }
         all.push(("預覽".into(), preview_rect()));
         all.push(("提示".into(), hint_rect()));
-        all.push(("資料夾資訊".into(), info_rect()));
-        all.push(("紅字".into(), form_error_rect()));
+        all.push(("資料夾資訊".into(), info_rect(0.0)));
+        all.push(("紅字".into(), form_error_rect(0.0)));
         for (name, r) in &all {
             assert!(
                 r.left >= window.left
@@ -2145,7 +2348,7 @@ mod tests {
         let dw: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.unwrap();
         let fonts = Fonts::new(&dw).unwrap();
-        let w = info_rect().right - info_rect().left;
+        let w = info_rect(0.0).right - info_rect(0.0).left;
         assert!(fonts.fits_one_line("5 個檔案，共 1.0 MB　安裝到「Haze」", &fonts.hint, w));
         let long = format!(
             "5 個檔案，共 1.0 MB　安裝到「{}」",
@@ -2209,6 +2412,21 @@ mod tests {
                 Stop::Edit(2),
                 Stop::Edit(3),
                 Stop::Btn(Hit::MainExe),
+                Stop::Btn(Hit::Advanced),
+                Stop::Btn(Hit::Round),
+            ]
+        );
+        app.adv_open = true;
+        assert_eq!(
+            app.tab_stops(),
+            vec![
+                Stop::Edit(0),
+                Stop::Edit(1),
+                Stop::Edit(2),
+                Stop::Edit(3),
+                Stop::Edit(4),
+                Stop::Btn(Hit::MainExe),
+                Stop::Btn(Hit::Advanced),
                 Stop::Btn(Hit::Round),
             ]
         );
@@ -2419,5 +2637,205 @@ mod tests {
         assert_eq!(app.primary(), Some(Hit::Reveal));
         app.page = Page::Failed;
         assert_eq!(app.primary(), Some(Hit::Back));
+    }
+
+    fn assert_rect(r: D2D_RECT_F, want: [f32; 4]) {
+        assert_eq!(
+            (r.left, r.top, r.right, r.bottom),
+            (want[0], want[1], want[2], want[3])
+        );
+    }
+
+    fn hit_rect(hits: &[(Hit, D2D_RECT_F)], hit: Hit) -> D2D_RECT_F {
+        hits.iter().find(|(h, _)| *h == hit).unwrap().1
+    }
+
+    #[test]
+    fn 進階_收起和展開的版面() {
+        assert_eq!(form_height(false), 460.0);
+        assert_eq!(form_height(true), 552.0);
+        // 收起時底下那排跟原本一樣
+        let closed = layout_with(Page::Form, 0, 1, false);
+        assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 398.0, 112.0, 430.0]);
+        assert_rect(
+            hit_rect(&closed, Hit::Make),
+            [412.0, 398.0, W - 32.0, 430.0],
+        );
+        assert_rect(info_rect(0.0), [124.0, 380.0, 400.0, 432.0]);
+        assert_rect(form_error_rect(0.0), [32.0, 434.0, W - 32.0, 456.0]);
+        assert_rect(
+            adv_toggle_rect(),
+            [FIELD_X - 4.0, 354.0, FIELD_X + 60.0, 378.0],
+        );
+        // 展開時都往下 92
+        let open = layout_with(Page::Form, 0, 1, true);
+        assert_rect(
+            hit_rect(&open, Hit::Reset),
+            [32.0, 398.0 + ADV_EXTRA, 112.0, 430.0 + ADV_EXTRA],
+        );
+        assert_rect(
+            hit_rect(&open, Hit::Make),
+            [412.0, 398.0 + ADV_EXTRA, W - 32.0, 430.0 + ADV_EXTRA],
+        );
+        assert_rect(
+            info_rect(ADV_EXTRA),
+            [124.0, 380.0 + ADV_EXTRA, 400.0, 432.0 + ADV_EXTRA],
+        );
+        assert_rect(
+            form_error_rect(ADV_EXTRA),
+            [32.0, 434.0 + ADV_EXTRA, W - 32.0, 456.0 + ADV_EXTRA],
+        );
+        // 新的一區在框裡面，而且跟底下那排不重疊
+        let window = rect(0.0, 0.0, W, form_height(true));
+        let label_y = adv_label_y();
+        for (name, r) in [
+            ("開關", adv_toggle_rect()),
+            ("標籤", rect(FIELD_X, label_y, FIELD_R, label_y + 16.0)),
+            ("框", field_box(label_y)),
+            ("提示", adv_hint_rect()),
+            ("資訊", info_rect(ADV_EXTRA)),
+            ("紅字", form_error_rect(ADV_EXTRA)),
+            ("換資料夾", hit_rect(&open, Hit::Reset)),
+            ("製作", hit_rect(&open, Hit::Make)),
+        ] {
+            assert!(
+                r.left >= window.left
+                    && r.right <= window.right
+                    && r.top >= window.top
+                    && r.bottom <= window.bottom,
+                "{name} 超出展開後的視窗"
+            );
+        }
+        let e = adv_edit_rect();
+        let b = field_box(adv_label_y());
+        assert!(e.left >= b.left && e.right <= b.right);
+        assert!(e.top >= b.top && e.bottom <= b.bottom);
+        assert_eq!(e.bottom - e.top, 18.0);
+    }
+
+    #[test]
+    fn 點進階會切換展開() {
+        let mut app = app_with_form();
+        let r = adv_toggle_rect();
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        app.mouse_down(cx, cy);
+        assert_eq!(app.mouse_up(cx, cy), Some(Hit::Advanced));
+        app.toggle_advanced();
+        assert!(app.adv_open);
+        assert_rect(
+            hit_rect(&app.layout(), Hit::Make),
+            [412.0, 398.0 + ADV_EXTRA, W - 32.0, 430.0 + ADV_EXTRA],
+        );
+        app.mouse_down(cx, cy);
+        assert_eq!(app.mouse_up(cx, cy), Some(Hit::Advanced));
+        app.toggle_advanced();
+        assert!(!app.adv_open);
+        assert_rect(
+            hit_rect(&app.layout(), Hit::Make),
+            [412.0, 398.0, W - 32.0, 430.0],
+        );
+    }
+
+    #[test]
+    fn 有撞名錯誤時製作按不了() {
+        let mut app = app_with_form();
+        {
+            let f = app.form.as_mut().unwrap();
+            f.version = "1.0".into();
+            f.id.user_edit("com.x.app");
+        }
+        assert!(app.enabled(Hit::Make));
+        let f = app.form.as_mut().unwrap();
+        f.set_conflict("a/b");
+        assert!(f.conflict_error().is_some());
+        assert!(!app.enabled(Hit::Make));
+        assert!(app.prepare_make().is_none());
+        for open in [false, true] {
+            app.adv_open = open;
+            let r = hit_rect(&app.layout(), Hit::Make);
+            let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            assert_eq!(app.hit(cx, cy), None);
+        }
+    }
+
+    #[test]
+    fn 進階動畫會播完停下來_中途反轉不跳() {
+        let mut app = app_with_form();
+        let t0 = Instant::now();
+        app.toggle_advanced();
+        assert!(app.adv_open);
+        assert!(app.animating());
+        let mut frames = 0;
+        for _ in 0..5 {
+            app.step_dt(1.0 / 60.0, t0);
+            frames += 1;
+        }
+        let half = app.adv_progress();
+        assert!(half > 0.0 && half < 1.0, "{half}");
+        // 轉到一半再點：從現在的角度往回轉，不跳
+        app.toggle_advanced();
+        assert!(!app.adv_open);
+        assert!((app.adv_progress() - half).abs() < 1e-5);
+        while app.animating() && frames < 600 {
+            app.step_dt(1.0 / 60.0, t0);
+            frames += 1;
+        }
+        assert!(!app.animating());
+        assert_eq!(app.adv_progress(), 0.0);
+        // 再展開，播完停下來
+        app.toggle_advanced();
+        while app.animating() && frames < 1200 {
+            app.step_dt(1.0 / 60.0, t0);
+            frames += 1;
+        }
+        assert!(!app.animating());
+        assert_eq!(app.adv_progress(), 1.0);
+    }
+
+    #[test]
+    fn 設定檔有撞名時的名稱就一開始展開() {
+        use builder::ScanFile;
+        let scan = builder::Scan {
+            source: PathBuf::from("Nope").join("app"),
+            files: vec![ScanFile {
+                path: "App.exe".into(),
+                size: 1,
+            }],
+            total_bytes: 1,
+            exes: vec!["App.exe".into()],
+        };
+        let cfg = |conflict: Option<&str>| builder::BuildConfig {
+            readable_id: "com.x.app".into(),
+            name: "App".into(),
+            publisher: String::new(),
+            copyright: String::new(),
+            folder_name: "App".into(),
+            conflict_folder_name: conflict.map(str::to_string),
+            main_exe: "App.exe".into(),
+            icon: IconSource::None,
+            round_icon: false,
+            source: PathBuf::from("Nope").join("app"),
+        };
+        let mut app = App::new(96.0, false);
+        app.finish_loading(Loaded {
+            result: Ok((
+                scan.clone(),
+                Some((PathBuf::from("a.dew.json"), cfg(Some("App 2")))),
+            )),
+        });
+        assert!(app.adv_open);
+        assert_eq!(app.adv_progress(), 1.0);
+        assert_eq!(app.field_text(4), "App 2");
+        app.reset();
+        assert!(!app.adv_open);
+        app.finish_loading(Loaded {
+            result: Ok((scan.clone(), Some((PathBuf::from("a.dew.json"), cfg(None))))),
+        });
+        assert!(!app.adv_open);
+        assert_eq!(app.adv_progress(), 0.0);
+        app.finish_loading(Loaded {
+            result: Ok((scan, None)),
+        });
+        assert!(!app.adv_open);
     }
 }

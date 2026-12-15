@@ -29,8 +29,8 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 use crate::dialog;
 use crate::make;
 use crate::view::{
-    App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop, W, edit_rect,
-    field_box,
+    App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop, W,
+    adv_edit_rect, edit_rect, field_box, form_height,
 };
 use ui::color::{DARK, LIGHT};
 use ui::image;
@@ -50,9 +50,11 @@ const WM_PROGRESS: u32 = WM_APP + 3;
 const WM_BUILT: u32 = WM_APP + 4;
 /// 動畫中一格從開始算起，最多花多久處理訊息（ms）。照空殼的做法：剩下的留到下一格。
 const MSG_BUDGET_MS: f64 = 2.5;
-/// 打字欄位的控制項 ID 從這個開始（名稱、版本、發行者、可讀 ID）。
+/// 打字欄位的控制項 ID 從這個開始（名稱、版本、發行者、可讀 ID、撞名時的名稱）。
 const EDIT_ID: usize = 100;
-const EDIT_COUNT: usize = 4;
+const EDIT_COUNT: usize = 5;
+/// 原本就有的四個欄位數量；第五個（撞名時的名稱）只在展開「進階」時出現。
+const BASE_EDIT_COUNT: usize = 4;
 
 /// 背景執行緒把結果放這裡，再用 `PostMessageW` 叫視窗來拿。
 /// 讀取中不收新的東西，所以同時最多只有一份。
@@ -174,6 +176,7 @@ fn begin(hwnd: HWND, path: PathBuf) {
     if with_app(|a| a.start_loading(name)).is_none() {
         return;
     }
+    fit_window(hwnd);
     place_edits(hwnd);
     invalidate(hwnd);
     let hwnd_raw = hwnd.0 as usize;
@@ -385,10 +388,11 @@ fn edit_text(e: HWND) -> String {
     }
 }
 
-/// 輸入框只在填資料頁出現，位置對齊自己畫的框；DPI 變了字型也跟著換。
-/// 藏起有焦點的輸入框之前先把焦點移走，不然會留著焦點框。
+/// 輸入框只在填資料頁出現，位置對齊自己畫的框；第 5 個（撞名時的名稱）只在展開「進階」時出現。
+/// DPI 變了字型也跟著換。藏起有焦點的輸入框之前先把焦點移走，不然會留著焦點框。
 fn place_edits(hwnd: HWND) {
-    let Some((dpi, show)) = with_app(|a| (a.dpi, a.page == Page::Form)) else {
+    let Some((dpi, on_form, adv_open)) = with_app(|a| (a.dpi, a.page == Page::Form, a.adv_open))
+    else {
         return;
     };
     let Some((edits, family, font_dpi)) = with_res(|r| (r.edits, r.fonts.family, r.font_dpi))
@@ -415,7 +419,12 @@ fn place_edits(hwnd: HWND) {
     }
     let px = |v: f32| (v * dpi / 96.0).round() as i32;
     for (i, e) in edits.iter().enumerate() {
-        let r = edit_rect(i);
+        let show = on_form && (i < BASE_EDIT_COUNT || adv_open);
+        let r = if i < BASE_EDIT_COUNT {
+            edit_rect(i)
+        } else {
+            adv_edit_rect()
+        };
         // SAFETY: e 是本視窗的子視窗；先移走焦點再藏起來
         unsafe {
             if !show && GetFocus() == *e {
@@ -469,6 +478,7 @@ fn make_installer(hwnd: HWND) {
     };
     let out = std::path::absolute(&out).unwrap_or(out);
     with_app(|a| a.begin_build(req.config.clone(), req.version.clone()));
+    fit_window(hwnd);
     // 輸入框要藏起來（有焦點的先移走）
     place_edits(hwnd);
     invalidate(hwnd);
@@ -554,9 +564,15 @@ fn do_action(hwnd: HWND, hit: Hit) {
             request_preview(hwnd);
         }
         Hit::MainExe => pick_main(hwnd),
+        Hit::Advanced => {
+            with_app(|a| a.toggle_advanced());
+            fit_window(hwnd);
+            place_edits(hwnd);
+        }
         Hit::Make => make_installer(hwnd),
         Hit::Reset | Hit::Again => {
             with_app(|a| a.reset());
+            fit_window(hwnd);
             place_edits(hwnd);
         }
         Hit::Reveal => {
@@ -566,6 +582,7 @@ fn do_action(hwnd: HWND, hit: Hit) {
         }
         Hit::Back => {
             with_app(|a| a.back());
+            fit_window(hwnd);
             place_edits(hwnd);
         }
     }
@@ -884,6 +901,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             let loaded = INBOX.lock().ok().and_then(|mut slot| slot.take());
             if let Some(l) = loaded {
                 with_app(|a| a.finish_loading(l));
+                fit_window(hwnd);
                 sync_edits(hwnd);
                 place_edits(hwnd);
                 request_preview(hwnd);
@@ -1101,7 +1119,7 @@ fn run_inner(
         // 不能拉大小、不能最大化。WS_CLIPCHILDREN：自己畫的時候不要蓋掉上面的輸入框
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
         let dpi = GetDpiForSystem();
-        let (w, h) = outer_size(style, dpi);
+        let (w, h) = outer_size(style, dpi, H);
         let mut area = RECT::default();
         let _ = SystemParametersInfoW(
             SPI_GETWORKAREA,
@@ -1185,7 +1203,7 @@ fn run_inner(
         place_edits(hwnd);
         if real_dpi != dpi {
             // 視窗出生的螢幕跟系統的主螢幕 DPI 不同：照實際的重算大小
-            let (w, h) = outer_size(style, real_dpi);
+            let (w, h) = outer_size(style, real_dpi, H);
             let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER);
         }
         DragAcceptFiles(hwnd, true);
@@ -1234,19 +1252,61 @@ fn run_inner(
     Ok(())
 }
 
-/// 內容區是 `W`×`H` DIP 時，整個視窗（含標題列和邊框）在這個 DPI 下的像素大小。
-fn outer_size(style: WINDOW_STYLE, dpi: u32) -> (i32, i32) {
+/// 內容區是 `W`×`height` DIP 時，整個視窗（含標題列和邊框）在這個 DPI 下的像素大小。
+fn outer_size(style: WINDOW_STYLE, dpi: u32, height: f32) -> (i32, i32) {
     let mut rc = RECT {
         left: 0,
         top: 0,
         right: (W * dpi as f32 / 96.0).round() as i32,
-        bottom: (H * dpi as f32 / 96.0).round() as i32,
+        bottom: (height * dpi as f32 / 96.0).round() as i32,
     };
     // SAFETY: rc 是本函式擁有的
     unsafe {
         let _ = AdjustWindowRectExForDpi(&mut rc, style, false, WINDOW_EX_STYLE(0), dpi);
     }
     (rc.right - rc.left, rc.bottom - rc.top)
+}
+
+/// 外框高度跟著現在這一頁：只有填資料頁而且展開「進階」時內容區是 `form_height(true)`，
+/// 其他都是 `H`。左上角不動；長高後底邊超出螢幕工作區就整個往上移。
+fn fit_window(hwnd: HWND) {
+    let Some((page, adv_open)) = with_app(|a| (a.page, a.adv_open)) else {
+        return;
+    };
+    let height = if page == Page::Form {
+        form_height(adv_open)
+    } else {
+        H
+    };
+    // SAFETY: hwnd 是本程式的視窗
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    // SAFETY: hwnd 是本程式的視窗；拿目前的外框樣式算標題列和邊框佔多少
+    let style = WINDOW_STYLE(unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32);
+    let (w, h) = outer_size(style, dpi, height);
+    let mut rc = RECT::default();
+    // SAFETY: hwnd 是本程式的視窗，rc 是本函式擁有的
+    if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
+        return;
+    }
+    let (x, mut y) = (rc.left, rc.top);
+    // SAFETY: 拿本視窗所在螢幕的工作區；失敗就不動位置
+    unsafe {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() && y + h > mi.rcWork.bottom {
+            y = (mi.rcWork.bottom - h).max(mi.rcWork.top);
+        }
+    }
+    if rc.left == x && rc.top == y && rc.right - rc.left == w && rc.bottom - rc.top == h {
+        return;
+    }
+    // SAFETY: hwnd 是本程式的視窗，大小和位置都算好了
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 }
 
 #[cfg(test)]

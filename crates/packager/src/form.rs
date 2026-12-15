@@ -1,11 +1,43 @@
 //! 填資料頁的欄位值和規則。不碰視窗，所以不用開視窗就能測。
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use builder::{
     BuildConfig, IconSource, IdError, Scan, folder_from_name, normalize_readable_id,
     suggest_readable_id,
 };
+
+/// 撞名時的名稱長度上限（UTF-16 字元數，跟負載清單一樣算法）。
+const MAX_CONFLICT_NAME_LEN: usize = 255;
+
+/// 撞名時的名稱不合格的原因。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConflictError {
+    NonAscii,
+    BadChar,
+    Trailing,
+    Reserved,
+    TooLong,
+    SameAsFolder(String),
+    Rejected,
+}
+
+impl fmt::Display for ConflictError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NonAscii => write!(f, "只能用英文字母、數字和符號。"),
+            Self::BadChar => write!(f, r#"不能有這些字元：\ / : * ? " < > |"#),
+            Self::Trailing => write!(f, "結尾不能是空白或句點。"),
+            Self::Reserved => write!(f, "這是 Windows 保留的名稱，換一個。"),
+            Self::TooLong => write!(f, "名稱太長了。"),
+            Self::SameAsFolder(name) => {
+                write!(f, "不能跟安裝資料夾「{name}」一樣。")
+            }
+            Self::Rejected => write!(f, "這個名稱不能當資料夾名稱。"),
+        }
+    }
+}
 
 /// 可讀 ID 欄位：使用者沒動過之前，改名稱或發行者就跟著重算；動過就不再動。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,8 +82,8 @@ pub struct Form {
     source: PathBuf,
     /// 設定檔裡的著作權，畫面上不能改，存設定檔時原樣寫回；空的就是自動
     copyright: String,
-    /// 撞名時的名稱，畫面不改，從設定檔原樣帶著、存回去
-    conflict_folder_name: Option<String>,
+    /// 撞名時的名稱，照打的字存；用的時候去掉頭尾空白
+    conflict_folder_name: String,
     /// 使用者（或舊設定檔）自己指定的安裝資料夾名；沒有就一直跟著名稱算
     folder_custom: Option<String>,
     /// 名稱是設定檔的或使用者打的，換主程式時就不重猜
@@ -92,7 +124,9 @@ impl Form {
             round_icon: config.is_some_and(|c| c.round_icon),
             source: scan.source.clone(),
             copyright: config.map(|c| c.copyright.clone()).unwrap_or_default(),
-            conflict_folder_name: config.and_then(|c| c.conflict_folder_name.clone()),
+            conflict_folder_name: config
+                .and_then(|c| c.conflict_folder_name.clone())
+                .unwrap_or_default(),
             // 設定檔的資料夾名剛好是當初從名稱自動算的，就當作「跟著名稱」
             folder_custom: config
                 .filter(|c| c.folder_name != auto_folder(&c.name))
@@ -114,6 +148,19 @@ impl Form {
     pub fn set_publisher(&mut self, s: &str) {
         self.publisher = s.to_string();
         self.id.follow(&self.publisher, &self.name);
+    }
+
+    pub fn set_conflict(&mut self, s: &str) {
+        self.conflict_folder_name = s.to_string();
+    }
+
+    pub fn conflict_text(&self) -> &str {
+        &self.conflict_folder_name
+    }
+
+    /// 沒填撞名時的名稱時預設用什麼：「`<安裝資料夾名> 2`」。
+    pub fn conflict_default(&self) -> String {
+        format!("{} 2", self.folder_name())
     }
 
     /// 換主程式：版本重讀；名稱沒被動過就重猜，可讀 ID 沒動過就跟著重算。
@@ -142,12 +189,46 @@ impl Form {
         normalize_readable_id(&self.id.text).err()
     }
 
+    /// 撞名時的名稱不合格的原因；沒填（或只有空白）不算錯。
+    pub fn conflict_error(&self) -> Option<ConflictError> {
+        let s = self.conflict_folder_name.trim();
+        if s.is_empty() {
+            return None;
+        }
+        if !s.is_ascii() {
+            return Some(ConflictError::NonAscii);
+        }
+        if s.chars()
+            .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c))
+        {
+            return Some(ConflictError::BadChar);
+        }
+        if s == "." || s == ".." || s.ends_with(' ') || s.ends_with('.') {
+            return Some(ConflictError::Trailing);
+        }
+        if is_reserved_name(s) {
+            return Some(ConflictError::Reserved);
+        }
+        if s.encode_utf16().count() > MAX_CONFLICT_NAME_LEN {
+            return Some(ConflictError::TooLong);
+        }
+        let folder = self.folder_name();
+        if s.eq_ignore_ascii_case(&folder) {
+            return Some(ConflictError::SameAsFolder(folder));
+        }
+        if builder::check_folder_name(s).is_err() {
+            return Some(ConflictError::Rejected);
+        }
+        None
+    }
+
     /// 「製作安裝檔」能不能按。
     pub fn can_make(&self) -> bool {
         !self.name.trim().is_empty()
             && !self.version.trim().is_empty()
             && normalize_readable_id(&self.id.text).is_ok()
             && self.main_ok
+            && self.conflict_error().is_none()
     }
 
     /// 把目前的值組成打包設定和版本字串。欄位不合格回 `None`。
@@ -157,13 +238,17 @@ impl Form {
         }
         let name = self.name.trim().to_string();
         let folder_name = self.folder_name();
+        let conflict = match self.conflict_folder_name.trim() {
+            "" => None,
+            s => Some(s.to_string()),
+        };
         let config = BuildConfig {
             readable_id: normalize_readable_id(&self.id.text).ok()?,
             name,
             publisher: self.publisher.trim().to_string(),
             copyright: self.copyright.clone(),
             folder_name,
-            conflict_folder_name: self.conflict_folder_name.clone(),
+            conflict_folder_name: conflict,
             main_exe: self.main.clone(),
             icon: self.icon.clone(),
             round_icon: self.round_icon,
@@ -176,6 +261,25 @@ impl Form {
 /// 從名稱自動算的安裝資料夾名；取不出來用 `App`。
 fn auto_folder(name: &str) -> String {
     folder_from_name(name).unwrap_or_else(|| "App".to_string())
+}
+
+/// CON、PRN、AUX、NUL、CONIN$、CONOUT$、COM0～9、LPT0～9（不分大小寫、不管副檔名）。
+fn is_reserved_name(c: &str) -> bool {
+    let stem = c.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let (Some(prefix), Some(rest)) = (stem.get(..3), stem.get(3..)) else {
+        return false;
+    };
+    let mut rest = rest.chars();
+    matches!(prefix, "COM" | "LPT")
+        && matches!(rest.next(), Some('0'..='9' | '¹' | '²' | '³'))
+        && rest.next().is_none()
 }
 
 fn guess_name(scan: &Scan, main: &str) -> String {
@@ -402,5 +506,158 @@ mod tests {
         assert!(!f.main_ok);
         assert_eq!(f.name, "my-folder");
         assert!(!f.can_make());
+    }
+
+    /// 填好其他必要欄位，方便測撞名時的名稱。
+    fn ready_form() -> Form {
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        f.version = "1.0".into();
+        f.id.user_edit("com.lai.haze");
+        f
+    }
+
+    #[test]
+    fn 撞名時的名稱_空白等於沒填() {
+        let mut f = ready_form();
+        assert_eq!(f.conflict_error(), None);
+        assert!(f.can_make());
+        assert_eq!(f.build_config().unwrap().0.conflict_folder_name, None);
+        f.set_conflict("  \t ");
+        assert_eq!(f.conflict_error(), None);
+        assert!(f.can_make());
+        assert_eq!(f.build_config().unwrap().0.conflict_folder_name, None);
+    }
+
+    #[test]
+    fn 撞名時的名稱_合格和去頭尾空白() {
+        let mut f = ready_form();
+        f.set_conflict("Haze 2");
+        assert_eq!(f.conflict_error(), None);
+        assert!(f.can_make());
+        assert_eq!(
+            f.build_config().unwrap().0.conflict_folder_name.as_deref(),
+            Some("Haze 2")
+        );
+        f.set_conflict("  Haze 2  ");
+        assert_eq!(f.conflict_text(), "  Haze 2  ");
+        assert_eq!(f.conflict_error(), None);
+        assert_eq!(
+            f.build_config().unwrap().0.conflict_folder_name.as_deref(),
+            Some("Haze 2")
+        );
+    }
+
+    #[test]
+    fn 撞名時的名稱_不合格的原因和能力() {
+        let mut f = ready_form();
+        for (name, want, msg) in [
+            (
+                "中文",
+                ConflictError::NonAscii,
+                "只能用英文字母、數字和符號。",
+            ),
+            (
+                "a/b",
+                ConflictError::BadChar,
+                r#"不能有這些字元：\ / : * ? " < > |"#,
+            ),
+            ("Haze.", ConflictError::Trailing, "結尾不能是空白或句點。"),
+            (
+                "CON",
+                ConflictError::Reserved,
+                "這是 Windows 保留的名稱，換一個。",
+            ),
+        ] {
+            f.set_conflict(name);
+            assert_eq!(f.conflict_error(), Some(want), "{name:?}");
+            assert_eq!(f.conflict_error().unwrap().to_string(), msg, "{name:?}");
+            assert!(!f.can_make(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn 撞名時的名稱_不能跟安裝資料夾名一樣() {
+        let mut f = ready_form();
+        f.set_conflict("haze");
+        assert_eq!(
+            f.conflict_error(),
+            Some(ConflictError::SameAsFolder("Haze".into()))
+        );
+        assert_eq!(
+            f.conflict_error().unwrap().to_string(),
+            "不能跟安裝資料夾「Haze」一樣。"
+        );
+        assert!(!f.can_make());
+    }
+
+    #[test]
+    fn 撞名時的名稱_改程式名稱造成撞名() {
+        let mut f = ready_form();
+        f.set_conflict("Foo");
+        assert_eq!(f.conflict_error(), None);
+        f.set_name("Foo");
+        assert_eq!(
+            f.conflict_error(),
+            Some(ConflictError::SameAsFolder("Foo".into()))
+        );
+        assert!(!f.can_make());
+    }
+
+    #[test]
+    fn 撞名時的名稱_從設定檔來再存回去一樣() {
+        let mut cfg = config("com.lai.haze");
+        cfg.conflict_folder_name = Some("Haze Copy".into());
+        let mut f = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+        assert_eq!(f.conflict_text(), "Haze Copy");
+        f.version = "1.0".into();
+        assert_eq!(
+            f.build_config().unwrap().0.conflict_folder_name.as_deref(),
+            Some("Haze Copy")
+        );
+        let none = Form::new(&scan(&["Haze.exe"]), Some(&config("com.lai.haze")));
+        assert_eq!(none.conflict_text(), "");
+    }
+
+    #[test]
+    fn 撞名時的名稱_預設值跟著名稱變() {
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        assert_eq!(f.conflict_default(), "Haze 2");
+        f.set_name("Other");
+        assert_eq!(f.conflict_default(), "Other 2");
+    }
+
+    #[test]
+    fn 撞名時的名稱_跟負載的檢查一致() {
+        let folder = Form::new(&scan(&["Haze.exe"]), None).folder_name();
+        let mut names: Vec<String> = [
+            "Haze 2",
+            "Haze Copy",
+            "Haze",
+            "Haze.",
+            "中文",
+            "a/b",
+            "a:b",
+            "CON",
+            "CON.txt",
+            "COM1",
+            "CONIN$",
+            "..",
+            ".",
+            "foo\x01bar",
+            "LPT9",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        names.push("A".repeat(255));
+        names.push("A".repeat(256));
+        for name in &names {
+            let mut f = Form::new(&scan(&["Haze.exe"]), None);
+            f.set_conflict(name);
+            let form_ok = f.conflict_error().is_none();
+            let payload_ok =
+                builder::check_folder_name(name).is_ok() && !name.eq_ignore_ascii_case(&folder);
+            assert_eq!(form_ok, payload_ok, "{name:?}");
+        }
     }
 }
