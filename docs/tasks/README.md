@@ -125,21 +125,21 @@
 
 | # | 標題 | 危險區 | 建議模型 | 審查 | 狀態 |
 |---|---|---|---|---|---|
-| [051](m4/051-version-compare.md) | 版本號比較 | 否 | Sonnet | Opus | 待做 |
+| [051](m4/051-version-compare.md) | 版本號比較 | 否 | DeepSeek | Opus | 待做 |
 | [052](m4/052-journal-new-ops.md) | 日誌新增 replace_file、remove_file、abort | 是 | Opus | — | 待做 |
 | [053](m4/053-undo-new-ops.md) | 倒著還原支援取代、移除檔案 | 是 | Opus | — | 待做 |
 | [054](m4/054-multi-run-uninstall.md) | 解除安裝、判斷「裝過沒」改成看多段日誌 | 是 | Opus | — | 待做 |
-| [055](m4/055-conflict-folder-name.md) | 清單和打包設定多一格「撞名時的名稱」 | 否 | Sonnet | Opus | 待做 |
-| [056](m4/056-packager-conflict-field.md) | 打包工具放「撞名時的名稱」那一格 | 否 | Sonnet | Opus＋使用者看實際視窗 | 待做（先給使用者挑放法） |
+| [055](m4/055-conflict-folder-name.md) | 清單和打包設定多一格「撞名時的名稱」 | 否 | DeepSeek | Opus | 待做 |
+| [056](m4/056-packager-conflict-field.md) | 打包工具放「撞名時的名稱」那一格 | 否 | DeepSeek | Opus＋使用者看實際視窗 | 待做（先給使用者挑放法） |
 | [057](m4/057-check-upgrade-kind.md) | 安裝檔開啟時判斷第一次、升級、重新安裝、降版 | 是 | Opus | — | 待做 |
 | [058](m4/058-upgrade-files.md) | 升級的安裝流程：只寫有變的檔案 | 是 | Opus | — | 待做 |
 | [059](m4/059-upgrade-finish.md) | 升級的收尾：刪備份、改過的留在旁邊、可以重跑 | 是 | Opus | — | 待做 |
 | [060](m4/060-upgrade-in-use.md) | 升級前先查程式有沒有開著 | 是 | Opus | — | 待做 |
 | [061](m4/061-conflict-folder-install.md) | 預設位置有別人的同名資料夾時，裝成撞名時的名稱 | 是 | Opus | — | 待做 |
-| [062](m4/062-upgrade-screens.md) | 畫面：升級、重新安裝、降版警告、撞名 | 否 | Sonnet | Opus＋使用者看實際視窗 | 待做（先給使用者看文字） |
+| [062](m4/062-upgrade-screens.md) | 畫面：升級、重新安裝、降版警告、撞名 | 否 | DeepSeek | Opus＋使用者看實際視窗 | 待做（先給使用者看文字） |
 | [063](m4/063-m4-acceptance.md) | M4 驗收 | 否 | Opus | 使用者手動裝拆 | 待做 |
 
-M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。危險區照 Claude Code 的分工由 Opus 自己寫；換到 OpenCode 時要 `review` 審。
+M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet 的單改給 OpenCode 的 `build`（DeepSeek V4.1 Flash，免費）跑，做完由 Opus 看 diff、跑三個檢查再 commit（2026-12-15 使用者決定）。危險區照 Claude Code 的分工由 Opus 自己寫；換到 OpenCode 時要 `review` 審。
 
 ## 全部單子共用的規定
 

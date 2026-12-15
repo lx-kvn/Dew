@@ -2,7 +2,7 @@
 
 - 狀態：待做
 - 危險區：否（只是比字串，不碰檔案）
-- 建議模型：Sonnet
+- 建議模型：DeepSeek V4.1 Flash（OpenCode 的 `build`，2026-12-15 使用者決定原本給 Sonnet 的單改給它）
 - 審查：Opus
 - 依賴：無
 - 相關：ADR-0013 第 8 點；CONTEXT.md「升級」「重新安裝」「降版」
