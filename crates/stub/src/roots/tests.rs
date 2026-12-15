@@ -686,3 +686,99 @@ fn 取代和移除檔案_備份只能在這一段自己的備份資料夾() {
         Rule::NotBackup
     );
 }
+
+// ---- 任務單 064：remove_file 可以搬移開始功能表的捷徑 ----
+
+fn remove_op(p: &str, b: &str) -> Op {
+    Op::RemoveFile {
+        path: PathBuf::from(p),
+        backup: PathBuf::from(b),
+    }
+}
+
+#[test]
+fn 允許的根_捷徑可以remove_file() {
+    let r = roots();
+    let start = format!(r"{LOCAL}\StartMenu\Programs");
+    let foo = format!(r"{LOCAL}\Programs\Foo");
+    r.check_op(
+        &remove_op(&format!(r"{start}\a.lnk"), &format!(r"{foo}\.dew-r1\0")),
+        RUN,
+    )
+    .unwrap();
+}
+
+#[test]
+fn 允許的根_捷徑資料夾的子資料夾不能remove_file() {
+    let r = roots();
+    let start = format!(r"{LOCAL}\StartMenu\Programs");
+    let foo = format!(r"{LOCAL}\Programs\Foo");
+    let path = format!(r"{start}\sub\a.lnk");
+    let want = r
+        .check_in_install_dir(Path::new(&path))
+        .expect_err("應該被擋")
+        .rule;
+    let got = rule_of(r.check_op(&remove_op(&path, &format!(r"{foo}\.dew-r1\0")), RUN));
+    assert_eq!(got, want);
+}
+
+#[test]
+fn 允許的根_捷徑資料夾的非lnk不能remove_file() {
+    let r = roots();
+    let start = format!(r"{LOCAL}\StartMenu\Programs");
+    let foo = format!(r"{LOCAL}\Programs\Foo");
+    assert!(
+        r.check_op(
+            &remove_op(&format!(r"{start}\a.txt"), &format!(r"{foo}\.dew-r1\0")),
+            RUN
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn 允許的根_捷徑remove_file的備份不在暫存資料夾() {
+    let r = roots();
+    let start = format!(r"{LOCAL}\StartMenu\Programs");
+    let foo = format!(r"{LOCAL}\Programs\Foo");
+    // 備份在捷徑資料夾：不在安裝目錄底下，先被「根」的檢查擋下。
+    let got = rule_of(r.check_op(
+        &remove_op(&format!(r"{start}\a.lnk"), &format!(r"{start}\b.lnk")),
+        RUN,
+    ));
+    assert_eq!(got, Rule::OutsideRoots);
+    // 備份在安裝目錄底下、但不在這一段的暫存資料夾：NotBackup。
+    let got = rule_of(r.check_op(
+        &remove_op(&format!(r"{start}\a.lnk"), &format!(r"{foo}\b.lnk")),
+        RUN,
+    ));
+    assert_eq!(got, Rule::NotBackup);
+}
+
+#[test]
+fn 允許的根_check_shortcut與create_shortcut規則相同() {
+    let r = roots();
+    let start = format!(r"{LOCAL}\StartMenu\Programs");
+    let paths = [
+        format!(r"{start}\a.lnk"),
+        format!(r"{start}\A.LNK"),
+        format!(r"{start}\a.txt"),
+        format!(r"{start}\sub\a.lnk"),
+        format!(r"{LOCAL}\Programs\Foo\a.lnk"),
+    ];
+    for p in paths {
+        let direct = r.check_shortcut(Path::new(&p));
+        let via_op = r.check_op(
+            &Op::CreateShortcut {
+                path: PathBuf::from(&p),
+            },
+            RUN,
+        );
+        assert_eq!(direct.is_ok(), via_op.is_ok(), "{p}");
+        assert_eq!(
+            direct.err().map(|e| e.rule),
+            via_op.err().map(|e| e.rule),
+            "{p}"
+        );
+    }
+}

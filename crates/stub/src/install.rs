@@ -1208,6 +1208,28 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     Ok(Done { main_exe, shortcut })
 }
 
+/// 舊版建立、而且之後沒有被 `remove_file` 搬走的捷徑，依第一次出現的順序。
+/// `runs` 是 `Prior::runs`（已經跳過回滾完的段，每一段都已經 commit）。
+fn prior_shortcuts(runs: &[Run]) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    for op in runs.iter().flat_map(|r| r.ops.iter()) {
+        match op {
+            Op::CreateShortcut { path } => {
+                let key = files::path_key(path);
+                if !found.iter().any(|p| files::path_key(p) == key) {
+                    found.push(path.clone());
+                }
+            }
+            Op::RemoveFile { path, .. } => {
+                let key = files::path_key(path);
+                found.retain(|p| files::path_key(p) != key);
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 /// 升級、重新安裝、降版（任務單 058）。接在同一份日誌後面開新的一段，只寫有變的檔案。
 ///
 /// 順序：
@@ -1218,13 +1240,14 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
 /// 5. 舊版有、新版沒有、而且使用者沒改過的檔案，記 `remove_file` 並搬進備份。
 /// 6. `uninstall.exe`、`icon.png` 一律換成新的。
 /// 7. 登錄表。
-/// 8. 開始功能表捷徑：不存在才建，已經存在就不動。
+/// 8. 開始功能表捷徑：舊版建立的先記 `remove_file` 並搬進備份，再建立新的。新的位置已經有別的檔案時不動它。
 /// 9. commit。
 ///
 /// 測試停靠點：`after_pending`、`after_begin`、`after_backup_dir`、`before_replace`、`after_backup`、
 /// `after_replace`（後三個每個取代的檔案各一次）、`after_files`、`before_remove_file`、
 /// `after_remove_file`、`after_remove`、`before_replace_uninstall_exe`、`after_backup_uninstall_exe`、
 /// `after_uninstall_exe`、`before_replace_icon`、`after_backup_icon`、`after_icon`、`after_registry`、
+/// `before_remove_shortcut`、`after_remove_shortcut`（每個舊捷徑各一次）、
 /// `before_commit`（commit 之後還有 `after_commit`）。
 ///
 /// 這段不收尾：備份暫存資料夾和裡面的舊檔留著，commit 之後由 [`finish::finish`] 處理。
@@ -1375,13 +1398,38 @@ fn run_upgrade(ctx: &mut Ctx, prog: &mut Made, prior: &Prior) -> Result<Done, In
     ctx.say("已更新登錄表的解除安裝資訊");
     ctx.stop_point("after_registry")?;
 
-    // 8. 捷徑：已經存在就不動（不是我們建的、或使用者改過的，都不能蓋掉）。
+    // 8. 捷徑：先把舊版建立的搬進備份，再建立新的。
     fs::create_dir_all(&ctx.env.start_menu_dir).map_err(step("建開始功能表資料夾"))?;
-    let existing = shortcut_path(&ctx.env.start_menu_dir, &manifest.app_name, &main_exe);
-    let shortcut = match fs::symlink_metadata(&existing) {
+    for old in prior_shortcuts(&prior.runs) {
+        match fs::symlink_metadata(&old) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(step("檢查開始功能表捷徑")(e)),
+            Ok(meta) if !meta.file_type().is_file() => {
+                ctx.say(&format!(
+                    "開始功能表的捷徑位置不是檔案，沒有更動：{}",
+                    old.display()
+                ));
+            }
+            Ok(_) => {
+                let backup = backups.take();
+                let op = Op::RemoveFile {
+                    path: old.clone(),
+                    backup: backup.clone(),
+                };
+                roots.check_op(&op, &run_id).map_err(InstallError::Roots)?;
+                w.record(&[op]).map_err(step("記移除舊捷徑"))?;
+                ctx.stop_point("before_remove_shortcut")?;
+                files::move_aside(&old, &backup).map_err(step("移除舊捷徑"))?;
+                ctx.stop_point("after_remove_shortcut")?;
+                ctx.say("已移除舊的開始功能表捷徑");
+            }
+        }
+    }
+    let new = shortcut_path(&ctx.env.start_menu_dir, &manifest.app_name, &main_exe);
+    let shortcut = match fs::symlink_metadata(&new) {
         Ok(_) => {
-            ctx.say("開始功能表已經有捷徑，沒有更動");
-            existing
+            ctx.say("開始功能表已經有其他捷徑，沒有更動");
+            new
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let made = create_shortcut(

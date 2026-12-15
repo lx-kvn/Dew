@@ -7,9 +7,13 @@
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+#[cfg(test)]
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+#[cfg(test)]
+use windows::Win32::System::Com::STGM_READ;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize, IPersistFile,
@@ -212,4 +216,25 @@ fn save_link(path: &Path, target: &Path) -> io::Result<()> {
         file.Save(PCWSTR(path_w.as_ptr()), true).map_err(com_err)?;
     }
     Ok(())
+}
+
+/// 讀出捷徑指向的路徑（測試用）。
+#[cfg(test)]
+pub fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let _com = ComGuard::init()?;
+    let path_w = wide(path);
+    let mut buf = [0u16; 260];
+    // SAFETY: 寬字串以 0 結尾，並且活到呼叫結束；緩衝區是長度 MAX_PATH 的 u16 陣列；
+    // COM 已在本執行緒初始化。
+    unsafe {
+        let link: IShellLinkW =
+            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(com_err)?;
+        let file: IPersistFile = link.cast().map_err(com_err)?;
+        file.Load(PCWSTR(path_w.as_ptr()), STGM_READ)
+            .map_err(com_err)?;
+        link.GetPath(&mut buf, std::ptr::null_mut(), 0)
+            .map_err(com_err)?;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])))
 }

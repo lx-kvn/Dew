@@ -1,6 +1,6 @@
 # 064：升級時更新開始功能表捷徑
 
-- 狀態：待做
+- 狀態：完成（commit 見 README 總表；2026-12-16 Sonnet 實作、Opus 審查）
 - 危險區：是（允許的根、搬移開始功能表裡的檔案）
 - 建議模型：Sonnet（Claude Code 的小幫手）
 - 審查：Opus 逐行審查
@@ -215,3 +215,22 @@ stub 的測試要用單一指令跑完，約需 2.5 分鐘，不要同時跑兩�
 - 不要修改 `undo.rs`、`uninstall.rs`。如果發現回滾或解除安裝需要改這兩個檔案才能通過測試，停下來回報原因。
 - 不要比對舊捷徑的內容。
 - 不要依檔名判斷捷徑是不是 Dew 建立的。
+
+## 結果
+
+Sonnet 依照本單實作，Opus 逐行審查了 `check_shortcut`、`check_op` 的 `remove_file` 分支、`prior_shortcuts`、`run_upgrade` 第 8 步與 `should_keep` 新增的規則。
+
+- 移除舊捷徑的順序是先檢查允許的根、再記錄日誌、最後才搬進備份。新捷徑的位置已經有別的檔案時，安裝檔不刪除、不搬移、也不覆蓋它。
+- `remove_file` 放寬後，路徑仍然只能在安裝目錄底下，或是捷徑資料夾底下直接一層的 `.lnk`。
+- `undo.rs` 與 `uninstall.rs` 沒有修改，回滾與解除安裝都照現有的規則處理新的項目。
+- 既有測試只做了本單允許的兩項修改。`UPGRADE_POINTS` 加入兩個新的停靠點後，「每個停靠點失敗、取消、當機」三個既有測試都涵蓋了移除舊捷徑的步驟。
+- 本單列出的測試全部通過，058 到 061 的其他既有測試也照原樣通過。
+
+本單的測試表有一處預期值寫錯。`允許的根_捷徑remove_file的備份不在暫存資料夾` 的備份位於捷徑資料夾時，`check_backup` 會先檢查備份是否在安裝目錄底下，所以回傳的是 `OutsideRoots`，不是 `NotBackup`。實作者把這個測試寫成兩個斷言：備份在捷徑資料夾時回傳 `OutsideRoots`，備份在安裝目錄底下、但不在這一段的備份暫存資料夾時回傳 `NotBackup`。兩種情況都會被拒絕，`check_backup` 沒有修改。
+
+實作者自行判斷、經 Opus 審查後接受的其他事項如下：
+
+1. `prior_shortcuts` 以 `files::path_key` 比對路徑，回傳的路徑保留第一次出現時的大小寫。
+2. `link_target` 呼叫 `GetPath` 時旗標用 0。
+3. `prior_shortcuts` 的測試直接組成 `Run`，`RunBegin` 的欄位使用假的值。
+4. 新增的測試輔助函式與 `link_target` 的 `use` 都放在 `install/tests.rs` 最後的 064 區塊內。

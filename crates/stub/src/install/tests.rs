@@ -40,6 +40,8 @@ pub(crate) struct Setup {
     pub(crate) icon: Option<Vec<u8>>,
     /// 清單裡的版本（預設 1.2.3）。
     pub(crate) version: String,
+    /// 清單裡的程式名稱（`None` 沿用 `manifest_for` 的「測試程式」）。
+    pub(crate) app_name: Option<String>,
 }
 
 /// 測試用的圖示：PNG 開頭加一點內容就好，安裝只檢查開頭和大小，不解碼。
@@ -86,6 +88,7 @@ impl Setup {
             files,
             icon: Some(test_icon()),
             version: "1.2.3".into(),
+            app_name: None,
         };
         s.rebuild();
         s
@@ -101,6 +104,9 @@ impl Setup {
         let mut manifest = manifest_for(&refs);
         manifest.icon_png = self.icon.clone();
         manifest.app_version = self.version.clone();
+        if let Some(name) = &self.app_name {
+            manifest.app_name = name.clone();
+        }
         let contents: Vec<&[u8]> = self.files.iter().map(|(_, d)| d.as_slice()).collect();
         write_installer(
             &self.exe,
@@ -1927,7 +1933,7 @@ const GATES: [&str; 5] = [
 ];
 
 /// 升級流程所有的停靠點（名稱、第幾個）。取代的檔案有 app.exe 和 sub/b.txt 兩個，搬走的只有 d/e.txt。
-const UPGRADE_POINTS: [(&str, usize); 24] = [
+const UPGRADE_POINTS: [(&str, usize); 26] = [
     ("after_pending", 0),
     ("after_begin", 0),
     ("after_backup_dir", 0),
@@ -1948,6 +1954,8 @@ const UPGRADE_POINTS: [(&str, usize); 24] = [
     ("after_backup_icon", 0),
     ("after_icon", 0),
     ("after_registry", 0),
+    ("before_remove_shortcut", 0),
+    ("after_remove_shortcut", 0),
     ("before_commit", 0),
     // 下面三個是沒有取代那麼多檔案的情況：第 0 個以外的不存在，所以不會觸發。
     ("before_remove_file", 1),
@@ -2263,20 +2271,24 @@ fn 新版沒有圖示_舊的圖示留著() {
 }
 
 #[test]
-fn 開始功能表已經有捷徑_不動它() {
+fn 重新安裝_捷徑換成新的() {
     let s = Setup::new();
     let report = s.plain().unwrap();
-    let before = fs::read(&report.shortcut).unwrap();
     let again = s.plain().unwrap();
     assert_eq!(again.shortcut, report.shortcut);
-    assert_eq!(fs::read(&again.shortcut).unwrap(), before);
+    assert!(again.shortcut.exists());
+    assert_eq!(link_target(&again.shortcut).unwrap(), s.dir.join("app.exe"));
     let runs = journal::read(&journal_path(&s)).unwrap();
-    assert!(
-        !runs[1]
-            .ops
-            .iter()
-            .any(|o| matches!(o, Op::CreateShortcut { .. }))
-    );
+    let ops = &runs[1].ops;
+    let remove = ops
+        .iter()
+        .position(|o| matches!(o, Op::RemoveFile { path, .. } if *path == again.shortcut))
+        .expect("沒有移除舊捷徑");
+    let create = ops
+        .iter()
+        .position(|o| matches!(o, Op::CreateShortcut { path } if *path == again.shortcut))
+        .expect("沒有建立新捷徑");
+    assert!(remove < create);
 }
 
 // ---- 任務單 059：升級的收尾 ----
@@ -3019,4 +3031,216 @@ fn 撞名_候選名稱() {
         assert_eq!(names.last().map(String::as_str), Some(last), "{base}");
         assert_eq!(names.len(), count, "{base}");
     }
+}
+
+// ---- 任務單 064：升級時更新開始功能表捷徑 ----
+
+use crate::ops::shortcut::link_target;
+
+fn lnks(s: &Setup) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(&s.t.env.start_menu_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")))
+        .collect();
+    v.sort();
+    v
+}
+
+/// 裝好 1.0（主程式 `a.exe`），再把安裝檔換成 2.0（主程式 `bin/a.exe`）。
+fn moved_main_exe() -> Setup {
+    let mut s = Setup::with_files(files_of(&[("a.exe", "MZ-1"), ("x.txt", "x")]));
+    s.version = "1.0".into();
+    s.rebuild();
+    s.plain().unwrap();
+    s.files = files_of(&[("bin/a.exe", "MZ-2"), ("x.txt", "x")]);
+    s.version = "2.0".into();
+    s.rebuild();
+    s
+}
+
+/// 裝好名稱 `Haze` 的 1.0，再把安裝檔換成名稱 `Haze Pro` 的 2.0。
+fn renamed_app() -> Setup {
+    let mut s = Setup::new();
+    s.version = "1.0".into();
+    s.app_name = Some("Haze".into());
+    s.rebuild();
+    s.plain().unwrap();
+    s.version = "2.0".into();
+    s.app_name = Some("Haze Pro".into());
+    s.rebuild();
+    s
+}
+
+#[test]
+fn 升級_主程式換位置_捷徑指到新位置() {
+    let s = moved_main_exe();
+    s.plain().unwrap();
+    let l = lnks(&s);
+    assert_eq!(l.len(), 1);
+    assert_eq!(link_target(&l[0]).unwrap(), s.dir.join(r"bin\a.exe"));
+}
+
+#[test]
+fn 升級_程式名稱改變_舊捷徑移除_新捷徑建立() {
+    let s = renamed_app();
+    s.plain().unwrap();
+    let dir = &s.t.env.start_menu_dir;
+    assert_eq!(lnks(&s), vec![dir.join("Haze Pro.lnk")]);
+    assert!(!dir.join("Haze.lnk").exists());
+}
+
+#[test]
+fn 升級_使用者刪掉捷徑_升級後補回() {
+    let s = ready_to_upgrade();
+    let old = lnks(&s);
+    assert_eq!(old.len(), 1);
+    fs::remove_file(&old[0]).unwrap();
+    s.plain().unwrap();
+    let l = lnks(&s);
+    assert_eq!(l.len(), 1);
+    assert_eq!(link_target(&l[0]).unwrap(), s.dir.join("app.exe"));
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    assert!(
+        !runs[1]
+            .ops
+            .iter()
+            .any(|o| matches!(o, Op::RemoveFile { path, .. } if *path == l[0]))
+    );
+}
+
+#[test]
+fn 升級_新捷徑位置有別人的檔案_不動() {
+    let s = renamed_app();
+    let dir = s.t.env.start_menu_dir.clone();
+    let other = dir.join("Haze Pro.lnk");
+    fs::write(&other, "別人的捷徑").unwrap();
+    let report = s.plain().unwrap();
+    assert_eq!(fs::read_to_string(&other).unwrap(), "別人的捷徑");
+    assert!(!dir.join("Haze.lnk").exists());
+    assert_eq!(report.shortcut, other);
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    assert!(
+        !runs[1]
+            .ops
+            .iter()
+            .any(|o| matches!(o, Op::CreateShortcut { .. }))
+    );
+}
+
+#[test]
+fn 升級_舊捷徑位置是資料夾_不動() {
+    let s = ready_to_upgrade();
+    let old = lnks(&s).remove(0);
+    fs::remove_file(&old).unwrap();
+    fs::create_dir(&old).unwrap();
+    s.plain().unwrap();
+    assert!(old.is_dir());
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    assert!(
+        !runs[1]
+            .ops
+            .iter()
+            .any(|o| matches!(o, Op::RemoveFile { path, .. } if *path == old))
+    );
+}
+
+const SHORTCUT_POINTS: [&str; 3] = [
+    "before_remove_shortcut",
+    "after_remove_shortcut",
+    "before_commit",
+];
+
+#[test]
+fn 升級_捷徑中斷點_捷徑回到原處() {
+    for name in SHORTCUT_POINTS {
+        for cancel in [false, true] {
+            let s = moved_main_exe();
+            let old_journal = journal_bytes(&s);
+            let err = s.go(&hooks_at(name, 0, false, cancel)).expect_err(name);
+            match &err {
+                InstallError::RolledBack { report, .. } => {
+                    assert!(report.is_clean(), "{name}#{cancel}")
+                }
+                other => panic!("{name}#{cancel}：{other:?}"),
+            }
+            assert_aborted(&s, &old_journal, name);
+            let l = lnks(&s);
+            assert_eq!(l.len(), 1, "{name}#{cancel}");
+            assert_eq!(
+                link_target(&l[0]).unwrap(),
+                s.dir.join("a.exe"),
+                "{name}#{cancel}"
+            );
+        }
+    }
+}
+
+#[test]
+fn 升級_捷徑當機_再裝一次_捷徑正確() {
+    for name in SHORTCUT_POINTS {
+        let s = moved_main_exe();
+        assert!(s.go(&hooks_at(name, 0, true, false)).is_err(), "{name}");
+        s.plain().unwrap_or_else(|e| panic!("{name}：{e:?}"));
+        let l = lnks(&s);
+        assert_eq!(l.len(), 1, "{name}");
+        assert_eq!(
+            link_target(&l[0]).unwrap(),
+            s.dir.join(r"bin\a.exe"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn 升級後解除安裝_捷徑拆乾淨() {
+    let s = moved_main_exe();
+    s.plain().unwrap();
+    uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
+    assert!(lnks(&s).is_empty());
+}
+
+#[test]
+fn 升級_收尾刪除捷徑備份() {
+    let s = ready_to_upgrade();
+    let report = s.plain().unwrap();
+    assert_eq!(lnks(&s).len(), 1);
+    for e in fs::read_dir(&s.t.env.start_menu_dir).unwrap() {
+        let name = e.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!name.contains("(1.0)"), "{name}");
+    }
+    assert!(backup_dirs(&s).is_empty());
+    assert!(report.left_behind.is_empty());
+}
+
+#[test]
+fn prior_shortcuts_建立後搬走就不算() {
+    let run = |ops: Vec<Op>| Run {
+        id: "r".into(),
+        begin: RunBegin {
+            scope: RunScope::User,
+            app_id: APP_ID.into(),
+            app_version: "1.0".into(),
+            install_dir: PathBuf::from(r"C:\x\Foo"),
+            install_dir_created: false,
+        },
+        ops,
+        committed: true,
+        aborted: false,
+    };
+    let lnk = |p: &str| Op::CreateShortcut {
+        path: PathBuf::from(p),
+    };
+    let rm = |p: &str| Op::RemoveFile {
+        path: PathBuf::from(p),
+        backup: PathBuf::from(r"C:\x\.dew-r\0"),
+    };
+    let runs = vec![
+        run(vec![lnk(r"C:\SM\A.lnk"), lnk(r"C:\SM\B.lnk")]),
+        run(vec![rm("c:/sm/a.LNK"), lnk(r"C:\SM\c.lnk")]),
+    ];
+    assert_eq!(
+        prior_shortcuts(&runs),
+        vec![PathBuf::from(r"C:\SM\B.lnk"), PathBuf::from(r"C:\SM\c.lnk")]
+    );
 }

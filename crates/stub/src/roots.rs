@@ -636,6 +636,20 @@ impl AllowedRoots {
         Ok(())
     }
 
+    /// 是不是捷徑資料夾底下直接一層、副檔名為 `.lnk`（不分大小寫）的檔案。
+    pub fn check_shortcut(&self, path: &Path) -> Result<(), Reject> {
+        let c = self.check_under(path, &[&self.shortcut_dir])?;
+        let name = c.last().map(|n| String::from_utf16_lossy(n));
+        let is_lnk = name.is_some_and(|n| n.to_ascii_lowercase().ends_with(".lnk"));
+        if c.len() != self.shortcut_dir.len() + 1 || !is_lnk {
+            return Err(Reject {
+                rule: Rule::NotShortcut,
+                target: path.display().to_string(),
+            });
+        }
+        Ok(())
+    }
+
     /// 依動作種類檢查，005 每一項還原前都呼叫這個：
     ///
     /// - `create_file`：安裝目錄底下，或解除安裝資料夾**直接底下**（uninstall.exe）。
@@ -643,7 +657,8 @@ impl AllowedRoots {
     /// - `create_shortcut`：只能是捷徑資料夾底下**直接一層**的 `.lnk`，
     ///   這樣改過的日誌最多也只能刪到開始功能表裡的捷徑。
     /// - 登錄表：`check_key`。
-    /// - `replace_file`：`path` 照 `create_file` 的規則；`remove_file` 的 `path` 只能在安裝目錄底下。
+    /// - `replace_file`：`path` 照 `create_file` 的規則。`remove_file` 的 `path` 在安裝目錄底下，
+    ///   或是捷徑資料夾底下直接一層的 `.lnk`（升級時搬走舊捷徑）。
     ///   `backup` 只能在**這一段**（`run`，也就是這行所在的那段）自己的備份位置，見 [`Self::check_backup`]。
     pub fn check_op(&self, op: &Op, run: &str) -> Result<(), Reject> {
         match op {
@@ -654,21 +669,12 @@ impl AllowedRoots {
                 self.check_backup(backup, run)
             }
             Op::RemoveFile { path, backup } => {
-                self.check_in_install_dir(path)?;
+                if let Err(e) = self.check_in_install_dir(path) {
+                    self.check_shortcut(path).map_err(|_| e)?;
+                }
                 self.check_backup(backup, run)
             }
-            Op::CreateShortcut { path } => {
-                let c = self.check_under(path, &[&self.shortcut_dir])?;
-                let name = c.last().map(|n| String::from_utf16_lossy(n));
-                let is_lnk = name.is_some_and(|n| n.to_ascii_lowercase().ends_with(".lnk"));
-                if c.len() != self.shortcut_dir.len() + 1 || !is_lnk {
-                    return Err(Reject {
-                        rule: Rule::NotShortcut,
-                        target: path.display().to_string(),
-                    });
-                }
-                Ok(())
-            }
+            Op::CreateShortcut { path } => self.check_shortcut(path),
             Op::RegCreateKey { root, key } | Op::RegSetValue { root, key, .. } => {
                 self.check_key(reg_root_name(*root), key)
             }

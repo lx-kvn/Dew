@@ -208,7 +208,7 @@ fn backup_one(w: &mut Work, job: &Job) {
 /// `before` 是第 k 段之前的記錄。
 ///
 /// 規則依序如下，先符合的先決定：
-/// 1. 原本的路徑在解除安裝資料夾裡（`uninstall.exe`、`icon.png`）：一律刪除。
+/// 1. 原本的路徑在解除安裝資料夾裡（`uninstall.exe`、`icon.png`），或是開始功能表的捷徑：一律刪除。
 /// 2. 備份的大小與 CRC 跟 `before` 記的一樣：沒有改過，刪除。
 /// 3. 這個項目是 `replace_file`，而且備份跟新版的大小與 CRC 一樣：刪除。
 /// 4. 其他情況：使用者改過，要留在旁邊。
@@ -225,6 +225,10 @@ pub(super) fn should_keep(
         return Err(io::Error::other("不是備份的項目"));
     };
     if roots.check_in_uninstall_dir(path).is_ok() {
+        return Ok(false);
+    }
+    // 捷徑沒有記錄 CRC，備份一律刪除，不改名留在開始功能表。
+    if matches!(op, Op::RemoveFile { .. }) && roots.check_shortcut(path).is_ok() {
         return Ok(false);
     }
     // 兩條規則都要比 CRC，所以算過一次就記起來。
