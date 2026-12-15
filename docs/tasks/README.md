@@ -121,7 +121,7 @@
 
 ## M4：升級、重裝、降版
 
-依賴關係：051、052、055 隨時可以做；052 → 053 → 054；051＋054 → 057 → 058 → 059、060（可以同時做）；055 → 056；055＋057 → 061；057＋059＋060＋061 → 062 → 063
+依賴關係：051、052、055 隨時可以做；052 → 053 → 054；051＋054 → 057 → 058 → 059、060（可以同時做）；055 → 056；055＋057 → 061；057＋059＋060＋061 → 062 → 063；058＋059 → 064 → 063
 
 | # | 標題 | 危險區 | 建議模型 | 審查 | 狀態 |
 |---|---|---|---|---|---|
@@ -132,14 +132,15 @@
 | [055](m4/055-conflict-folder-name.md) | 清單和打包設定多一格「撞名時的名稱」 | 否 | DeepSeek | Opus | 完成 |
 | [056](m4/056-packager-conflict-field.md) | 打包工具放「撞名時的名稱」那一格 | 否 | DeepSeek | Opus＋使用者看實際視窗 | 完成 |
 | [057](m4/057-check-upgrade-kind.md) | 安裝檔開啟時判斷第一次、升級、重新安裝、降版 | 是 | Opus | — | 完成 |
-| [058](m4/058-upgrade-files.md) | 升級的安裝流程：只寫有變的檔案 | 是 | Sonnet | — | 完成 |
-| [059](m4/059-upgrade-finish.md) | 升級的收尾：刪備份、改過的留在旁邊、可以重跑 | 是 | Sonnet | — | 待做 |
-| [060](m4/060-upgrade-in-use.md) | 升級前先查程式有沒有開著 | 是 | Sonnet | — | 待做 |
-| [061](m4/061-conflict-folder-install.md) | 預設位置有別人的同名資料夾時，裝成撞名時的名稱 | 是 | Sonnet | — | 待做 |
+| [058](m4/058-upgrade-files.md) | 升級的安裝流程：只寫有變的檔案 | 是 | Sonnet | Opus | 完成 |
+| [059](m4/059-upgrade-finish.md) | 升級的收尾：刪備份、改過的留在旁邊、可以重跑 | 是 | Sonnet | Opus | 待做 |
+| [060](m4/060-upgrade-in-use.md) | 升級前先查程式有沒有開著 | 是 | Sonnet | Opus | 待做 |
+| [061](m4/061-conflict-folder-install.md) | 預設位置有別人的同名資料夾時，裝成撞名時的名稱 | 是 | Sonnet | Opus | 待做 |
 | [062](m4/062-upgrade-screens.md) | 畫面：升級、重新安裝、降版警告、撞名 | 否 | DeepSeek | Opus＋使用者看實際視窗 | 待做（先給使用者看文字） |
+| [064](m4/064-upgrade-shortcut.md) | 升級時更新開始功能表捷徑 | 是 | Sonnet | Opus | 待做 |
 | [063](m4/063-m4-acceptance.md) | M4 驗收 | 否 | Opus | 使用者手動裝拆 | 待做 |
 
-M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet 的單改給 OpenCode 的 `build`（DeepSeek V4.1 Flash，免費）跑，做完由 Opus 看 diff、跑三個檢查再 commit（2026-12-15 使用者決定）。危險區照 Claude Code 的分工由 Opus 自己寫；換到 OpenCode 時要 `review` 審。
+M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet 的單改給 OpenCode 的 `build`（DeepSeek V4.1 Flash，免費）跑，做完由 Opus 看 diff、跑三個檢查再 commit（2026-12-15 使用者決定）。2026-12-16 起 Opus 只審查不寫程式，危險區的單由 Claude Code 的 Sonnet 小幫手實作，Opus 逐行審查；換到 OpenCode 時要 `review` 審。
 
 ## 全部單子共用的規定
 
