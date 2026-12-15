@@ -2795,3 +2795,228 @@ fn 第一次安裝_檔案開著也不查() {
     let report = s.plain().unwrap();
     assert_installed(&s, &report);
 }
+
+// ---- 任務單 061：預設位置有別人的同名資料夾 ----
+// 測試環境的 `folder_name` 是 `TestApp`，撞名時的名稱預設是 `TestApp 2`。
+
+const OTHER_TEXT: &str = "別人的東西";
+
+fn programs(s: &Setup, name: &str) -> PathBuf {
+    s.t.env.programs_dir.join(name)
+}
+
+/// 在 `programs_dir\<name>` 放一個別人的檔案。
+fn put_other(s: &Setup, name: &str) {
+    let dir = programs(s, name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("other.txt"), OTHER_TEXT).unwrap();
+}
+
+/// 資料夾裡全部的項目（相對路徑）與檔案內容，資料夾的內容記為 `None`。
+fn snapshot(dir: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
+    fn rec(root: &Path, dir: &Path, out: &mut BTreeMap<String, Option<Vec<u8>>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if path.is_dir() {
+                out.insert(rel, None);
+                rec(root, &path, out);
+            } else {
+                out.insert(rel, Some(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    rec(dir, dir, &mut out);
+    out
+}
+
+/// `TestApp` 放別人的檔案與子資料夾裡的檔案，回傳 `check` 找到的改裝位置。
+fn conflict_setup() -> (Setup, PathBuf) {
+    let s = Setup::new();
+    put_other(&s, "TestApp");
+    let sub = programs(&s, "TestApp").join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(sub.join("keep.txt"), OTHER_TEXT).unwrap();
+    let c = check_untouched(&s);
+    let proposed = c.conflict.unwrap().proposed.unwrap();
+    assert_eq!(proposed, programs(&s, "TestApp 2"));
+    (s, proposed)
+}
+
+#[test]
+fn 撞名_預設位置不存在_不算撞名() {
+    let s = Setup::new();
+    let c = check_untouched(&s);
+    assert_eq!(c.conflict, None);
+}
+
+#[test]
+fn 撞名_預設位置是空資料夾_不算撞名() {
+    let s = Setup::new();
+    fs::create_dir_all(programs(&s, "TestApp")).unwrap();
+    let c = check_untouched(&s);
+    assert_eq!(c.conflict, None);
+}
+
+#[test]
+fn 撞名_預設位置有別人的檔案_改裝成撞名時的名稱() {
+    let s = Setup::new();
+    put_other(&s, "TestApp");
+    let c = check_untouched(&s);
+    assert_eq!(
+        c.conflict,
+        Some(Conflict {
+            existing: programs(&s, "TestApp"),
+            proposed: Some(programs(&s, "TestApp 2")),
+        })
+    );
+    assert_eq!(c.install_dir, programs(&s, "TestApp"));
+    assert_eq!(c.kind, Kind::Fresh);
+}
+
+#[test]
+fn 撞名_預設位置是檔案_也算撞名() {
+    let s = Setup::new();
+    fs::write(programs(&s, "TestApp"), OTHER_TEXT).unwrap();
+    let c = check_untouched(&s);
+    let conflict = c.conflict.unwrap();
+    assert_eq!(conflict.existing, programs(&s, "TestApp"));
+    assert_eq!(conflict.proposed, Some(programs(&s, "TestApp 2")));
+}
+
+#[test]
+fn 撞名_撞名時的名稱是空資料夾_可以用() {
+    let s = Setup::new();
+    put_other(&s, "TestApp");
+    fs::create_dir_all(programs(&s, "TestApp 2")).unwrap();
+    let c = check_untouched(&s);
+    assert_eq!(
+        c.conflict.unwrap().proposed,
+        Some(programs(&s, "TestApp 2"))
+    );
+}
+
+#[test]
+fn 撞名_連撞好幾個_往後加數字() {
+    let s = Setup::new();
+    for name in ["TestApp", "TestApp 2", "TestApp 3"] {
+        put_other(&s, name);
+    }
+    let c = check_untouched(&s);
+    assert_eq!(
+        c.conflict.unwrap().proposed,
+        Some(programs(&s, "TestApp 4"))
+    );
+}
+
+#[test]
+fn 撞名_撞到99_裝不了() {
+    let s = Setup::new();
+    put_other(&s, "TestApp");
+    for n in 2..=99 {
+        put_other(&s, &format!("TestApp {n}"));
+    }
+    let c = check_untouched(&s);
+    let conflict = c.conflict.unwrap();
+    assert_eq!(conflict.existing, programs(&s, "TestApp"));
+    assert_eq!(conflict.proposed, None);
+}
+
+#[test]
+fn 撞名_上次沒裝完在預設位置_不算撞名() {
+    let mut s = Setup::new();
+    s.dir = programs(&s, "TestApp");
+    let hooks = Hooks {
+        fail_point: Some("after_registry"),
+        crash: true,
+        ..Hooks::default()
+    };
+    assert!(s.go(&hooks).is_err());
+    assert!(fs::read_dir(&s.dir).unwrap().next().is_some());
+    let c = check_untouched(&s);
+    assert_eq!(c.conflict, None);
+    assert!(c.previous_unfinished);
+    let report = s.plain().unwrap();
+    assert_installed(&s, &report);
+}
+
+#[test]
+fn 撞名_已經裝過_不看預設位置() {
+    let mut s = Setup::new();
+    s.plain().unwrap();
+    put_other(&s, "TestApp");
+    s.version = "1.2.4".into();
+    s.rebuild();
+    let c = check_untouched(&s);
+    assert_eq!(c.kind, upgrade_from("1.2.3"));
+    assert_eq!(c.conflict, None);
+}
+
+#[test]
+fn 撞名_裝到撞名時的名稱_撞名的資料夾原封不動() {
+    let (mut s, proposed) = conflict_setup();
+    let taken = snapshot(&programs(&s, "TestApp"));
+    s.dir = proposed;
+    let report = s.plain().unwrap();
+    assert_installed(&s, &report);
+    assert_eq!(snapshot(&programs(&s, "TestApp")), taken);
+    uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
+    assert_eq!(snapshot(&programs(&s, "TestApp")), taken);
+}
+
+#[test]
+fn 撞名_裝到撞名時的名稱失敗_撞名的資料夾原封不動() {
+    let (mut s, proposed) = conflict_setup();
+    let taken = snapshot(&programs(&s, "TestApp"));
+    s.dir = proposed;
+    let hooks = Hooks {
+        fail_point: Some("before_commit"),
+        ..Hooks::default()
+    };
+    match s.go(&hooks) {
+        Err(InstallError::RolledBack { .. }) => {}
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(snapshot(&programs(&s, "TestApp")), taken);
+    assert!(!programs(&s, "TestApp 2").exists());
+}
+
+#[test]
+fn 撞名_按下去之前又被使用_不自己換名稱() {
+    let (mut s, proposed) = conflict_setup();
+    put_other(&s, "TestApp 2");
+    let first = snapshot(&programs(&s, "TestApp"));
+    let second = snapshot(&programs(&s, "TestApp 2"));
+    s.dir = proposed.clone();
+    match s.plain() {
+        Err(InstallError::DirNotEmpty { path }) => assert_eq!(path, proposed),
+        other => panic!("{other:?}"),
+    }
+    assert!(!programs(&s, "TestApp 3").exists());
+    assert_eq!(snapshot(&programs(&s, "TestApp")), first);
+    assert_eq!(snapshot(&programs(&s, "TestApp 2")), second);
+}
+
+#[test]
+fn 撞名_候選名稱() {
+    // (base, 第一個, 最後一個, 總數)
+    let cases = [
+        ("Haze 2", "Haze 2", "Haze 99", 98),
+        ("App 5", "App 5", "App 99", 95),
+        ("Haze Copy", "Haze Copy", "Haze Copy 99", 99),
+        ("Haze 99", "Haze 99", "Haze 99", 1),
+        ("Haze 150", "Haze 150", "Haze 150", 1),
+        ("Haze 007", "Haze 007", "Haze 99", 93),
+    ];
+    for (base, first, last, count) in cases {
+        let names = conflict_candidates(base);
+        assert_eq!(names.first().map(String::as_str), Some(first), "{base}");
+        assert_eq!(names.last().map(String::as_str), Some(last), "{base}");
+        assert_eq!(names.len(), count, "{base}");
+    }
+}

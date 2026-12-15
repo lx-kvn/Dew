@@ -491,7 +491,7 @@ pub struct Check {
     /// 安裝檔裡的清單（名稱、版本、之後的圖示）。
     pub manifest: Manifest,
     /// 真的會裝到哪：升級、重新安裝、降版是日誌最後一段裝好的安裝目錄；
-    /// 其他是預設安裝目錄 `programs_dir\<folder_name>`（撞名的處理是 061）。
+    /// 其他是預設安裝目錄 `programs_dir\<folder_name>`，撞名時仍然是預設位置，改裝的位置見 `conflict`。
     pub install_dir: PathBuf,
     /// 已經裝過就是 `Some`。`kind` 認得的話（升級、重新安裝、降版）[`install_watched`] 會接著升級，
     /// 認不得（`Kind::Unrecognized`）才回 `AlreadyInstalled`。
@@ -503,6 +503,18 @@ pub struct Check {
     pub version_order: Option<VersionOrder>,
     /// 有上次沒裝完的東西，真的開始安裝時會先還原它。
     pub previous_unfinished: bool,
+    /// 第一次安裝、預設位置又被別的資料夾使用時是 `Some`。其他情況都是 `None`。
+    /// 這時 `install_dir` 仍然是預設位置，改裝的位置在 `Conflict::proposed`。
+    pub conflict: Option<Conflict>,
+}
+
+/// 預設位置被別的資料夾使用時，`check` 找到的改裝位置（ADR-0013 第 6 點）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    /// 預設位置，也就是撞名的那個資料夾或檔案。
+    pub existing: PathBuf,
+    /// 可以改裝的位置。從撞名時的名稱開始往後加數字，試到 99 都被使用時是 `None`。
+    pub proposed: Option<PathBuf>,
 }
 
 /// 已經裝過的那一份。
@@ -626,6 +638,17 @@ pub fn check(env: &Env, exe: &Path) -> Result<Check, InstallError> {
         ),
     };
 
+    // 只有第一次安裝才看預設位置有沒有被別人使用。日誌記錄過的安裝目錄一律當成能裝。
+    let conflict = if kind == Kind::Fresh {
+        let ours: Vec<PathBuf> = runs
+            .as_deref()
+            .map(|runs| runs.iter().map(|r| r.begin.install_dir.clone()).collect())
+            .unwrap_or_default();
+        find_conflict(env, &manifest, &ours)
+    } else {
+        None
+    };
+
     Ok(Check {
         manifest,
         install_dir,
@@ -633,7 +656,83 @@ pub fn check(env: &Env, exe: &Path) -> Result<Check, InstallError> {
         kind,
         version_order,
         previous_unfinished,
+        conflict,
     })
+}
+
+/// 撞名時依序要試的資料夾名稱：先是 `base` 本身，再往後加數字，數字最大到 99。
+fn conflict_candidates(base: &str) -> Vec<String> {
+    let mut names = vec![base.to_string()];
+    // 結尾是「一個半形空白＋一個以上的 ASCII 數字」，而且前面的部分不是空字串時，從那個數字接著往後數。
+    let numbered = base.rsplit_once(' ').and_then(|(stem, digits)| {
+        let ok =
+            !stem.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+        if ok {
+            digits.parse::<u32>().ok().map(|n| (stem, n))
+        } else {
+            None
+        }
+    });
+    match numbered {
+        Some((stem, n)) => {
+            // `n` 大於或等於 99 時不再產生名稱，同時避免 `n + 1` 溢位。
+            if n < 99 {
+                for next in (n + 1)..=99 {
+                    names.push(format!("{stem} {next}"));
+                }
+            }
+        }
+        None => {
+            for next in 2..=99 {
+                names.push(format!("{base} {next}"));
+            }
+        }
+    }
+    names
+}
+
+/// 比較路徑用的字串：轉成小寫、去掉結尾的 `\`。
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy()
+        .to_lowercase()
+        .trim_end_matches('\\')
+        .to_string()
+}
+
+/// 這個位置能不能裝：不存在，或是空資料夾。
+/// `ours` 是這個 App ID 的日誌記錄過的安裝目錄，日誌記錄過的位置一律當成能裝。
+fn is_free(path: &Path, ours: &[PathBuf]) -> bool {
+    let key = path_key(path);
+    if ours.iter().any(|p| path_key(p) == key) {
+        return true;
+    }
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) => return e.kind() == io::ErrorKind::NotFound,
+    };
+    // 符號連結與 junction 的 `is_dir` 為假（`symlink_metadata` 不跟隨連結），所以一併當成不能裝。
+    if !meta.is_dir() {
+        return false;
+    }
+    match fs::read_dir(path) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(_) => false,
+    }
+}
+
+/// 第一次安裝時找撞名的改裝位置。預設位置能裝就回傳 `None`。
+fn find_conflict(env: &Env, manifest: &Manifest, ours: &[PathBuf]) -> Option<Conflict> {
+    let existing = env.programs_dir.join(&manifest.folder_name);
+    if is_free(&existing, ours) {
+        return None;
+    }
+    let existing_key = path_key(&existing);
+    let proposed = conflict_candidates(&manifest.conflict_folder_name_or_default())
+        .into_iter()
+        .map(|name| env.programs_dir.join(name))
+        .filter(|path| path_key(path) != existing_key)
+        .find(|path| is_free(path, ours));
+    Some(Conflict { existing, proposed })
 }
 
 /// 日誌是不是一次裝好的安裝：跳過回滾完的段，至少剩一段，而且每一段都已經 commit（任務單 054）。

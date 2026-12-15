@@ -1,6 +1,6 @@
 # 061：預設位置有別人的同名資料夾時，找出撞名時的名稱
 
-- 狀態：待做
+- 狀態：完成（commit 見 README 總表；2026-12-16 Sonnet 實作、Opus 審查）
 - 危險區：是（允許的根、決定裝到哪）
 - 建議模型：Sonnet（Claude Code 的小幫手）
 - 審查：Opus 逐行審查
@@ -166,3 +166,20 @@ cargo test --locked -p stub -- --test-threads=1
 - 不要改升級、重新安裝、降版的判斷。這些情況裝到日誌記錄的位置，不看預設位置。
 - 不要改畫面和 `main.rs`（見「要改的檔案」）。
 - 不要在 `install_with` 裡自己換下一個名稱。
+
+## 結果
+
+Sonnet 依照本單實作，Opus 逐行審查了 `conflict_candidates`、`is_free`、`find_conflict` 與 `check` 的接線。
+
+- 三個新函式都只讀取磁碟，沒有任何寫入、刪除或改名。`is_free` 遇到讀取錯誤時判斷為不能裝。
+- 只有 `Kind::Fresh` 會計算 `conflict`。`ours` 取自 `check` 已經讀過的日誌段，沒有再讀一次日誌。
+- `install_with`、`AllowedRoots`、`main.rs` 與畫面相關的檔案都沒有修改。`Check` 新增欄位後，其他地方不需要修改就能編譯。
+- 本單列出的 13 個測試全部通過，既有的測試也全部通過。
+
+實作者自行判斷、經 Opus 審查後接受的事項如下：
+
+1. `conflict_candidates` 在 `n` 小於 99 時才產生後面的名稱。這樣也避免了 `n` 為 `u32::MAX` 時 `n + 1` 溢位。
+2. `is_free` 以 `symlink_metadata` 的 `is_dir()` 判斷是否為資料夾。這個函式不跟隨連結，所以符號連結與 junction 都判斷為不能裝。
+3. 測試以輔助函式 `snapshot` 記錄資料夾裡每個項目的相對路徑與檔案內容，比對撞名的資料夾是否原封不動。
+4. 測試 9 把版本改成 `1.2.4` 後重新打包，產生新版的安裝檔。
+5. 測試 8 另外確認安裝停下後，預設位置裡確實留有檔案。測試 10 到 12 共用輔助函式 `conflict_setup` 準備撞名的資料夾。
