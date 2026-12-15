@@ -56,7 +56,7 @@
   - 照打的字存，用的時候去掉頭尾空白；去掉後是空的就當沒填（存設定檔時不寫這個鍵，055 已經做好）。
   - 收起來不會清掉值，再展開還在。
 - **提示**：沒錯的時候顯示「預設資料夾被別的程式佔用時改裝到這裡。留白就用「Haze 2」。」。
-  - 「Haze 2」是 `folder_name()` 後面加「 2」，名稱改了要跟著變。規則跟 `payload::Manifest::conflict_folder_name_or_default` 一樣。
+  - 「Haze 2」是 `folder_name()` 後面加「 2」，名稱改了要跟著變。規則跟負載那邊的 `Manifest::conflict_folder_name_or_default` 一樣，自己寫 `format!("{} 2", ..)` 就好。
   - 輸入框裡不放灰色的佔位字：系統的佔位字要 comctl32 v6，打包工具沒有。
 - **錯誤**：當場檢查。有錯時提示那一行換成錯誤字、改用錯誤色，「製作安裝檔」不能按（`can_make` 回 false）。錯誤字照下面的順序判斷，第一個中的就顯示：
 
@@ -69,12 +69,13 @@
   | 太長 | 名稱太長了。 |
   | 跟安裝資料夾名一樣（不分大小寫） | 不能跟安裝資料夾「Haze」一樣。（「Haze」是現在的 `folder_name()`） |
 
-  - 最後一定要用 `payload::check_folder_name` 把關：它說不行、上面的表卻都沒中，就顯示「這個名稱不能當資料夾名稱。」。上面的表是為了給看得懂的字，不是取代它。
+  - 最後一定要用 `builder::check_folder_name`（就是 `payload::check_folder_name`，`builder` 轉一手）把關：它說不行、上面的表卻都沒中，就顯示「這個名稱不能當資料夾名稱。」。上面的表是為了給看得懂的字，不是取代它。
   - 名稱改了，自動算的安裝資料夾名也會跟著變，可能變成跟撞名的名稱一樣，這時也要馬上變錯誤。
 - **收起來但值有錯**：「進階」兩個字和箭頭改用錯誤色，讓人知道製作鈕為什麼不能按。
 
 ## 要改的檔案（不在這裡的不要碰）
 
+- `crates/builder/src/lib.rs`：只加一行 `pub use name::check_folder_name;`，其他不動。打包工具沒有直接依賴 `payload`，要從 `builder` 拿（2026-12-15 DeepSeek 回報漏列，Opus 補上）。
 - `crates/packager/src/form.rs`
   - `conflict_folder_name: Option<String>` 改成存打的字（`String`）。
   - 新增：
@@ -115,7 +116,7 @@
   - 改名稱造成撞名：撞名的名稱填 `"Foo"`，把名稱改成 `Foo`，錯誤就出現。
   - 從設定檔來：設定檔有值就帶進來，存回去的值一樣；設定檔沒有就是空白。
   - 預設值：名稱是 Haze 時 `conflict_default()` 是 `"Haze 2"`，名稱改了跟著變。
-  - 跟負載的檢查一致：準備一張十幾個字串的表，每一個都要符合「`conflict_error()` 是 `None`」等於「`payload::check_folder_name` 通過，而且跟資料夾名不一樣」。
+  - 跟負載的檢查一致：準備一張十幾個字串的表，每一個都要符合「`conflict_error()` 是 `None`」等於「`builder::check_folder_name` 通過，而且跟資料夾名不一樣」。
 - view 的測試：
   - 收起來時底下那排的點擊範圍跟現在一模一樣。
   - 展開時都往下 92。
@@ -137,7 +138,7 @@
 
 ## 不要做的事
 
-- 不要碰 `crates/builder`、`crates/payload`、`crates/stub`：要用的檢查已經公開了（`payload::check_folder_name`）。
+- 除了上面那一行，不要碰 `crates/builder`、`crates/payload`、`crates/stub`，也不要改任何 `Cargo.toml`。
 - 不要做視窗高度的動畫。
 - 不要改其他頁（空白頁、製作中、完成、失敗）的版面。
 - 不要改現有四個欄位、主程式下拉框、左邊圖示那一欄的位置。
