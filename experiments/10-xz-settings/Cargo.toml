@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "exp10-xz-settings"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.93"
+publish = false
+
+[dependencies]
+# 跟正式程式同一版（Cargo.lock 裡是 0.4.9），多開 parallel 才有多核心的壓縮和解壓
+liblzma = { version = "=0.4.9", features = ["static", "parallel"] }
+
+[dependencies.windows]
+version = "0.62"
+features = ["Win32_System_ProcessStatus", "Win32_System_Threading"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
