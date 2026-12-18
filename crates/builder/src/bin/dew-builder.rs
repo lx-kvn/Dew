@@ -134,10 +134,21 @@ fn init(mut a: Vec<String>) -> Result<(), Fail> {
 
     let folder_name = match folder_arg {
         Some(f) => f,
-        None => builder::folder_from_name(&name).unwrap_or_else(|| {
-            println!("程式名稱取不出安裝資料夾名，用 App；要換名字用 --folder");
-            "App".into()
-        }),
+        None => match builder::folder_from_name(&name) {
+            Some(f) => f,
+            None => match builder::folder_from_id(&readable_id) {
+                Some(f) => {
+                    println!(
+                        "程式名稱取不出安裝資料夾名，改用可讀 ID 的最後一段「{f}」；要換名字用 --folder"
+                    );
+                    f
+                }
+                None => {
+                    println!("程式名稱和可讀 ID 都取不出安裝資料夾名，用 App；要換名字用 --folder");
+                    "App".into()
+                }
+            },
+        },
     };
     let icon = match icon_arg {
         Some(p) => IconSource::Png(absolute(&p)?),

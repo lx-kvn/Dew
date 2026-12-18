@@ -135,6 +135,31 @@ fn build_沒給輸出就放在設定檔旁邊_source_可以換() {
 }
 
 #[test]
+fn init_中文名稱用可讀_id_當資料夾名() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[
+        &"init",
+        &src,
+        &"-o",
+        &cfg,
+        &"--name",
+        &"霧",
+        &"--id",
+        &"com.dewtest.wu",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stdout).contains("改用可讀 ID 的最後一段「wu」"),
+        "{}",
+        text(&o.stdout)
+    );
+    let loaded = builder::BuildConfig::load(&cfg).unwrap();
+    assert_eq!(loaded.folder_name, "wu");
+}
+
+#[test]
 fn init_設定檔已存在就失敗且不覆蓋() {
     let t = TempDir::new();
     let src = make_source(&t.0);

@@ -561,6 +561,23 @@ fn 從名稱取資料夾_一般() {
 }
 
 #[test]
+fn 可讀_id_取資料夾名() {
+    assert_eq!(folder_from_id("com.lai.wu").as_deref(), Some("wu"));
+    assert_eq!(folder_from_id("  COM.Lai.Wu-2 ").as_deref(), Some("wu-2"));
+    assert_eq!(folder_from_id("com.lai.con"), None);
+    assert_eq!(folder_from_id("nodot"), None);
+    assert_eq!(folder_from_id(""), None);
+}
+
+#[test]
+fn 預設資料夾名_名稱優先_再來可讀_id_最後_app() {
+    assert_eq!(default_folder_name("Haze", "com.lai.wu"), "Haze");
+    assert_eq!(default_folder_name("霧", "com.lai.wu"), "wu");
+    assert_eq!(default_folder_name("霧", "com.lai.con"), "App");
+    assert_eq!(default_folder_name("霧", ""), "App");
+}
+
+#[test]
 fn 來源裡有交接點就不打包() {
     let t = TempDir::new();
     let src = make_source(&t.0);

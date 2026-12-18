@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use builder::{
-    BuildConfig, IconSource, IdError, NameError, Scan, folder_from_name, normalize_readable_id,
+    BuildConfig, IconSource, IdError, NameError, Scan, default_folder_name, normalize_readable_id,
     suggest_readable_id,
 };
 
@@ -79,7 +79,7 @@ pub struct Form {
     copyright: String,
     /// 撞名時的名稱，照打的字存；用的時候去掉頭尾空白
     conflict_folder_name: String,
-    /// 使用者（或舊設定檔）自己指定的安裝資料夾名；沒有就一直跟著名稱算
+    /// 使用者（或舊設定檔）自己指定的安裝資料夾名；沒有就一直跟著名稱和可讀 ID 算
     folder_custom: Option<String>,
     /// 名稱是設定檔的或使用者打的，換主程式時就不重猜
     name_touched: bool,
@@ -124,7 +124,7 @@ impl Form {
                 .unwrap_or_default(),
             // 設定檔的資料夾名剛好是當初從名稱自動算的，就當作「跟著名稱」
             folder_custom: config
-                .filter(|c| c.folder_name != auto_folder(&c.name))
+                .filter(|c| c.folder_name != auto_folder(&c.name, &c.readable_id))
                 .map(|c| c.folder_name.clone()),
             name_touched: config.is_some(),
         }
@@ -169,11 +169,11 @@ impl Form {
         self.id.follow(&self.publisher, &self.name);
     }
 
-    /// 實際會用的安裝資料夾名：自己指定過的照留，不然跟著現在的名稱算。
+    /// 實際會用的安裝資料夾名：自己指定過的照留，不然跟著現在的名稱和可讀 ID 算。
     pub fn folder_name(&self) -> String {
         self.folder_custom
             .clone()
-            .unwrap_or_else(|| auto_folder(self.name.trim()))
+            .unwrap_or_else(|| auto_folder(self.name.trim(), &self.id.text))
     }
 
     /// 可讀 ID 不合格的原因。沒動過又是空的（還沒輪到使用者填）不算，免得一打開就一片紅。
@@ -249,9 +249,9 @@ impl Form {
     }
 }
 
-/// 從名稱自動算的安裝資料夾名；取不出來用 `App`。
-fn auto_folder(name: &str) -> String {
-    folder_from_name(name).unwrap_or_else(|| "App".to_string())
+/// 從名稱自動算的安裝資料夾名，取不出來改用可讀 ID 的最後一段，再取不出來用 `App`。
+fn auto_folder(name: &str, readable_id: &str) -> String {
+    default_folder_name(name, readable_id)
 }
 
 fn guess_name(scan: &Scan, main: &str) -> String {
@@ -444,10 +444,10 @@ mod tests {
         assert_eq!(cfg.main_exe, "Haze.exe");
         assert_eq!(cfg.source, PathBuf::from("Nope").join("my-folder"));
 
-        // 名稱取不出資料夾名就用 App；設定檔的資料夾名優先
+        // 名稱取不出資料夾名就用可讀 ID 的最後一段；設定檔的資料夾名優先
         f.set_name("霧");
         f.id.user_edit("com.lai.fog");
-        assert_eq!(f.build_config().unwrap().0.folder_name, "App");
+        assert_eq!(f.build_config().unwrap().0.folder_name, "fog");
         let cfg = config("com.lai.haze");
         let mut g = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
         g.version = "1".into();
@@ -463,8 +463,28 @@ mod tests {
         assert_eq!(f.folder_name(), "Haze");
         f.set_name("DewTest Renamed");
         assert_eq!(f.build_config().unwrap().0.folder_name, "DewTest Renamed");
-        // 名稱取不出資料夾名就用 App
+        // 名稱取不出資料夾名就用可讀 ID 的最後一段
         f.set_name("霧");
+        assert_eq!(f.folder_name(), "haze");
+    }
+
+    #[test]
+    fn 資料夾名_名稱全是中文_用可讀_id_的最後一段() {
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        f.set_name("霧");
+        assert_eq!(f.folder_name(), "App", "可讀 ID 還是空的");
+        f.id.user_edit("com.lai.wu");
+        assert_eq!(f.folder_name(), "wu");
+        f.version = "1".into();
+        assert_eq!(f.build_config().unwrap().0.folder_name, "wu");
+    }
+
+    #[test]
+    fn 資料夾名_舊設定檔存的_app_照留() {
+        let mut cfg = config("com.lai.wu");
+        cfg.name = "霧".into();
+        cfg.folder_name = "App".into();
+        let f = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
         assert_eq!(f.folder_name(), "App");
     }
 
