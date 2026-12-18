@@ -175,3 +175,7 @@ stub 的測試約需 5 分鐘。不要以平行方式跑 stub 的測試，平行
 - `long_path_name` 的 `use` 敘述（`OsStrExt`、`OsStringExt`、`GetLongPathNameW`、`PCWSTR`）寫在函式內部，避免影響 `testing` 模組其他部分的匯入。
 - 重新配置緩衝區時，沒有像 `roots.rs` 的 `call_with_buf` 一樣設定長度上限，因為單子沒有要求，而且這個函式只在測試使用。
 - 本機無法重現 GitHub 執行環境的兩種情況，所以修正是否有效，仍需等 CI 驗證。
+
+### CI 的驗證
+
+2026-12-18 推上 GitHub 後，CI 第三次執行全部通過。上面 7 個失敗的測試都在 GitHub 的執行環境通過，兩個修正都已經確認有效。

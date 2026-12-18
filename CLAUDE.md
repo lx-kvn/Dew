@@ -94,7 +94,7 @@
 
 ## 自動檢查
 
-從第一天就開最嚴格的，有警告就算失敗。`.github/workflows/ci.yml` 已經寫好，會在 Windows 上跑同樣的檢查（測試和本機一樣拆成兩個指令，見下面），但 repo 還沒推上 GitHub，所以 CI 還沒實際執行過：
+從第一天就開最嚴格的，有警告就算失敗。`.github/workflows/ci.yml` 已經寫好，會在 Windows 上跑同樣的檢查（測試和本機一樣拆成兩個指令，見下面），repo 在 GitHub 上是私人 repo，每次推送都會執行（只改文件時跳過）：
 
 ```
 cargo fmt --check
