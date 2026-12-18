@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_UserProgramFiles, KF_FLAG_DEFAULT,
+    FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_UserProgramFiles, KF_FLAG_DONT_VERIFY,
     SHGetKnownFolderPath,
 };
 use windows::core::GUID;
@@ -37,12 +37,16 @@ pub struct Env {
 }
 
 /// 用 SHGetKnownFolderPath 取得系統資料夾。
+///
+/// 使用 `KF_FLAG_DONT_VERIFY`，資料夾不存在時也回傳路徑。例如使用者從來沒有安裝過
+/// 只給自己使用的程式時，`%LOCALAPPDATA%\Programs` 不存在，安裝流程會在安裝時建立它。
+/// 這個函式不會建立任何資料夾。
 pub(crate) fn known_folder(id: &GUID) -> io::Result<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
 
     // SAFETY: 回傳的字串由系統配置，讀完立刻用 CoTaskMemFree 釋放。
     unsafe {
-        let pwstr = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(io::Error::from)?;
+        let pwstr = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).map_err(io::Error::from)?;
         let path = std::ffi::OsString::from_wide(pwstr.as_wide());
         CoTaskMemFree(Some(pwstr.0 as *const _));
         Ok(PathBuf::from(path))
@@ -108,6 +112,30 @@ pub mod testing {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
+    /// 把已經存在的路徑轉成長檔名。
+    ///
+    /// 有些電腦的暫存資料夾是 8.3 短檔名（例如 `C:\Users\RUNNER~1\...`）。Windows 存捷徑時會把
+    /// 目標轉成長檔名，測試比較路徑時就會不一致，所以測試的根目錄一律先轉成長檔名。
+    fn long_path_name(p: &Path) -> PathBuf {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows::Win32::Storage::FileSystem::GetLongPathNameW;
+        use windows::core::PCWSTR;
+
+        let wide: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut buf = vec![0u16; 300];
+        loop {
+            // SAFETY: wide 以 0 結尾；緩衝區由本函式配置，並把它的長度一起傳入。
+            let n = unsafe { GetLongPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf)) } as usize;
+            if n == 0 {
+                panic!("轉換長檔名失敗：{}", p.display());
+            }
+            if n < buf.len() {
+                return PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+            }
+            buf = vec![0u16; n + 1];
+        }
+    }
+
     /// 開啟 HKCU 底下的機碼；存在回傳 true。
     pub fn hkcu_key_exists(subkey: &str) -> bool {
         let name = HSTRING::from(subkey);
@@ -130,6 +158,7 @@ pub mod testing {
             let name = random_name();
             let root = std::env::temp_dir().join(format!("{PRODUCT_NAME}Test-{name}"));
             fs::create_dir_all(&root).expect("建立暫存資料夾失敗");
+            let root = long_path_name(&root);
 
             let reg_root = format!("{TEST_REG_PREFIX}{name}");
             let sub = HSTRING::from(reg_root.as_str());
@@ -306,9 +335,12 @@ mod tests {
     }
 
     #[test]
-    fn current_user_三個資料夾是絕對路徑而且存在() {
+    fn current_user_三個資料夾是絕對路徑而且上層存在() {
         let env = Env::current_user().expect("取得系統資料夾失敗");
-        assert!(env.programs_dir.is_absolute() && env.programs_dir.is_dir());
+        // programs_dir 是 LocalAppData\Programs，使用者從來沒有安裝過只給自己使用的程式時不存在，
+        // 所以檢查它的上層。
+        assert!(env.programs_dir.is_absolute());
+        assert!(env.programs_dir.parent().is_some_and(|p| p.is_dir()));
         assert!(env.start_menu_dir.is_absolute() && env.start_menu_dir.is_dir());
         // data_dir 是 LocalAppData\Dew，不一定已經建立，所以檢查它的上層。
         assert!(env.data_dir.is_absolute());
