@@ -972,28 +972,96 @@ fn marker_for(ctx: &Ctx, run: Option<String>) -> Marker {
     }
 }
 
-/// 步驟 4～12。失敗就直接回傳錯誤，寫日誌的 writer 隨函式結束關掉；回滾由呼叫的人做。
+/// 升級這一輪才有的東西：舊版的日誌、備份暫存資料夾，以及舊版記過的檔案。
+struct UpgradeRun<'p> {
+    prior: &'p Prior,
+    backups: Backups,
+    recorded: Recorded,
+}
+
+/// 一輪安裝的全部步驟，全新安裝和升級（含重新安裝、降版）共用。
+/// 失敗就直接回傳錯誤，寫日誌的 writer 隨函式結束關掉；回滾由呼叫的人做。
 ///
-/// 測試停靠點：`after_pending`、`after_dir`、`after_uninstall_dir`、`after_begin`、`after_files`、
-/// `after_uninstall_exe`、`after_icon`、`after_registry`、`before_commit`（commit 之後還有 `after_commit`）。
+/// 升級、重新安裝、降版（任務單 058）接在同一份日誌後面開新的一段，只寫有變的檔案。
+/// 兩條路的差別如下：
+/// - 全新安裝才建安裝資料夾和解除安裝資料夾。升級時兩者都原本就在，不建。
+/// - 全新安裝用 `JournalWriter::begin` 開始日誌，升級用 `JournalWriter::append_run` 接續日誌。
+/// - 升級才有備份暫存資料夾 `<安裝目錄>\.dew-<run>\`，開頭先記 `create_dir`。
+/// - 升級的檔案不存在就新建，內容一樣就跳過，其他的先記 `replace_file`、舊檔改名搬進備份、再寫新檔。
+///   舊版有、新版沒有、而且使用者沒改過的檔案，記 `remove_file` 並搬進備份。
+/// - 升級時 `uninstall.exe`、`icon.png` 一律換成新的。
+/// - 升級時舊版建立的開始功能表捷徑先記 `remove_file` 並搬進備份，再建立新的。
+///   新的位置已經有別的檔案時不動它。全新安裝遇到同名檔案則失敗。
+///
+/// 測試停靠點，兩條路都有的：`after_pending`、`after_begin`、`after_files`、`after_uninstall_exe`、
+/// `after_icon`、`after_registry`、`before_commit`（commit 之後還有 `after_commit`）。
+///
+/// 只有全新安裝有的：`after_dir`、`after_uninstall_dir`。
+///
+/// 只有升級有的：`after_backup_dir`、`before_replace`、`after_backup`、`after_replace`
+/// （後三個每個取代的檔案各一次）、`before_remove_file`、`after_remove_file`、`after_remove`、
+/// `before_replace_uninstall_exe`、`after_backup_uninstall_exe`、`before_replace_icon`、
+/// `after_backup_icon`、`before_remove_shortcut`、`after_remove_shortcut`（每個舊捷徑各一次）。
+///
+/// 升級這段不收尾：備份暫存資料夾和裡面的舊檔留著，commit 之後由 [`finish::finish`] 處理。
 fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
-    if let Some(prior) = ctx.prior {
-        return run_upgrade(ctx, prog, prior);
-    }
-    #[cfg(test)]
-    let hooks = ctx.hooks;
     let manifest = ctx.manifest().clone();
     let app_id = manifest.app_id.clone();
 
-    // 4. 未完成標記（在動任何東西之前）。
+    // 1. 未完成標記（在動任何東西之前）。
     pending::write(ctx.env, &app_id, &marker_for(ctx, None)).map_err(step("寫未完成標記"))?;
     ctx.say("已寫入未完成標記");
     ctx.stop_point("after_pending")?;
 
-    // 5. 建安裝目錄（只建最後一層）。
-    //    例外：上層剛好是系統的「使用者程式」資料夾（%LOCALAPPDATA%\Programs）時，
-    //    它在新電腦上可能還不存在（020 手動測試踩到），先把它建起來。它是系統資料夾，
-    //    別的程式也會用，所以不記日誌、回滾也不刪；其他位置的上層照舊一定要已經存在。
+    // 2. 全新安裝才建安裝資料夾和解除安裝資料夾。升級時兩者都原本就在。
+    if ctx.prior.is_none() {
+        make_dirs(ctx, prog)?;
+    }
+
+    // 3. 開始或接續日誌，並把 run 識別碼補進標記。
+    let mut w = open_run(ctx, prog)?;
+    let run_id = w.run_id().to_string();
+    let roots = ctx.roots;
+    let mut rec = Recorder::new(&mut w, roots);
+
+    // 4. 升級才有備份暫存資料夾。
+    let mut up = match ctx.prior {
+        Some(prior) => Some(open_backups(ctx, &mut rec, prior, &run_id)?),
+        None => None,
+    };
+
+    // 5～7. 檔案、uninstall.exe、圖示。
+    write_files(ctx, &mut rec, &manifest, up.as_mut())?;
+    let uninstall_exe = write_uninstall_exe_for(ctx, &mut rec, up.as_mut())?;
+    write_icon(ctx, &mut rec, &manifest, up.as_mut())?;
+
+    // 8. 登錄表。
+    let main_exe = relative_path(ctx.install_dir, &manifest.main_exe);
+    let stub_len = ctx.payload.stub_len();
+    write_registry(&mut rec, ctx, &main_exe, &uninstall_exe, stub_len)?;
+    ctx.say(if up.is_some() {
+        "已更新登錄表的解除安裝資訊"
+    } else {
+        "已寫入登錄表的解除安裝資訊"
+    });
+    ctx.stop_point("after_registry")?;
+
+    // 9. 開始功能表捷徑。
+    let shortcut = place_shortcut(ctx, &mut rec, &manifest, &main_exe, up.as_mut())?;
+    ctx.stop_point("before_commit")?;
+
+    // 10. commit。
+    w.commit().map_err(step("寫入完成記號"))?;
+    ctx.say("日誌已 commit");
+    Ok(Done { main_exe, shortcut })
+}
+
+/// 全新安裝才有：建安裝資料夾和解除安裝資料夾。
+fn make_dirs(ctx: &mut Ctx, prog: &mut Made) -> Result<(), InstallError> {
+    // 建安裝目錄（只建最後一層）。
+    // 例外：上層剛好是系統的「使用者程式」資料夾（%LOCALAPPDATA%\Programs）時，
+    // 它在新電腦上可能還不存在（020 手動測試踩到），先把它建起來。它是系統資料夾，
+    // 別的程式也會用，所以不記日誌、回滾也不刪；其他位置的上層照舊一定要已經存在。
     match fs::symlink_metadata(ctx.install_dir) {
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -1008,8 +1076,8 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     }
     ctx.stop_point("after_dir")?;
 
-    // 6. 解除安裝資料夾：上層是本程式自己的資料夾（create_dir_all、不記日誌），
-    //    `<App ID>` 這層也在日誌之前建，所以不記日誌；回滾時空了才刪。
+    // 解除安裝資料夾：上層是本程式自己的資料夾（create_dir_all、不記日誌），
+    // `<App ID>` 這層也在日誌之前建，所以不記日誌；回滾時空了才刪。
     let udir = ctx.uninstall_dir();
     let parent = udir
         .parent()
@@ -1038,90 +1106,258 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     }
     ctx.say("已建立解除安裝資料夾");
     ctx.stop_point("after_uninstall_dir")?;
+    Ok(())
+}
 
-    // 7. 開始日誌，並把 run 識別碼補進標記。
-    let mut w = JournalWriter::begin(&ctx.journal_path(), begin_info(ctx, prog))
-        .map_err(step("開始日誌"))?;
+/// 全新安裝開始日誌，升級接續日誌，並把 run 識別碼補進未完成標記。
+fn open_run(ctx: &mut Ctx, prog: &Made) -> Result<JournalWriter, InstallError> {
+    let app_id = ctx.manifest().app_id.clone();
+    let w = match ctx.prior {
+        None => JournalWriter::begin(&ctx.journal_path(), begin_info(ctx, prog))
+            .map_err(step("開始日誌"))?,
+        Some(_) => JournalWriter::append_run(&ctx.journal_path(), begin_info(ctx, prog))
+            .map_err(step("接續日誌"))?,
+    };
     #[cfg(test)]
-    {
-        w.fail_record_at = hooks.fail_record_at;
-    }
+    let w = {
+        let mut w = w;
+        w.fail_record_at = ctx.hooks.fail_record_at;
+        w
+    };
     pending::write(
         ctx.env,
         &app_id,
         &marker_for(ctx, Some(w.run_id().to_string())),
     )
     .map_err(step("更新未完成標記"))?;
-    ctx.say("日誌已開始");
+    ctx.say(if ctx.prior.is_some() {
+        "日誌已接續"
+    } else {
+        "日誌已開始"
+    });
     ctx.stop_point("after_begin")?;
-    let roots = ctx.roots;
-    let mut rec = Recorder::new(&mut w, roots);
+    Ok(w)
+}
 
-    // 8. 檔案。每一塊都回報進度、問一次要不要取消。
-    {
-        let report = &mut ctx.report;
-        let cancel = ctx.cancel;
-        let mut watch = |done: u64| {
-            report.during(done);
-            !cancel.load(Ordering::Acquire)
-        };
-        let installer =
-            FileInstaller::new(&mut rec, ctx.install_dir.to_path_buf()).with_watch(&mut watch);
-        #[cfg(test)]
-        let installer = match hooks.batch_files {
-            Some(n) => installer.with_batch(n, u64::MAX),
-            None => installer,
-        };
-        let mut installer = installer;
-        let files = ctx.payload.files().map_err(step("讀安裝內容"))?;
-        let stats = installer
-            .install_all(&manifest, files)
-            .map_err(|e| match e {
-                files::InstallError::Stopped => InstallError::Cancelled,
-                e => step("寫檔案")(e),
+/// 升級才有：記 `create_dir`，建備份暫存資料夾。
+fn open_backups<'p>(
+    ctx: &mut Ctx,
+    rec: &mut Recorder,
+    prior: &'p Prior,
+    run_id: &str,
+) -> Result<UpgradeRun<'p>, InstallError> {
+    let backup_dir = ctx.install_dir.join(backup_dir_name(run_id));
+    let op = Op::CreateDir {
+        path: backup_dir.clone(),
+    };
+    rec.record(&[op]).map_err(record_step("記備份資料夾"))?;
+    fs::create_dir(&backup_dir).map_err(step("建備份資料夾"))?;
+    ctx.say("已建立備份資料夾");
+    ctx.stop_point("after_backup_dir")?;
+    Ok(UpgradeRun {
+        prior,
+        backups: Backups::new(backup_dir),
+        recorded: Recorded::from_runs(&prior.runs),
+    })
+}
+
+/// 建一個寫檔案用的 `FileInstaller` 交給 `f`：每一塊都回報進度、問一次要不要取消。
+/// 測試可以用 `Hooks::batch_files` 改批次大小。`files::InstallError::Stopped` 轉成 `InstallError::Cancelled`，
+/// 其他錯誤的步驟名稱是「寫檔案」。
+fn with_installer<T>(
+    ctx: &mut Ctx,
+    rec: &mut Recorder,
+    f: impl FnOnce(&mut FileInstaller) -> Result<T, files::InstallError>,
+) -> Result<T, InstallError> {
+    let report = &mut ctx.report;
+    let cancel = ctx.cancel;
+    let mut watch = |done: u64| {
+        report.during(done);
+        !cancel.load(Ordering::Acquire)
+    };
+    let installer = FileInstaller::new(rec, ctx.install_dir.to_path_buf()).with_watch(&mut watch);
+    #[cfg(test)]
+    let installer = match ctx.hooks.batch_files {
+        Some(n) => installer.with_batch(n, u64::MAX),
+        None => installer,
+    };
+    let mut installer = installer;
+    f(&mut installer).map_err(files_err)
+}
+
+/// 檔案。全新安裝全部寫入；升級只寫有變的，再把新版已經沒有的檔案搬進備份。
+fn write_files(
+    ctx: &mut Ctx,
+    rec: &mut Recorder,
+    manifest: &Manifest,
+    up: Option<&mut UpgradeRun>,
+) -> Result<(), InstallError> {
+    let payload = ctx.payload;
+    let files = payload.files().map_err(step("讀安裝內容"))?;
+    match up {
+        None => {
+            let stats =
+                with_installer(ctx, rec, |installer| installer.install_all(manifest, files))?;
+            let msg = format!("已寫入 {} 個檔案、{} 個資料夾", stats.files, stats.dirs);
+            ctx.say(&msg);
+            ctx.stop_point("after_files")?;
+        }
+        Some(up) => {
+            let hooks = ctx.hooks;
+            let cancel = ctx.cancel;
+            let mut gate = |name: &'static str, n: usize| gate_point(hooks, cancel, name, n);
+            let stats = with_installer(ctx, rec, |installer| {
+                let mut u = Upgrade {
+                    recorded: &up.recorded,
+                    backups: &mut up.backups,
+                    gate: &mut gate,
+                };
+                installer.upgrade_all(manifest, files, &mut u)
             })?;
-        let msg = format!("已寫入 {} 個檔案、{} 個資料夾", stats.files, stats.dirs);
-        ctx.say(&msg);
-    }
-    ctx.stop_point("after_files")?;
+            let msg = format!(
+                "新建 {} 個、取代 {} 個、沒變 {} 個檔案，新建 {} 個資料夾",
+                stats.created, stats.replaced, stats.skipped, stats.dirs
+            );
+            ctx.say(&msg);
+            ctx.stop_point("after_files")?;
 
-    // 9. uninstall.exe。
-    let uninstall_exe = udir.join(UNINSTALL_EXE);
+            // 舊版有、新版沒有的檔案。
+            let gone = with_installer(ctx, rec, |installer| {
+                let mut u = Upgrade {
+                    recorded: &up.recorded,
+                    backups: &mut up.backups,
+                    gate: &mut gate,
+                };
+                installer.remove_obsolete(manifest, &mut u)
+            })?;
+            let msg = format!(
+                "新版已經沒有的檔案：搬走 {} 個、使用者改過所以留下 {} 個",
+                gone.removed.len(),
+                gone.kept.len()
+            );
+            ctx.say(&msg);
+            ctx.stop_point("after_remove")?;
+        }
+    }
+    Ok(())
+}
+
+/// uninstall.exe。全新安裝新寫一個，升級一律換成新的。回傳它的路徑。
+fn write_uninstall_exe_for(
+    ctx: &mut Ctx,
+    rec: &mut Recorder,
+    up: Option<&mut UpgradeRun>,
+) -> Result<PathBuf, InstallError> {
+    let uninstall_exe = ctx.uninstall_dir().join(UNINSTALL_EXE);
     let stub_len = ctx.payload.stub_len();
-    write_uninstall_exe(&mut rec, ctx.exe, stub_len, &uninstall_exe)?;
+    match up {
+        None => write_uninstall_exe(rec, ctx.exe, stub_len, &uninstall_exe)?,
+        Some(up) => {
+            let exe = ctx.exe;
+            put_file(
+                rec,
+                &PutFile {
+                    dest: &uninstall_exe,
+                    content: Content::Prefix { exe, len: stub_len },
+                    what: "寫 uninstall.exe",
+                    points: ("before_replace_uninstall_exe", "after_backup_uninstall_exe"),
+                },
+                &mut up.backups,
+                &mut |name| ctx.stop_point(name),
+            )?;
+        }
+    }
     ctx.say("已寫入 uninstall.exe");
     ctx.stop_point("after_uninstall_exe")?;
+    Ok(uninstall_exe)
+}
 
-    // 9b. 打包時放的圖示，給解除安裝畫面用（任務單 026）。清單沒有就不寫、不記。
-    //     它在解除安裝資料夾裡，拆的時候算「入口」，跟 uninstall.exe 一起最後拆（024）。
+/// 打包時放的圖示，給解除安裝畫面用（任務單 026）。清單沒有就不寫、不記。
+/// 它在解除安裝資料夾裡，拆的時候算「入口」，跟 uninstall.exe 一起最後拆（024）。
+/// 新版沒有圖示、舊版有的話，舊的 `icon.png` 留著（`remove_file` 只能搬安裝目錄底下的檔案）。
+fn write_icon(
+    ctx: &mut Ctx,
+    rec: &mut Recorder,
+    manifest: &Manifest,
+    up: Option<&mut UpgradeRun>,
+) -> Result<(), InstallError> {
     if let Some(png) = &manifest.icon_png {
-        write_new_file(&mut rec, &udir.join(ICON_PNG), png, "寫圖示")?;
+        let dest = ctx.uninstall_dir().join(ICON_PNG);
+        match up {
+            None => write_new_file(rec, &dest, png, "寫圖示")?,
+            Some(up) => put_file(
+                rec,
+                &PutFile {
+                    dest: &dest,
+                    content: Content::Bytes(png),
+                    what: "寫圖示",
+                    points: ("before_replace_icon", "after_backup_icon"),
+                },
+                &mut up.backups,
+                &mut |name| ctx.stop_point(name),
+            )?,
+        }
         ctx.say("已寫入圖示");
     }
     ctx.stop_point("after_icon")?;
+    Ok(())
+}
 
-    // 10. 登錄表。
-    let main_exe = relative_path(ctx.install_dir, &manifest.main_exe);
-    write_registry(&mut rec, ctx, &main_exe, &uninstall_exe, stub_len)?;
-    ctx.say("已寫入登錄表的解除安裝資訊");
-    ctx.stop_point("after_registry")?;
-
-    // 11. 捷徑。開始功能表資料夾正式環境一定存在，測試環境不一定，這個資料夾不記日誌。
+/// 開始功能表捷徑。全新安裝遇到同名檔案就失敗；升級先把舊版建立的搬進備份，
+/// 再建立新的，新的位置已經有別的檔案時不動它。
+fn place_shortcut(
+    ctx: &mut Ctx,
+    rec: &mut Recorder,
+    manifest: &Manifest,
+    main_exe: &Path,
+    up: Option<&mut UpgradeRun>,
+) -> Result<PathBuf, InstallError> {
+    // 開始功能表資料夾正式環境一定存在，測試環境不一定，這個資料夾不記日誌。
     fs::create_dir_all(&ctx.env.start_menu_dir).map_err(step("建開始功能表資料夾"))?;
-    let shortcut = create_shortcut(
-        &mut rec,
-        &ctx.env.start_menu_dir,
-        &manifest.app_name,
-        &main_exe,
-    )
-    .map_err(step("建開始功能表捷徑"))?;
-    ctx.say("已建立開始功能表捷徑");
-    ctx.stop_point("before_commit")?;
-
-    // 12. commit。
-    w.commit().map_err(step("寫入完成記號"))?;
-    ctx.say("日誌已 commit");
-    Ok(Done { main_exe, shortcut })
+    let Some(up) = up else {
+        let shortcut = create_shortcut(rec, &ctx.env.start_menu_dir, &manifest.app_name, main_exe)
+            .map_err(step("建開始功能表捷徑"))?;
+        ctx.say("已建立開始功能表捷徑");
+        return Ok(shortcut);
+    };
+    for old in prior_shortcuts(&up.prior.runs) {
+        match fs::symlink_metadata(&old) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(step("檢查開始功能表捷徑")(e)),
+            Ok(meta) if !meta.file_type().is_file() => {
+                ctx.say(&format!(
+                    "開始功能表的捷徑位置不是檔案，沒有更動：{}",
+                    old.display()
+                ));
+            }
+            Ok(_) => {
+                let backup = up.backups.take();
+                let op = Op::RemoveFile {
+                    path: old.clone(),
+                    backup: backup.clone(),
+                };
+                rec.record(&[op]).map_err(record_step("記移除舊捷徑"))?;
+                ctx.stop_point("before_remove_shortcut")?;
+                files::move_aside(&old, &backup).map_err(step("移除舊捷徑"))?;
+                ctx.stop_point("after_remove_shortcut")?;
+                ctx.say("已移除舊的開始功能表捷徑");
+            }
+        }
+    }
+    let new = shortcut_path(&ctx.env.start_menu_dir, &manifest.app_name, main_exe);
+    match fs::symlink_metadata(&new) {
+        Ok(_) => {
+            ctx.say("開始功能表已經有其他捷徑，沒有更動");
+            Ok(new)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let made = create_shortcut(rec, &ctx.env.start_menu_dir, &manifest.app_name, main_exe)
+                .map_err(step("建開始功能表捷徑"))?;
+            ctx.say("已建立開始功能表捷徑");
+            Ok(made)
+        }
+        Err(e) => Err(step("檢查開始功能表捷徑")(e)),
+    }
 }
 
 /// 舊版建立、而且之後沒有被 `remove_file` 搬走的捷徑，依第一次出現的順序。
@@ -1146,222 +1382,8 @@ fn prior_shortcuts(runs: &[Run]) -> Vec<PathBuf> {
     found
 }
 
-/// 升級、重新安裝、降版（任務單 058）。接在同一份日誌後面開新的一段，只寫有變的檔案。
-///
-/// 順序：
-/// 1. 寫未完成標記。
-/// 2. 接著寫日誌（`run_begin`，`install_dir_created` 是 `false`），把 run 識別碼補進標記。
-/// 3. 記 `create_dir`，建備份暫存資料夾 `<安裝目錄>\.dew-<run>\`。
-/// 4. 檔案：不存在就新建，內容一樣就跳過，其他的先記 `replace_file`、舊檔改名搬進備份、再寫新檔。
-/// 5. 舊版有、新版沒有、而且使用者沒改過的檔案，記 `remove_file` 並搬進備份。
-/// 6. `uninstall.exe`、`icon.png` 一律換成新的。
-/// 7. 登錄表。
-/// 8. 開始功能表捷徑：舊版建立的先記 `remove_file` 並搬進備份，再建立新的。新的位置已經有別的檔案時不動它。
-/// 9. commit。
-///
-/// 測試停靠點：`after_pending`、`after_begin`、`after_backup_dir`、`before_replace`、`after_backup`、
-/// `after_replace`（後三個每個取代的檔案各一次）、`after_files`、`before_remove_file`、
-/// `after_remove_file`、`after_remove`、`before_replace_uninstall_exe`、`after_backup_uninstall_exe`、
-/// `after_uninstall_exe`、`before_replace_icon`、`after_backup_icon`、`after_icon`、`after_registry`、
-/// `before_remove_shortcut`、`after_remove_shortcut`（每個舊捷徑各一次）、
-/// `before_commit`（commit 之後還有 `after_commit`）。
-///
-/// 這段不收尾：備份暫存資料夾和裡面的舊檔留著，commit 之後由 [`finish::finish`] 處理。
-fn run_upgrade(ctx: &mut Ctx, prog: &mut Made, prior: &Prior) -> Result<Done, InstallError> {
-    let hooks = ctx.hooks;
-    let cancel = ctx.cancel;
-    let roots = ctx.roots;
-    let manifest = ctx.manifest().clone();
-    let app_id = manifest.app_id.clone();
-
-    // 1. 未完成標記（在動任何東西之前）。
-    pending::write(ctx.env, &app_id, &marker_for(ctx, None)).map_err(step("寫未完成標記"))?;
-    ctx.say("已寫入未完成標記");
-    ctx.stop_point("after_pending")?;
-
-    // 2. 接著寫日誌。安裝資料夾和解除安裝資料夾都原本就在，不建。
-    let mut w = JournalWriter::append_run(&ctx.journal_path(), begin_info(ctx, prog))
-        .map_err(step("接續日誌"))?;
-    #[cfg(test)]
-    {
-        w.fail_record_at = hooks.fail_record_at;
-    }
-    let run_id = w.run_id().to_string();
-    pending::write(ctx.env, &app_id, &marker_for(ctx, Some(run_id.clone())))
-        .map_err(step("更新未完成標記"))?;
-    ctx.say("日誌已接續");
-    ctx.stop_point("after_begin")?;
-    let mut rec = Recorder::new(&mut w, roots);
-
-    // 3. 備份暫存資料夾。
-    let backup_dir = ctx.install_dir.join(backup_dir_name(&run_id));
-    let op = Op::CreateDir {
-        path: backup_dir.clone(),
-    };
-    rec.record(&[op]).map_err(record_step("記備份資料夾"))?;
-    fs::create_dir(&backup_dir).map_err(step("建備份資料夾"))?;
-    ctx.say("已建立備份資料夾");
-    ctx.stop_point("after_backup_dir")?;
-
-    let mut backups = Backups::new(backup_dir);
-    let recorded = Recorded::from_runs(&prior.runs);
-    let mut gate = |name: &'static str, n: usize| gate_point(hooks, cancel, name, n);
-
-    // 4. 檔案。每一塊都回報進度、問一次要不要取消。
-    {
-        let report = &mut ctx.report;
-        let mut watch = |done: u64| {
-            report.during(done);
-            !cancel.load(Ordering::Acquire)
-        };
-        let installer =
-            FileInstaller::new(&mut rec, ctx.install_dir.to_path_buf()).with_watch(&mut watch);
-        #[cfg(test)]
-        let installer = match hooks.batch_files {
-            Some(n) => installer.with_batch(n, u64::MAX),
-            None => installer,
-        };
-        let mut installer = installer;
-        let files = ctx.payload.files().map_err(step("讀安裝內容"))?;
-        let mut up = Upgrade {
-            recorded: &recorded,
-            backups: &mut backups,
-            gate: &mut gate,
-        };
-        let stats = installer
-            .upgrade_all(&manifest, files, &mut up)
-            .map_err(upgrade_err)?;
-        let msg = format!(
-            "新建 {} 個、取代 {} 個、沒變 {} 個檔案，新建 {} 個資料夾",
-            stats.created, stats.replaced, stats.skipped, stats.dirs
-        );
-        ctx.say(&msg);
-    }
-    ctx.stop_point("after_files")?;
-
-    // 5. 舊版有、新版沒有的檔案。
-    {
-        let report = &mut ctx.report;
-        let mut watch = |done: u64| {
-            report.during(done);
-            !cancel.load(Ordering::Acquire)
-        };
-        let mut installer =
-            FileInstaller::new(&mut rec, ctx.install_dir.to_path_buf()).with_watch(&mut watch);
-        let mut up = Upgrade {
-            recorded: &recorded,
-            backups: &mut backups,
-            gate: &mut gate,
-        };
-        let gone = installer
-            .remove_obsolete(&manifest, &mut up)
-            .map_err(upgrade_err)?;
-        let msg = format!(
-            "新版已經沒有的檔案：搬走 {} 個、使用者改過所以留下 {} 個",
-            gone.removed.len(),
-            gone.kept.len()
-        );
-        ctx.say(&msg);
-    }
-    ctx.stop_point("after_remove")?;
-
-    // 6. uninstall.exe（一律換成新的）和圖示。
-    let udir = ctx.uninstall_dir();
-    let uninstall_exe = udir.join(UNINSTALL_EXE);
-    let stub_len = ctx.payload.stub_len();
-    let exe = ctx.exe;
-    put_file(
-        &mut rec,
-        &PutFile {
-            dest: &uninstall_exe,
-            content: Content::Prefix { exe, len: stub_len },
-            what: "寫 uninstall.exe",
-            points: ("before_replace_uninstall_exe", "after_backup_uninstall_exe"),
-        },
-        &mut backups,
-        &mut |name| ctx.stop_point(name),
-    )?;
-    ctx.say("已寫入 uninstall.exe");
-    ctx.stop_point("after_uninstall_exe")?;
-
-    // 新版沒有圖示、舊版有的話，舊的 `icon.png` 留著（`remove_file` 只能搬安裝目錄底下的檔案）。
-    if let Some(png) = &manifest.icon_png {
-        put_file(
-            &mut rec,
-            &PutFile {
-                dest: &udir.join(ICON_PNG),
-                content: Content::Bytes(png),
-                what: "寫圖示",
-                points: ("before_replace_icon", "after_backup_icon"),
-            },
-            &mut backups,
-            &mut |name| ctx.stop_point(name),
-        )?;
-        ctx.say("已寫入圖示");
-    }
-    ctx.stop_point("after_icon")?;
-
-    // 7. 登錄表。
-    let main_exe = relative_path(ctx.install_dir, &manifest.main_exe);
-    write_registry(&mut rec, ctx, &main_exe, &uninstall_exe, stub_len)?;
-    ctx.say("已更新登錄表的解除安裝資訊");
-    ctx.stop_point("after_registry")?;
-
-    // 8. 捷徑：先把舊版建立的搬進備份，再建立新的。
-    fs::create_dir_all(&ctx.env.start_menu_dir).map_err(step("建開始功能表資料夾"))?;
-    for old in prior_shortcuts(&prior.runs) {
-        match fs::symlink_metadata(&old) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(step("檢查開始功能表捷徑")(e)),
-            Ok(meta) if !meta.file_type().is_file() => {
-                ctx.say(&format!(
-                    "開始功能表的捷徑位置不是檔案，沒有更動：{}",
-                    old.display()
-                ));
-            }
-            Ok(_) => {
-                let backup = backups.take();
-                let op = Op::RemoveFile {
-                    path: old.clone(),
-                    backup: backup.clone(),
-                };
-                rec.record(&[op]).map_err(record_step("記移除舊捷徑"))?;
-                ctx.stop_point("before_remove_shortcut")?;
-                files::move_aside(&old, &backup).map_err(step("移除舊捷徑"))?;
-                ctx.stop_point("after_remove_shortcut")?;
-                ctx.say("已移除舊的開始功能表捷徑");
-            }
-        }
-    }
-    let new = shortcut_path(&ctx.env.start_menu_dir, &manifest.app_name, &main_exe);
-    let shortcut = match fs::symlink_metadata(&new) {
-        Ok(_) => {
-            ctx.say("開始功能表已經有其他捷徑，沒有更動");
-            new
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let made = create_shortcut(
-                &mut rec,
-                &ctx.env.start_menu_dir,
-                &manifest.app_name,
-                &main_exe,
-            )
-            .map_err(step("建開始功能表捷徑"))?;
-            ctx.say("已建立開始功能表捷徑");
-            made
-        }
-        Err(e) => return Err(step("檢查開始功能表捷徑")(e)),
-    };
-    ctx.stop_point("before_commit")?;
-
-    // 9. commit。
-    w.commit().map_err(step("寫入完成記號"))?;
-    ctx.say("日誌已 commit");
-    Ok(Done { main_exe, shortcut })
-}
-
-/// 升級時檔案那邊的錯誤轉成安裝的錯誤：取消照樣是取消。
-fn upgrade_err(e: files::InstallError) -> InstallError {
+/// 檔案那邊的錯誤轉成安裝的錯誤：取消照樣是取消。
+fn files_err(e: files::InstallError) -> InstallError {
     match e {
         files::InstallError::Stopped => InstallError::Cancelled,
         e => step("寫檔案")(e),

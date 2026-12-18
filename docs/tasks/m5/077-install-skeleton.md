@@ -1,6 +1,6 @@
 # 077：全新安裝和升級共用一輪安裝的骨架
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：是
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查，並在本機跑四個自動檢查
@@ -241,4 +241,21 @@ stub 的測試約需 3 到 7 分鐘。
 
 ## 結果
 
-（實作完成後填寫）
+- 新增的型別和函式：`UpgradeRun`、`make_dirs`、`open_run`、`open_backups`、`with_installer`、`write_files`、`write_uninstall_exe_for`、`write_icon`、`place_shortcut`。`upgrade_err` 改名為 `files_err`。刪除的函式：`run_upgrade`。`run_steps` 改為共用的骨架。
+- `install.rs` 的行數從 1863 行變成 1885 行，增加 22 行，沒有達到「比現在少」的條件。原因是新增了 `UpgradeRun` 型別、七個函式的簽章、文件注釋，以及單子要求保留的各步驟注釋。重複的程式碼已經合併：`JournalWriter::begin`、`JournalWriter::append_run`、`FileInstaller::new` 在程式中各只出現一次（第 988 行的文件注釋另外提到前兩個名稱）。
+- 四個指令全部通過。`cargo fmt --check` 沒有差異，`cargo clippy --all-targets --locked -- -D warnings` 沒有警告，`cargo test --locked --workspace --exclude stub` 全部通過，`cargo test --locked -p stub -- --test-threads=1` 通過 341 個測試，與原本相同。沒有新增或修改任何測試。
+- `remove_obsolete` 不使用批次大小：`ops/files.rs` 裡 `batch_end` 只有第 448 行（`install_all`）和第 590 行（`upgrade_all`）兩處呼叫，`remove_obsolete` 沒有呼叫。因此 `with_installer` 套用 `Hooks::batch_files` 對它沒有影響，行為不變。
+- 為了通過借用檢查而調整寫法的地方：沒有。骨架照單子的程式碼寫，`w.commit()` 在 `rec` 仍在作用域內時呼叫也可以編譯。`put_file` 的 `stop` 參數照單子寫成 `&mut |name| ctx.stop_point(name)`，沒有改用 `hooks` 和 `cancel` 的寫法。
+- 單子沒有寫到、自己判斷的地方：
+  - `open_run` 在非測試的組態下，如果直接寫 `let mut w` 再於 `#[cfg(test)]` 下賦值，會產生「不需要 mut」的警告。因此改成先 `let w = …`，再在 `#[cfg(test)]` 下以 `let w = { let mut w = w; w.fail_record_at = …; w };` 重新綁定。行為不變。
+  - `write_files` 在 `match` 之前取得 `ctx.payload.files()`，兩條路徑共用。升級路徑的 `gate` 閉包在 `Some(up)` 分支內建立，由 `upgrade_all` 和 `remove_obsolete` 兩次呼叫共用。
+  - `with_installer` 的 `f` 在升級路徑中每次呼叫都重新組出 `Upgrade`，因為 `Upgrade` 會借用 `up.backups` 和 `gate`，不能跨兩次呼叫保留。
+  - `place_shortcut` 的全新安裝路徑以 `let Some(up) = up else { … return … }` 提早回傳，其餘為升級路徑。
+  - `open_run` 的訊息以 `ctx.prior.is_some()` 選擇「日誌已接續」或「日誌已開始」。
+  - `run_steps` 的文件注釋把原本兩邊的停靠點清單合併，並分成「兩條路都有」「只有全新安裝有」「只有升級有」三組。
+
+### 審查
+
+Opus 逐行比對了合併後的 `run_steps` 與七個步驟函式，並對照原本的 `run_steps` 和 `run_upgrade`。兩條路的步驟順序、停靠點、錯誤的步驟名稱與 `ctx.say` 的文字都與原本相同。全新安裝遇到同名捷徑時仍然失敗。`prog.created_dir` 仍然只在 `make_dirs` 建出安裝資料夾時設定，`Made::upgrade_base` 的設定沒有改動。升級的 `gate` 閉包與原本一樣由 `upgrade_all` 和 `remove_obsolete` 共用。`Recorded::from_runs` 改到建好備份暫存資料夾之後才呼叫，它沒有副作用，所以不影響行為。Opus 在本機重跑四個指令，全部通過，stub 仍然是 341 個測試。
+
+單子要求 `install.rs` 的行數比原本少，實際多了 22 行。重複的程式碼都已經合併，增加的行數來自新的型別、七個函式的簽章和搬過來的注釋。Opus 認為這個結果可以接受，這項條件是單子寫得太樂觀。

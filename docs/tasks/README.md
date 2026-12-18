@@ -162,7 +162,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [074](m5/074-op-kind-rules.md) | 日誌項目種類共用的問題由 `Op` 回答 | 是 | Sonnet | Opus | 完成 |
 | [075](m5/075-install-state.md) | 安裝前檢查和真正安裝共用同一份「安裝狀態」判斷 | 是 | Sonnet | Opus | 完成 |
 | [076](m5/076-rewind.md) | 三條收拾路徑共用同一個「倒回」操作 | 是 | Sonnet | Opus | 完成 |
-| [077](m5/077-install-skeleton.md) | 全新安裝和升級共用一輪安裝的骨架 | 是 | Sonnet | Opus | 待做 |
+| [077](m5/077-install-skeleton.md) | 全新安裝和升級共用一輪安裝的骨架 | 是 | Sonnet | Opus | 完成 |
 | [078](m5/078-cancel-and-stop-points.md) | 取消的傳法收成一種，測試用的停靠點改成列舉 | 是 | Sonnet | Opus | 待做（待補細） |
 
 ## 全部單子共用的規定
