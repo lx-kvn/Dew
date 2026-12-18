@@ -161,12 +161,25 @@ pub fn error_rect() -> D2D_RECT_F {
 pub const FIELDS: [(&str, f32); 4] = [
     ("名稱", 24.0),
     ("版本", 84.0),
-    ("發行者（選填）", 144.0),
-    ("可讀 ID", 204.0),
+    ("發行者（選填）", 164.0),
+    ("可讀 ID", 224.0),
 ];
 pub const FIELD_X: f32 = 192.0;
 pub const FIELD_R: f32 = W - 32.0;
-pub const MAIN_Y: f32 = 300.0;
+pub const MAIN_Y: f32 = 320.0;
+
+/// 「版本」底下留給提示的高度。沒有提示時也保留，版面不會跳動。
+pub const VERSION_ROW: f32 = 20.0;
+
+/// 「版本」輸入框下面的提示，一行。
+pub fn version_hint_rect() -> D2D_RECT_F {
+    rect(FIELD_X, 138.0, FIELD_R, 154.0)
+}
+
+/// 填資料頁底下那排（換資料夾、資料夾資訊、製作、紅字）要往下移多少。
+pub fn form_dy(adv_open: bool) -> f32 {
+    VERSION_ROW + if adv_open { ADV_EXTRA } else { 0.0 }
+}
 
 pub fn field_box(y: f32) -> D2D_RECT_F {
     rect(FIELD_X, y + 20.0, FIELD_R, y + 50.0)
@@ -180,22 +193,22 @@ pub fn edit_rect(i: usize) -> D2D_RECT_F {
 
 /// 可讀 ID 欄位下面的提示或錯誤，最多兩行。
 pub fn hint_rect() -> D2D_RECT_F {
-    rect(FIELD_X, 258.0, FIELD_R, 290.0)
+    rect(FIELD_X, 278.0, FIELD_R, 310.0)
 }
 
 /// 「進階」的點擊範圍。
 pub fn adv_toggle_rect() -> D2D_RECT_F {
-    rect(FIELD_X - 4.0, 354.0, FIELD_X + 60.0, 378.0)
+    rect(FIELD_X - 4.0, 374.0, FIELD_X + 60.0, 398.0)
 }
 
 /// 展開後「備用資料夾名稱」標籤的 y。
 pub fn adv_label_y() -> f32 {
-    378.0
+    398.0
 }
 
 /// 撞名時的名稱下面的提示或錯誤，最多兩行。
 pub fn adv_hint_rect() -> D2D_RECT_F {
-    rect(FIELD_X, 432.0, FIELD_R, 464.0)
+    rect(FIELD_X, 452.0, FIELD_R, 484.0)
 }
 
 /// 第五個（撞名時的名稱）系統輸入框的位置，在 `field_box(adv_label_y())` 裡面。
@@ -204,9 +217,9 @@ pub fn adv_edit_rect() -> D2D_RECT_F {
     rect(b.left + 10.0, b.top + 6.0, b.right - 10.0, b.top + 24.0)
 }
 
-/// 填資料頁的內容高度：展開「進階」時 552，收起時 460。
+/// 填資料頁的內容高度：收起「進階」時 480，展開時 572。
 pub fn form_height(open: bool) -> f32 {
-    if open { H + ADV_EXTRA } else { H }
+    H + form_dy(open)
 }
 
 pub fn preview_rect() -> D2D_RECT_F {
@@ -429,7 +442,7 @@ fn layout_with(
         }
         Page::Loading | Page::Working => Vec::new(),
         Page::Form => {
-            let dy = if adv_open { ADV_EXTRA } else { 0.0 };
+            let dy = form_dy(adv_open);
             vec![
                 (Hit::Round, switch_row()),
                 (Hit::IconPng, rect(32.0, 196.0, 160.0, 224.0)),
@@ -1672,6 +1685,9 @@ impl App {
                 rt.DrawRoundedRectangle(&bx, color(edge), width, None);
             }
         }
+        if let Some(w) = form.version_warning() {
+            draw_text(w, &fonts.hint, version_hint_rect(), t.warning_text);
+        }
         match &id_error {
             Some(e) => draw_text(&e.to_string(), &fonts.hint, hint_rect(), t.danger_text),
             None => {
@@ -1753,7 +1769,7 @@ impl App {
         };
         // 箭頭用兩條線畫，中心就是轉動的支點。用字「›」的話字形不在格子正中間，轉起來像繞著一邊。
         // 朝右時三個點是 (-2,-4)、(2,0)、(-2,4)，外框正好以中心對稱；展開時轉 90° 朝下。
-        let (cx, cy) = (FIELD_X + 6.0, 366.0);
+        let (cx, cy) = (FIELD_X + 6.0, 386.0);
         let angle = adv * std::f32::consts::FRAC_PI_2;
         let (sin, cos) = angle.sin_cos();
         let pt = |x: f32, y: f32| Vector2 {
@@ -1769,7 +1785,7 @@ impl App {
         draw_text(
             "進階",
             &fonts.field,
-            rect(FIELD_X + 18.0, 354.0, FIELD_X + 60.0, 378.0),
+            rect(FIELD_X + 18.0, 374.0, FIELD_X + 60.0, 398.0),
             toggle_text,
         );
         if self.kfocus == Some(Hit::Advanced) {
@@ -1827,7 +1843,7 @@ impl App {
         }
 
         // 底下：重選、資料夾資訊、製作
-        let dy = if self.adv_open { ADV_EXTRA } else { 0.0 };
+        let dy = form_dy(self.adv_open);
         let (folder, stats) = self.source_lines();
         let info = info_rect(dy);
         let info_w = info.right - info.left;
@@ -2088,7 +2104,7 @@ mod tests {
 
     #[test]
     fn 填資料頁的版面都在視窗內且彼此不重疊() {
-        let window = rect(0.0, 0.0, W, H);
+        let window = rect(0.0, 0.0, W, form_height(false));
         let mut all: Vec<(String, D2D_RECT_F)> = layout(Page::Form)
             .into_iter()
             .map(|(h, r)| (format!("{h:?}"), r))
@@ -2098,8 +2114,9 @@ mod tests {
         }
         all.push(("預覽".into(), preview_rect()));
         all.push(("提示".into(), hint_rect()));
-        all.push(("資料夾資訊".into(), info_rect(0.0)));
-        all.push(("紅字".into(), form_error_rect(0.0)));
+        all.push(("版本提示".into(), version_hint_rect()));
+        all.push(("資料夾資訊".into(), info_rect(form_dy(false))));
+        all.push(("紅字".into(), form_error_rect(form_dy(false))));
         for (name, r) in &all {
             assert!(
                 r.left >= window.left
@@ -2663,38 +2680,46 @@ mod tests {
 
     #[test]
     fn 進階_收起和展開的版面() {
-        assert_eq!(form_height(false), 460.0);
-        assert_eq!(form_height(true), 552.0);
-        // 收起時底下那排跟原本一樣
+        assert_eq!(form_height(false), 480.0);
+        assert_eq!(form_height(true), 572.0);
+        // 收起時底下那排往下移 20
         let closed = layout_with(Page::Form, 0, 1, false);
-        assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 398.0, 112.0, 430.0]);
+        assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 418.0, 112.0, 450.0]);
         assert_rect(
             hit_rect(&closed, Hit::Make),
-            [412.0, 398.0, W - 32.0, 430.0],
+            [412.0, 418.0, W - 32.0, 450.0],
         );
-        assert_rect(info_rect(0.0), [124.0, 380.0, 400.0, 432.0]);
-        assert_rect(form_error_rect(0.0), [32.0, 434.0, W - 32.0, 456.0]);
+        assert_rect(info_rect(form_dy(false)), [124.0, 400.0, 400.0, 452.0]);
+        assert_rect(
+            form_error_rect(form_dy(false)),
+            [32.0, 454.0, W - 32.0, 476.0],
+        );
         assert_rect(
             adv_toggle_rect(),
-            [FIELD_X - 4.0, 354.0, FIELD_X + 60.0, 378.0],
+            [FIELD_X - 4.0, 374.0, FIELD_X + 60.0, 398.0],
         );
-        // 展開時都往下 92
+        // 展開時都往下 form_dy(true)
         let open = layout_with(Page::Form, 0, 1, true);
         assert_rect(
             hit_rect(&open, Hit::Reset),
-            [32.0, 398.0 + ADV_EXTRA, 112.0, 430.0 + ADV_EXTRA],
+            [32.0, 398.0 + form_dy(true), 112.0, 430.0 + form_dy(true)],
         );
         assert_rect(
             hit_rect(&open, Hit::Make),
-            [412.0, 398.0 + ADV_EXTRA, W - 32.0, 430.0 + ADV_EXTRA],
+            [
+                412.0,
+                398.0 + form_dy(true),
+                W - 32.0,
+                430.0 + form_dy(true),
+            ],
         );
         assert_rect(
-            info_rect(ADV_EXTRA),
-            [124.0, 380.0 + ADV_EXTRA, 400.0, 432.0 + ADV_EXTRA],
+            info_rect(form_dy(true)),
+            [124.0, 380.0 + form_dy(true), 400.0, 432.0 + form_dy(true)],
         );
         assert_rect(
-            form_error_rect(ADV_EXTRA),
-            [32.0, 434.0 + ADV_EXTRA, W - 32.0, 456.0 + ADV_EXTRA],
+            form_error_rect(form_dy(true)),
+            [32.0, 434.0 + form_dy(true), W - 32.0, 456.0 + form_dy(true)],
         );
         // 新的一區在框裡面，而且跟底下那排不重疊
         let window = rect(0.0, 0.0, W, form_height(true));
@@ -2704,8 +2729,8 @@ mod tests {
             ("標籤", rect(FIELD_X, label_y, FIELD_R, label_y + 16.0)),
             ("框", field_box(label_y)),
             ("提示", adv_hint_rect()),
-            ("資訊", info_rect(ADV_EXTRA)),
-            ("紅字", form_error_rect(ADV_EXTRA)),
+            ("資訊", info_rect(form_dy(true))),
+            ("紅字", form_error_rect(form_dy(true))),
             ("換資料夾", hit_rect(&open, Hit::Reset)),
             ("製作", hit_rect(&open, Hit::Make)),
         ] {
@@ -2725,6 +2750,13 @@ mod tests {
     }
 
     #[test]
+    fn 版本提示在版本框和下一個標籤之間() {
+        let hint = version_hint_rect();
+        assert!(hint.top > field_box(FIELDS[1].1).bottom);
+        assert!(hint.bottom <= FIELDS[2].1);
+    }
+
+    #[test]
     fn 點進階會切換展開() {
         let mut app = app_with_form();
         let r = adv_toggle_rect();
@@ -2735,7 +2767,12 @@ mod tests {
         assert!(app.adv_open);
         assert_rect(
             hit_rect(&app.layout(), Hit::Make),
-            [412.0, 398.0 + ADV_EXTRA, W - 32.0, 430.0 + ADV_EXTRA],
+            [
+                412.0,
+                398.0 + form_dy(true),
+                W - 32.0,
+                430.0 + form_dy(true),
+            ],
         );
         app.mouse_down(cx, cy);
         assert_eq!(app.mouse_up(cx, cy), Some(Hit::Advanced));
@@ -2743,7 +2780,7 @@ mod tests {
         assert!(!app.adv_open);
         assert_rect(
             hit_rect(&app.layout(), Hit::Make),
-            [412.0, 398.0, W - 32.0, 430.0],
+            [412.0, 418.0, W - 32.0, 450.0],
         );
     }
 

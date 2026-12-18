@@ -1267,8 +1267,8 @@ fn outer_size(style: WINDOW_STYLE, dpi: u32, height: f32) -> (i32, i32) {
     (rc.right - rc.left, rc.bottom - rc.top)
 }
 
-/// 外框高度跟著現在這一頁：只有填資料頁而且展開「進階」時內容區是 `form_height(true)`，
-/// 其他都是 `H`。左上角不動；長高後底邊超出螢幕工作區就整個往上移。
+/// 外框高度跟著現在這一頁：填資料頁是 `form_height(adv_open)`，其他頁都是 `H`。
+/// 左上角不動。長高後底邊超出螢幕工作區時，整個視窗往上移。
 fn fit_window(hwnd: HWND) {
     let Some((page, adv_open)) = with_app(|a| (a.page, a.adv_open)) else {
         return;

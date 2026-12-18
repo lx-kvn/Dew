@@ -30,8 +30,7 @@ pub use scan::{Scan, ScanFile, default_output_name, exe_product_name, exe_versio
 const REPORT_EVERY: u64 = 1 << 20;
 
 /// 版本號比不出新舊時的提示，命令列和打包工具都用這段文字。
-pub const VERSION_NOT_COMPARABLE: &str =
-    "無法以此版本號比較新舊。安裝時一律視為升級，降版時不會顯示警告。";
+pub const VERSION_NOT_COMPARABLE: &str = "無法以此版本號比較新舊。安裝時一律視為升級。";
 
 /// 版本號比不出新舊時回傳提示（ADR-0013 第 8 點）。空的版本號不算，那是別的錯誤。
 pub fn version_warning(version: &str) -> Option<&'static str> {

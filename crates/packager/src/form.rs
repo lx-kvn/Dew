@@ -208,6 +208,11 @@ impl Form {
         None
     }
 
+    /// 版本號比不出新舊時的提示。不影響「製作安裝檔」能不能按。
+    pub fn version_warning(&self) -> Option<&'static str> {
+        builder::version_warning(&self.version)
+    }
+
     /// 「製作安裝檔」能不能按。
     pub fn can_make(&self) -> bool {
         !self.name.trim().is_empty()
@@ -392,6 +397,23 @@ mod tests {
         f.id.user_edit("com.lai.haze");
         f.main_ok = false;
         assert!(!f.can_make(), "主程式不在資料夾裡");
+    }
+
+    #[test]
+    fn 版本號比不出新舊_有提示但能製作() {
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        f.version = "v1.2".into();
+        f.id.user_edit("com.lai.haze");
+        assert!(f.version_warning().is_some());
+        assert!(f.can_make());
+    }
+
+    #[test]
+    fn 版本號比得出新舊_沒有提示() {
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        f.version = "1.2.0".into();
+        f.id.user_edit("com.lai.haze");
+        assert_eq!(f.version_warning(), None);
     }
 
     #[test]

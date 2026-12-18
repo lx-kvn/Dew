@@ -1,6 +1,6 @@
 # 071：打包工具在畫面上顯示版本號的提示
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：否
 - 建議模型：DeepSeek
 - 審查：Opus＋使用者看實際視窗
@@ -180,4 +180,31 @@ cargo test --locked --workspace --exclude stub
 
 ## 結果
 
-（實作完成後填寫）
+- `crates/builder/src/lib.rs` 的 `VERSION_NOT_COMPARABLE` 改成「無法以此版本號比較新舊。安裝時一律視為升級。」。
+- `crates/packager/src/form.rs` 新增 `Form::version_warning`，放在 `can_make` 之前。測試模組新增「版本號比不出新舊_有提示但能製作」和「版本號比得出新舊_沒有提示」兩個測試。
+- `crates/packager/src/view.rs` 新增 `VERSION_ROW`、`version_hint_rect` 和 `form_dy`。四個打字欄位的「發行者（選填）」「可讀 ID」、`MAIN_Y`、`hint_rect`、`adv_toggle_rect`、`adv_label_y`、`adv_hint_rect` 都照單子往下移 20。`form_height` 改成 `H + form_dy(open)`。`layout` 和 `draw_form` 的位移改成呼叫 `form_dy`。`draw_form` 在畫完四個打字欄位之後、畫可讀 ID 提示之前，用 `fonts.hint` 和 `t.warning_text` 畫出版本號提示。
+- `crates/packager/src/window.rs` 只改 `fit_window` 的注釋，程式沒有改。
+
+三個指令的結果如下。
+
+- `cargo fmt --check` 通過。
+- `cargo clippy --all-targets --locked -- -D warnings` 通過。
+- `cargo test --locked --workspace --exclude stub` 通過。builder 72 個通過、1 個忽略（需要 `../實驗/測試資料/haze-0.2.0`），builder 的命令列測試 12 個通過，packager 75 個通過，payload 61 個通過，ui 7 個通過，文件測試 0 個。合計 227 個通過、1 個忽略。
+
+`fit_window` 的呼叫確認不用補。切換到填資料頁的地方有兩處，分別是 `WM_LOADED` 處理完掃描結果之後，以及失敗頁按「返回」之後，兩處都已經呼叫 `fit_window(hwnd)`。其他會換頁的地方也都有呼叫，包括開始讀取、切換「進階」、換資料夾、開始製作。
+
+改了以下既有測試的預期數字。
+
+- 「進階_收起和展開的版面」：`form_height(false)` 改成 480，`form_height(true)` 改成 572。收起時的「換資料夾」和「製作」改成 y 418 到 450，`info_rect` 改成 y 400 到 452，`form_error_rect` 改成 y 454 到 476，`adv_toggle_rect` 改成 y 374 到 398。展開時原本用 `ADV_EXTRA` 的地方改成用 `form_dy(true)`。
+- 「填資料頁的版面都在視窗內且彼此不重疊」：視窗高度改成 `form_height(false)`，`info_rect` 和 `form_error_rect` 改成傳 `form_dy(false)`，並加入「版本提示」這一項。
+- 「點進階會切換展開」：製作按鈕的位置改成新的數字。
+
+單子沒有寫到、自己判斷的地方有一項。`draw_form` 自己畫的「進階」那一列有寫死的座標，箭頭中心原本在 y 366，文字矩形原本是 y 354 到 378。單子只列了版面函式，沒有列到這裡。如果只改 `adv_toggle_rect`，畫面上的字和箭頭會跟點擊範圍錯開，所以我把箭頭中心改成 y 386，文字矩形改成 y 374 到 398，跟新的 `adv_toggle_rect` 對齊。
+
+狀態暫時保留「待做」，等 Opus 審查後 commit 時再改成「完成」並寫上 commit。
+
+### 審查
+
+Opus 看過 diff，並在本機重跑三個指令，全部通過。實作另外把「進階」那一列以固定座標畫的文字和箭頭往下移 20，與新的點擊範圍對齊。單子漏寫了這兩處，這個補充是正確的。Opus 也檢查了 packager 裡其他固定座標，沒有其他需要跟著移動的地方。
+
+2026-12-19 使用者看過淺色與深色的實際視窗，提示的位置與對齊沒有問題。使用者另外指出淺色模式的 `warning_text`（`#B25000`）比深色模式（`#FF9F0A`）偏紅。這個顏色屬於 `ui` crate，安裝檔也會用到，所以另外處理，不在本張單的範圍內。
