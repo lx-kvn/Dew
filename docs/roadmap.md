@@ -147,7 +147,7 @@ M5 在 M4 驗收之後開始（M4 已於 2026-12-18 驗收）。M5 不新增功�
 
 | 編號 | 候選 | 建議度 | 處理方式 |
 |---|---|---|---|
-| 01 | 日誌項目的先記再做收成一個模組 | 高 | 任務單 072～074 |
+| 01 | 日誌項目的先記再做收成一個模組 | 高 | 任務單 072～074、079、080 |
 | 02 | 從 `install.rs` 抽出安裝狀態判斷和收拾 | 高 | 任務單 075～078 |
 | 03 | 安裝資料夾名稱和版本號的規則只留在負載一份 | 高 | 任務單 069～071 |
 | 04 | `main.rs` 裡安裝結果到畫面的對應搬進程式庫 | 值得研究 | 先不做 |
@@ -157,11 +157,11 @@ M5 在 M4 驗收之後開始（M4 已於 2026-12-18 驗收）。M5 不新增功�
 
 2026-12-18 使用者決定先拆 01～03。04～07 等之後要改畫面或打包工具時再拆單。
 
-2026-12-19 補齊任務單 074 時，Opus 把候選 01 剩下的三件事移出 074，之後另外拆單：
+2026-12-19 補齊任務單 074 時，Opus 把候選 01 剩下的三件事移出 074。同日 Opus 讀過程式後，決定前兩件拆成任務單 079、080，第三件先不做：
 
-- `undo.rs` 的 `delete_file`、`delete_empty_dir`、`final_path`、`mark_delete`、`Outcome`、`Why` 被 `install/finish.rs`、`self_delete.rs`、`ops/registry.rs` 借用，形成 `ops` 與 `undo` 互相依賴。
-- 搬檔案有三種寫法：`files::move_aside` 用 `fs::rename`，`undo::rename_into` 用檔案代號，`finish::rename_new` 用 `MoveFileExW`。要先確認三者的差別是不是刻意的。
-- 測試輔助函式重複：`backup_of` 在 `undo/tests.rs` 與 `uninstall/tests.rs` 各有一份，`begin_info` 與 `next_run` 有三份。
+- `undo.rs` 的 `delete_file`、`delete_empty_dir`、`final_path`、`mark_delete`、`Outcome`、`Why` 被 `install/finish.rs`、`self_delete.rs`、`ops/registry.rs` 借用，形成 `ops` 與 `undo` 互相依賴。任務單 079 把它們搬到 `ops::remove`。
+- 搬檔案有三種寫法：`files::move_aside` 用 `fs::rename`，`undo::rename_into` 用檔案代號，`finish::rename_new` 用 `MoveFileExW`。要先確認三者的差別是不是刻意的。`rename_into` 的差別是刻意的，還原時要固定目標資料夾。`move_aside` 先確認再以會覆蓋的 `fs::rename` 改名，兩步之間出現的檔案會被蓋掉，任務單 080 讓它改用不覆蓋的 `rename_new`。
+- 測試輔助函式重複：`backup_of` 在 `undo/tests.rs` 與 `uninstall/tests.rs` 各有一份，`begin_info` 與 `next_run` 有三份。這些函式的參數是各自測試模組的 `Setup`，型別都不同，每一份只有幾行。合併要先統一各模組的 `Setup`，改動比重複的程式碼大，所以先不做。
 
 檢討時順帶發現下列問題，它們不屬於架構，留給 M5 第二項（找漏洞）處理：
 
@@ -173,7 +173,7 @@ M5 在 M4 驗收之後開始（M4 已於 2026-12-18 驗收）。M5 不新增功�
 
 ### M5 還沒決定
 
-- 第二到第四項的產出形式（任務單、ADR 或檢討報告）。第一項的產出是任務單 069～078（2026-12-18 拆單。077 於 2026-12-19 從 076 分出，078 於同日從 077 分出）。
+- 第二到第四項的產出形式（任務單、ADR 或檢討報告）。第一項的產出是任務單 069～080（2026-12-18 拆單。077 於 2026-12-19 從 076 分出，078 於同日從 077 分出）。
 
 ## 之後
 
