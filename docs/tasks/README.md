@@ -163,10 +163,11 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [075](m5/075-install-state.md) | 安裝前檢查和真正安裝共用同一份「安裝狀態」判斷 | 是 | Sonnet | Opus | 完成 |
 | [076](m5/076-rewind.md) | 三條收拾路徑共用同一個「倒回」操作 | 是 | Sonnet | Opus | 完成 |
 | [077](m5/077-install-skeleton.md) | 全新安裝和升級共用一輪安裝的骨架 | 是 | Sonnet | Opus | 完成 |
-| [078](m5/078-cancel-and-stop-points.md) | 停靠點的取消與故意失敗收成一個函式，並檢查測試的停靠點清單 | 是 | Sonnet | Opus | 待做 |
+| [078](m5/078-cancel-and-stop-points.md) | 停靠點的取消與故意失敗收成一個函式，並檢查測試的停靠點清單 | 是 | Sonnet | Opus | 完成 |
 | [079](m5/079-ops-remove.md) | 刪除檔案的底層工具搬到 `ops::remove`，解開 `undo` 與 `ops` 的互相依賴 | 是 | Sonnet | Opus | 待做 |
 | [080](m5/080-rename-no-replace.md) | 搬檔案一律不覆蓋，`move_aside` 與收尾共用 `rename_new` | 是 | Sonnet | Opus | 待做 |
-| [081](m5/081-build-uses-scan.md) | 打包時走訪來源資料夾改用 `scan`，遇到連結就停止 | 否 | DeepSeek | Opus | 待做 |
+| [081](m5/081-build-uses-scan.md) | 打包時走訪來源資料夾改用 `scan`，遇到連結就停止 | 否 | DeepSeek | Opus | 完成 |
+| [082](m5/082-pending-read-bound.md) | 讀未完成標記時，讀取的長度也以上限為限 | 是 | Sonnet | Opus | 待做 |
 
 ## 全部單子共用的規定
 
