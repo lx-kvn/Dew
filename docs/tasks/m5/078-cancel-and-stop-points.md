@@ -1,34 +1,157 @@
-# 078：取消的傳法收成一種，測試用的停靠點改成列舉
+# 078：停靠點的取消與故意失敗收成一個函式，並檢查測試的停靠點清單
 
-- 狀態：待做（依賴的單還沒做完，077 完成後由 Opus 補齊簽章和測試）
+- 狀態：待做
 - 危險區：是
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查，並在本機跑四個自動檢查
 - 依賴：077
 - 相關：ADR-0007、ADR-0013、任務單 077、M5 架構檢討的候選 02
 
-這張單的內容原本寫在任務單 077。2026-12-19 Opus 補齊 077 時，決定讓 077 只合併骨架，這兩項等骨架合併後再依新的程式碼寫細。
+這張單的內容原本寫在任務單 077。2026-12-19 任務單 077 合併了骨架，Opus 依合併後的程式碼評估了原本的兩項，結論如下。
 
-## 要做什麼
+## 評估的結論
 
 ### 取消
 
-取消目前有五種傳法。`Ctx` 帶一個 `AtomicBool`，`Ctx::stop_point` 和 `gate_point` 各自檢查它。`FileInstaller` 的 `watch` 以回傳值表示要不要繼續，`Upgrade::gate` 以 `files::InstallError::Stopped` 表示取消，`put_file` 另外接收一個 `stop` 閉包。取消的錯誤還要用 `is_cancelled` 從 `RolledBack` 裡取出來。
+取消目前有五種傳法：
 
-`ops/files.rs` 不認得 `Ctx`，所以檔案那一層仍然需要某種回呼。本張單要評估的是把「檢查取消旗標並回傳錯誤」收成一個函式，讓 `stop_point`、`gate_point` 和 `put_file` 的 `stop` 都經過它。
+1. `Ctx` 帶一個 `AtomicBool`。
+2. `Ctx::stop_point` 檢查這個旗標，取消時回傳 `InstallError::Cancelled`。
+3. `gate_point` 檢查同一個旗標，取消時回傳 `files::InstallError::Stopped`。它是 `files::Upgrade::gate` 的實作。
+4. `FileInstaller` 的 `watch` 閉包以回傳 `false` 表示取消。
+5. `put_file` 的 `stop` 參數，目前一律傳 `ctx.stop_point`。
 
-### 測試用的停靠點
+`ops/files.rs` 不認得 `Ctx` 和 `InstallError`，所以第 3、4 種回呼是必要的。第 5 種已經就是第 2 種。真正重複的是第 2 種和第 3 種：兩者各自用 `#[cfg(test)]` 寫了一遍「測試要在這裡取消就設旗標、旗標設了就停、測試要在這裡失敗就失敗」，只有錯誤的型別不同。本張單把這段判斷收成一個函式 `halt_at`，兩者都改成呼叫它，再各自轉成自己的錯誤型別。取消的錯誤用 `is_cancelled` 從 `RolledBack` 取出的做法不改，因為回滾後仍然要知道原因是取消。
 
-停靠點目前是沒有型別的字串。`install/tests.rs` 的 `POINTS`、`GATES`、`UPGRADE_POINTS` 要手動跟著 `install.rs` 改，寫錯名稱時測試不會發現，只會讓那個停靠點沒有被測到。本張單要評估把停靠點改成列舉，並讓測試的清單由列舉產生。
+### 停靠點
 
-## 要改的檔案、做完長什麼樣子、要跑的指令、測試
+停靠點目前是沒有型別的字串，散在 `install.rs`、`ops/files.rs`、`install/finish.rs` 三個檔案。改成列舉的話，`ops/files.rs` 要認得安裝那一層的型別，而且 `install/tests.rs` 裡用到停靠點名稱的地方都要改，改動很大。列舉也無法表示「第幾個」，`UPGRADE_POINTS` 的 `n` 仍然要手寫。
 
-077 完成後補上。
+實際的風險是測試清單 `POINTS`、`UPGRADE_POINTS` 漏掉新增的停靠點，或名稱寫錯，結果那個停靠點沒有被測到，而測試不會發現。本張單不改成列舉，改為讓 `halt_at` 在測試時記下走過的每一個停靠點，再新增兩個測試，比對一次正常的安裝和升級走過的停靠點與測試清單完全相同。之後新增或改名停靠點卻忘了更新清單時，這兩個測試就會失敗。
+
+## 要做什麼
+
+所有改動都在 `crates/stub/src/install.rs` 和 `crates/stub/src/install/tests.rs`。
+
+### 1. `Hooks` 新增欄位
+
+在 `Hooks` 的最後新增：
+
+```rust
+/// 走過的停靠點名稱，依走到的順序。測試用它確認停靠點的清單沒有漏。
+#[cfg(test)]
+seen: std::sync::Mutex<Vec<&'static str>>,
+```
+
+`Hooks` 仍然 `#[derive(Default)]`。使用 `Mutex` 是因為 `Hooks` 以 `&Hooks` 傳遞，安裝可能在別的執行緒執行，`RefCell` 不符合 `Sync`。
+
+### 2. 新增 `Halt` 與 `halt_at`
+
+放在 `point` 之前：
+
+```rust
+/// 停靠點的判斷結果。
+enum Halt {
+    /// 繼續做下去。
+    Go,
+    /// 使用者取消了。
+    Cancel,
+    /// 測試要在這裡故意失敗。
+    #[cfg(test)]
+    Fail,
+}
+
+/// 停靠點的共同判斷，`Ctx::stop_point`、`gate_point`、`point` 都經過這裡。
+///
+/// 依序做三件事：
+/// 1. 測試時記下這個停靠點的名稱（`Hooks::seen`）。
+/// 2. `cancel` 不是 `None` 時：測試指定在這裡取消（`cancel_at` 的名稱相同，或 `n` 不是 `None` 且 `cancel_nth` 相同）就設旗標。旗標設了就回傳 `Halt::Cancel`。
+/// 3. 測試指定在這裡失敗（`fail_point` 的名稱相同，或 `n` 不是 `None` 且 `fail_nth` 相同）就回傳 `Halt::Fail`。
+///
+/// `n` 是同名停靠點的第幾個，只有檔案那一層的停靠點（`gate_point`）有。
+fn halt_at(hooks: &Hooks, cancel: Option<&AtomicBool>, name: &'static str, n: Option<usize>) -> Halt
+```
+
+非測試的組態只做第 2 步的「旗標設了就回傳 `Halt::Cancel`」。沒有用到的參數用 `let _ = (hooks, name, n);` 處理，照 `point` 現在的寫法。`seen` 的 `lock()` 失敗（被毒化）時用 `unwrap_or_else(|e| e.into_inner())` 取得內容，不可以 panic。
+
+### 3. 三個呼叫的地方
+
+三者的行為都要與現在完全相同，包括錯誤的文字。
+
+- `point(hooks, name)`：改成 `halt_at(hooks, None, name, None)`。`Halt::Fail` 回傳 `Err(step_msg(name, "測試用的故意失敗"))`，其他回傳 `Ok(())`。`point` 不檢查取消，與現在相同。
+- `Ctx::stop_point(name)`：改成 `halt_at(self.hooks, Some(self.cancel), name, None)`。`Halt::Cancel` 回傳 `Err(InstallError::Cancelled)`，`Halt::Fail` 回傳 `Err(step_msg(name, "測試用的故意失敗"))`，`Halt::Go` 回傳 `Ok(())`。原本 `stop_point` 最後呼叫 `point`，改完後不再呼叫，否則同一個停靠點會被記兩次。
+- `gate_point(hooks, cancel, name, n)`：改成 `halt_at(hooks, Some(cancel), name, Some(n))`。`Halt::Cancel` 回傳 `Err(files::InstallError::Stopped)`，`Halt::Fail` 回傳 `Err(files::InstallError::Interrupted { why: format!("測試在 {name} 第 {n} 個故意失敗") })`，`Halt::Go` 回傳 `Ok(())`。`gate_point` 原本 `#[cfg(test)]` 和 `#[cfg(not(test))]` 兩段整個拿掉。
+
+`Halt::Fail` 只在測試組態存在，所以比對它的 `match` 分支前面要加 `#[cfg(test)]`。
+
+### 4. 不改的地方
+
+- `install/finish.rs` 的 `gate` 不改。它只在模擬當機時才失敗，規則與其他停靠點不同，也不檢查取消。所以收尾的停靠點不會記進 `seen`。
+- `ops/files.rs` 不改。
+- `FileInstaller` 的 `watch` 閉包不改。
+- `InstallError::is_cancelled` 不改。
+
+### 5. 新增兩個測試
+
+放在 `install/tests.rs`，各自放在 `POINTS` 和 `UPGRADE_POINTS` 的相關測試附近。
+
+- `停靠點清單與全新安裝走過的一致`：
+  - 用 `Setup::new()` 和 `Hooks::default()` 呼叫 `s.go(&hooks)`，結果必須是 `Ok`。
+  - 取出 `hooks.seen` 的內容，必須完全等於 `POINTS` 依序加上 `"after_commit"`，也就是 10 個名稱，順序相同。
+- `停靠點清單與升級走過的一致`：
+  - 用 `ready_to_upgrade()`，接著 `user_edits(&s)`，再用 `Hooks::default()` 呼叫 `s.go(&hooks)`，結果必須是 `Ok`。這與 `每個停靠點失敗_只還原這一段_日誌留著` 每一輪的準備方式相同。
+  - 把 `seen` 轉成 `(名稱, 第幾個)` 的清單。「第幾個」是這個名稱在它之前出現過幾次，從 0 數。
+  - 這份清單必須完全等於 `UPGRADE_POINTS` 的前 23 項依序加上 `("after_commit", 0)`。`UPGRADE_POINTS` 的最後三項是「不存在的第幾個」和 `after_commit`，不是依走到的順序排的，所以不放進比對。
+  - 寫一個常數或在測試裡註明「前 23 項」的由來。不要改 `UPGRADE_POINTS` 的內容和順序。
+
+如果比對失敗，代表測試清單與實際的停靠點不一致。這時**不要修改** `POINTS` 或 `UPGRADE_POINTS`，停下來回報實際走過的順序，由 Opus 判斷是清單錯還是程式錯。
+
+## 要改的檔案（不在這裡的不要碰）
+
+- `crates/stub/src/install.rs`
+- `crates/stub/src/install/tests.rs`（只新增兩個測試，不改既有測試）
+- `docs/tasks/m5/078-cancel-and-stop-points.md`（這張單，做完填「結果」一節）
+
+## 做完長什麼樣子
+
+- `install.rs` 裡檢查取消旗標並回傳錯誤的程式碼只剩 `halt_at` 一處，以及 `install_with` 開頭和動手之前那兩處「還沒動手就取消」的檢查（這兩處不是停靠點，不改）。
+- stub 的測試從 341 個變成 343 個，全部通過。
+- 四個自動檢查全部通過。
+
+## 要跑的指令
+
+```
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked --workspace --exclude stub
+cargo test --locked -p stub -- --test-threads=1
+```
+
+stub 的測試約需 3 到 7 分鐘。
+
+## 審查時會特別檢查的地方
+
+- `Ctx::stop_point` 的判斷順序：先看測試要不要在這裡取消，再看旗標，最後看測試要不要在這裡失敗。這與現在相同。
+- `fail_nth`、`cancel_nth` 只在 `n` 不是 `None` 時比對，所以仍然只對檔案那一層的停靠點有效。
+- `point` 仍然不檢查取消。`after_commit` 在 commit 之後，不能因為取消而失敗。
+- 非測試的組態沒有 `seen`、`Halt::Fail`，也沒有多出的警告。
 
 ## 不要做的事
 
-- 依賴的單還沒做完之前不要開始做。
-- 不要改變停靠點的位置和順序。
+- 不要改變停靠點的位置、名稱和順序。
+- 不要改 `install/finish.rs`、`ops/` 底下的檔案。
+- 不要修改既有測試，也不要修改 `POINTS`、`GATES`、`UPGRADE_POINTS`。
+- 不要加 `#[allow(...)]`。
+- 不要 commit。Opus 審查後才 commit。
+
+## 回報
+
+做完在下面「結果」一節寫出以下內容：
+
+- 改了哪些函式，新增了哪些型別和測試。
+- 四個指令的結果，含 stub 通過的測試數量。
+- 兩個新測試是否第一次就通過。沒有通過時，寫出實際走過的順序。
+- 單子沒有寫到、自己判斷的地方，逐項列出。
 
 ## 結果
 
