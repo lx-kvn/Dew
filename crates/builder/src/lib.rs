@@ -101,12 +101,16 @@ pub fn build(
 ) -> Result<Summary, BuildError> {
     check_output_outside_source(&plan.source, out)?;
 
-    let mut files = Vec::new();
-    collect(&plan.source, &plan.source, &mut files).map_err(|e| BuildError::ReadSource {
-        path: plan.source.display().to_string(),
-        source: e,
-    })?;
-    files.sort_by(|x, y| x.0.cmp(&y.0));
+    // 與打包工具畫面上的清單一樣由 `scan` 列出：不跟著連結走，遇到就停止。
+    let files: Vec<(String, PathBuf)> = scan(&plan.source)?
+        .files
+        .into_iter()
+        .map(|f| {
+            let mut p = plan.source.clone();
+            p.extend(f.path.split('/'));
+            (f.path, p)
+        })
+        .collect();
 
     // 第一遍：讀每個檔案算大小和 CRC。
     let mut sizes = Vec::with_capacity(files.len());
@@ -393,25 +397,6 @@ fn check_output_outside_source(source: &Path, out: &Path) -> Result<(), BuildErr
             out: out.display().to_string(),
             source: source.display().to_string(),
         });
-    }
-    Ok(())
-}
-
-fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> io::Result<()> {
-    for e in fs::read_dir(dir)? {
-        let p = e?.path();
-        if p.is_dir() {
-            collect(root, &p, out)?;
-        } else {
-            let rel = p
-                .strip_prefix(root)
-                .expect("一定在根底下")
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            out.push((rel, p));
-        }
     }
     Ok(())
 }

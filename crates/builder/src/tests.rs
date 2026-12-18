@@ -559,3 +559,61 @@ fn 從名稱取資料夾_一般() {
     assert_eq!(folder_from_name("Haze").as_deref(), Some("Haze"));
     assert_eq!(folder_from_name("Haze: Pro").as_deref(), Some("Haze Pro"));
 }
+
+#[test]
+fn 來源裡有交接點就不打包() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let other = t.0.join("Other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("x.txt"), b"x").unwrap();
+    let link = src.join("link");
+    let ok = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(&link)
+        .arg(&other)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !ok {
+        eprintln!("建不起 junction，跳過");
+        return;
+    }
+    let out = t.0.join("out.exe");
+    let err = build(&plan(&src), &stub(), &out, &mut no_progress()).unwrap_err();
+    match err {
+        BuildError::ReadSource { path, .. } => assert_eq!(path, "link"),
+        other => panic!("應該回報 link：{other:?}"),
+    }
+    assert!(!out.exists());
+    // 移除連結本身，不動目標。
+    fs::remove_dir(&link).unwrap();
+}
+
+#[test]
+fn 來源裡有指向上層的交接點也會停止() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let link = src.join("data").join("loop");
+    let ok = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(&link)
+        .arg(&src)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !ok {
+        eprintln!("建不起 junction，跳過");
+        return;
+    }
+    let out = t.0.join("out.exe");
+    let err = build(&plan(&src), &stub(), &out, &mut no_progress()).unwrap_err();
+    match err {
+        BuildError::ReadSource { path, .. } => assert_eq!(path, "data/loop"),
+        other => panic!("應該回報 data/loop：{other:?}"),
+    }
+    // 移除連結本身，不動目標。
+    fs::remove_dir(&link).unwrap();
+}

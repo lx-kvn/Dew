@@ -1,6 +1,6 @@
 # 081：打包時走訪來源資料夾改用 `scan`，遇到連結就停止
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：否
 - 建議模型：DeepSeek
 - 審查：Opus
@@ -116,4 +116,11 @@ cargo test --locked --workspace --exclude stub
 
 ## 結果
 
-（實作完成後填寫）
+- `crates/builder/src/lib.rs` 的 `build` 改用 `scan` 列出來源檔案，並刪掉 `collect`。刪除 `collect` 後沒有其他 import 變成未使用，所以沒有移除任何 import。`crates/builder/src/tests.rs` 新增「來源裡有交接點就不打包」和「來源裡有指向上層的交接點也會停止」兩個測試。
+- 三個指令全部通過。`cargo fmt --check` 沒有輸出並以結束碼 0 結束。`cargo clippy --all-targets --locked -- -D warnings` 沒有警告。`cargo test --locked --workspace --exclude stub` 通過，其中 builder 的單元測試有 74 個通過、1 個忽略，忽略的是原本就標記的 `scan::tests::haze_guesses`。
+- 兩個新測試都真的建出了交接點，沒有走「跳過」。以 `--nocapture` 執行這兩個測試時，輸出中沒有出現「建不起 junction，跳過」。
+- 單子沒有寫到、自己判斷的地方有兩項。第一項是第一個測試裡 `Other/x.txt` 的內容我填入 `b"x"`，因為單子只要求放一個檔案。第二項是第二個測試只檢查 `build` 回傳的錯誤路徑，沒有另外檢查輸出不存在的條件，因為單子只對第一個測試要求這項檢查。
+
+### 審查
+
+Opus 看過 diff，並在本機重跑 `cargo fmt --check`、`cargo clippy --all-targets --locked -- -D warnings`、`cargo test --locked --workspace --exclude stub`，全部通過，builder 有 74 個測試通過、1 個忽略。`scan` 回傳的清單已經依相對路徑排序，所以拿掉原本的排序不會改變負載裡檔案的順序。實作自行判斷的兩項都可以接受。
