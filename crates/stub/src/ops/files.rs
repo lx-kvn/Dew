@@ -10,9 +10,12 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use payload::{FileEntry, FileReader, Manifest, PayloadError};
+use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
+use windows::core::HSTRING;
 
 use crate::journal::{Op, Run};
 use crate::ops::recorder::{RecordError, Recorder};
+use crate::ops::remove::to_io;
 
 #[cfg(test)]
 mod tests;
@@ -272,8 +275,20 @@ pub struct Upgrade<'u> {
     pub gate: &'u mut dyn FnMut(&'static str, usize) -> Result<(), InstallError>,
 }
 
+/// 把 `from` 改名成 `to`，`to` 已經有東西就失敗（`AlreadyExists`），不會蓋掉。
+/// `std::fs::rename` 在 Windows 上會取代已經存在的檔案，所以這裡直接呼叫 `MoveFileExW`。
+/// 沒有 `MOVEFILE_COPY_ALLOWED`，跨磁碟機時失敗，不會複製。
+/// 還原時要固定目標資料夾，改用 `undo` 裡以 handle 改名的做法，不使用這個函式。
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let from = HSTRING::from(from.as_os_str());
+    let to = HSTRING::from(to.as_os_str());
+    // SAFETY: 兩個字串都是 HSTRING，在呼叫期間有效而且以 0 結尾。
+    unsafe { MoveFileExW(&from, &to, MOVE_FILE_FLAGS(0)) }.map_err(to_io)
+}
+
 /// 把 `from` 改名搬到 `to`（要在同一顆磁碟，改名失敗就是錯誤，不會複製）。
 /// `to` 已經有東西就失敗，因為改名會蓋掉它。
+/// 改名不會覆蓋，確認之後才出現在目標位置的東西也不會被蓋掉。
 pub fn move_aside(from: &Path, to: &Path) -> Result<(), InstallError> {
     let fail = |source| InstallError::Move {
         from: from.to_path_buf(),
@@ -290,7 +305,7 @@ pub fn move_aside(from: &Path, to: &Path) -> Result<(), InstallError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(fail(e)),
     }
-    fs::rename(from, to).map_err(fail)
+    rename_new(from, to).map_err(fail)
 }
 
 /// 讀整個檔案算 CRC32。

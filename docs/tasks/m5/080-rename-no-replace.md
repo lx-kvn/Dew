@@ -1,6 +1,6 @@
 # 080：搬檔案一律不覆蓋，`move_aside` 與收尾共用 `rename_new`
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：是
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查，並在本機跑四個自動檢查
@@ -115,4 +115,34 @@ stub 的測試約需 3 到 7 分鐘。
 
 ## 結果
 
-（實作完成後填寫）
+### 改了什麼
+
+- `ops/files.rs` 新增 `pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()>`，內容與文件注釋照搬自 `install/finish.rs`，錯誤轉換改用 `crate::ops::remove::to_io`，文件注釋最後加上單子指定的那一句。
+- `move_aside` 最後一行改為呼叫 `rename_new`，文件注釋補上單子指定的那一句，開頭的存在確認保留。
+- `install/finish.rs` 刪除 `rename_new` 與不再使用的 `MOVE_FILE_FLAGS`、`MoveFileExW`、`HSTRING` 的 `use`，並把 `rename_new` 併進 `use crate::ops::files::{…}`。
+- `ops/files/tests.rs` 新增 `rename_new_目標已經有東西就失敗而且不覆蓋` 與 `rename_new_目標不存在就改名` 兩個測試，暫存資料夾使用 `TestEnv::new()` 的 `root`。
+
+### 四個指令的結果
+
+- `cargo fmt --check` 通過。
+- `cargo clippy --all-targets --locked -- -D warnings` 通過，沒有警告。
+- `cargo test --locked --workspace --exclude stub` 全部通過。
+- `cargo test --locked -p stub -- --test-threads=1` 通過，單元測試 345 個，與預期相符。
+
+### `fs::rename` 的搜尋結果
+
+`grep -rn "fs::rename" crates/stub/src` 的正式程式碼只剩 `ops/files.rs` 第 279 行的文件注釋。其餘都是測試檔，包含 `undo/tests.rs` 的第 616、933、936、938 行，以及 `uninstall/tests.rs` 的第 506、519 行。
+
+### 自行判斷的地方
+
+- 單子寫「`MoveFileExW` 在 `crates/stub/src` 裡只出現在 `ops/files.rs`」，但 `pending.rs` 也呼叫 `MoveFileExW`。它帶 `MOVEFILE_REPLACE_EXISTING` 等旗標，用途是以寫穿的方式換上標記檔，與本張單無關，所以沒有更動。
+- 其餘沒有需要自行判斷的地方。
+
+### 審查
+
+Opus 逐行看過 diff，並在本機重跑四個自動檢查，全部通過，stub 的單元測試有 345 個。審查確認了下列幾點。
+
+- `rename_new` 以 `MOVE_FILE_FLAGS(0)` 呼叫 `MoveFileExW`，沒有帶 `MOVEFILE_REPLACE_EXISTING` 和 `MOVEFILE_COPY_ALLOWED`。
+- `to_io` 的轉換與原本 `rename_new` 裡的寫法相同，所以收尾換編號的迴圈仍然以 `AlreadyExists` 判斷。
+- `move_aside` 開頭的存在確認保留，錯誤種類仍是 `InstallError::Move`。
+- `pending.rs` 也呼叫 `MoveFileExW`，並帶 `MOVEFILE_REPLACE_EXISTING`。它以寫穿的方式換上新的未完成標記，覆蓋舊標記是預期的行為。單子「`MoveFileExW` 只出現在 `ops/files.rs`」這一條寫錯了，實作沒有修改 `pending.rs` 是正確的。

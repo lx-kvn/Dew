@@ -17,12 +17,9 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
-use windows::core::HSTRING;
-
 use super::{Hooks, InstallError};
 use crate::journal::{Op, Run};
-use crate::ops::files::{Recorded, crc_of, path_key};
+use crate::ops::files::{Recorded, crc_of, path_key, rename_new};
 use crate::ops::remove::{Outcome, Why, delete_empty_dir, delete_file};
 use crate::product::BACKUP_PREFIX;
 use crate::roots::{AllowedRoots, backup_dir_name};
@@ -323,23 +320,6 @@ pub(super) fn beside_name(file_name: &OsStr, old_version: &str, n: u32) -> OsStr
     out.extend(tail.encode_utf16());
     out.extend_from_slice(&name[split..]);
     OsString::from_wide(&out)
-}
-
-/// 把 `from` 改名成 `to`，`to` 已經有東西就失敗（`AlreadyExists`），不會蓋掉。
-/// `std::fs::rename` 在 Windows 上會取代已經存在的檔案，所以這裡直接呼叫 `MoveFileExW`。
-/// 沒有 `MOVEFILE_COPY_ALLOWED`，跨磁碟機時失敗，不會複製。
-fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    let from = HSTRING::from(from.as_os_str());
-    let to = HSTRING::from(to.as_os_str());
-    // SAFETY: 兩個字串都是 HSTRING，在呼叫期間有效而且以 0 結尾。
-    unsafe { MoveFileExW(&from, &to, MOVE_FILE_FLAGS(0)) }.map_err(|e| {
-        let hr = e.code().0 as u32;
-        if hr & 0xFFFF_0000 == 0x8007_0000 {
-            io::Error::from_raw_os_error((hr & 0xFFFF) as i32)
-        } else {
-            io::Error::other(e)
-        }
-    })
 }
 
 /// 刪除一個空資料夾。回傳這個資料夾是不是存在（不存在就什麼都沒做，也不算一個停靠點）。

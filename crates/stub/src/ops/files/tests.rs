@@ -364,3 +364,27 @@ fn 路徑鍵_結尾的反斜線() {
         path_key(Path::new("C:\\Foo"))
     );
 }
+
+#[test]
+fn rename_new_目標已經有東西就失敗而且不覆蓋() {
+    let t = TestEnv::new();
+    let a = t.root.join("a.txt");
+    let b = t.root.join("b.txt");
+    fs::write(&a, "A").unwrap();
+    fs::write(&b, "B").unwrap();
+    let err = rename_new(&a, &b).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read_to_string(&a).unwrap(), "A");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "B");
+}
+
+#[test]
+fn rename_new_目標不存在就改名() {
+    let t = TestEnv::new();
+    let a = t.root.join("a.txt");
+    let c = t.root.join("c.txt");
+    fs::write(&a, "A").unwrap();
+    rename_new(&a, &c).unwrap();
+    assert!(!a.exists());
+    assert_eq!(fs::read_to_string(&c).unwrap(), "A");
+}
