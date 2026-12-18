@@ -2009,6 +2009,38 @@ fn rolls_back(name: &str, n: usize) -> bool {
 }
 
 #[test]
+fn 停靠點清單與全新安裝走過的一致() {
+    let s = Setup::new();
+    let hooks = Hooks::default();
+    s.go(&hooks).unwrap();
+    let seen = hooks.seen.lock().unwrap().clone();
+    let mut want: Vec<&str> = POINTS.to_vec();
+    want.push("after_commit");
+    assert_eq!(seen, want);
+}
+
+#[test]
+fn 停靠點清單與升級走過的一致() {
+    /// `UPGRADE_POINTS` 依走到的順序排的項數。後面三項是不存在的第幾個和 `after_commit`，不比對。
+    const WALKED: usize = 23;
+    let s = ready_to_upgrade();
+    user_edits(&s);
+    let hooks = Hooks::default();
+    s.go(&hooks).unwrap();
+    let seen = hooks.seen.lock().unwrap().clone();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut got: Vec<(&str, usize)> = Vec::new();
+    for name in seen {
+        let n = counts.entry(name).or_insert(0);
+        got.push((name, *n));
+        *n += 1;
+    }
+    let mut want: Vec<(&str, usize)> = UPGRADE_POINTS[..WALKED].to_vec();
+    want.push(("after_commit", 0));
+    assert_eq!(got, want);
+}
+
+#[test]
 fn 每個停靠點失敗_只還原這一段_日誌留著() {
     let probe = ready_to_upgrade();
     user_edits(&probe);

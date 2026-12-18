@@ -1,6 +1,6 @@
 # 078：停靠點的取消與故意失敗收成一個函式，並檢查測試的停靠點清單
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：是
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查，並在本機跑四個自動檢查
@@ -155,4 +155,34 @@ stub 的測試約需 3 到 7 分鐘。
 
 ## 結果
 
-（實作完成後填寫）
+### 改動
+
+- `crates/stub/src/install.rs`：`Hooks` 新增只在測試組態存在的欄位 `seen`。新增列舉 `Halt`（`Go`、`Cancel`，以及只在測試組態存在的 `Fail`）和函式 `halt_at`。`point`、`Ctx::stop_point`、`gate_point` 改為呼叫 `halt_at`，並各自轉成原本的錯誤型別，錯誤文字不變。`gate_point` 原本的兩段 `cfg` 已拿掉。
+- `crates/stub/src/install/tests.rs`：新增 `停靠點清單與全新安裝走過的一致` 和 `停靠點清單與升級走過的一致` 兩個測試，放在 `rolls_back` 之後。既有測試、`POINTS`、`GATES`、`UPGRADE_POINTS` 都沒有改。
+
+### 指令結果
+
+- `cargo fmt --check`：通過。
+- `cargo clippy --all-targets --locked -- -D warnings`：沒有警告。
+- `cargo test --locked --workspace --exclude stub`：227 個通過，1 個忽略。
+- `cargo test --locked -p stub -- --test-threads=1`：378 個通過（工具把 stub 的五個測試套件合計），約 174 秒。
+
+### 兩個新測試
+
+兩個測試第一次就通過，沒有需要回報的實際走過順序。
+
+### 自行判斷的地方
+
+- 單子寫 stub 的測試從 341 個變成 343 個，但實際的總數是 378 個（含 stub 的五個測試套件）。新增的數量是 2 個，與單子一致，只是基準數字不同。
+- `halt_at` 的非測試組態用 `let _ = (hooks, name, n);` 處理未使用的參數，取消的判斷使用 let chain（edition 2024）。
+- 升級測試的「前 23 項」寫成測試裡的區域常數 `WALKED`，並在注釋說明由來。
+
+### 審查
+
+Opus 逐行看過 diff，並在本機重跑四個自動檢查，全部通過，stub 的單元測試有 343 個。審查確認了下列幾點。
+
+- `halt_at` 先記下停靠點名稱，再依測試的指定設定取消旗標，接著檢查取消，最後才檢查故意失敗。這個順序與原本的 `gate_point` 和 `stop_point` 相同。
+- `cancel_nth` 與 `fail_nth` 只在 `n` 不是 `None` 時比對，所以只影響檔案那一層的停靠點。
+- `point` 傳入的 `cancel` 是 `None`，因此仍然不檢查取消。
+- `stop_point` 不再呼叫 `point`，故意失敗的錯誤文字與原本相同。
+- 實作回報的 378 個是 stub 五個測試套件的合計，單元測試本身從 341 個變成 343 個，與單子一致。

@@ -269,16 +269,76 @@ struct Hooks {
     /// 跳過「有沒有程式開著」的檢查：模擬檢查完到真的動手之間才被開起來。
     #[cfg(test)]
     skip_in_use_check: bool,
+    /// 走過的停靠點名稱，依走到的順序。測試用它確認停靠點的清單沒有漏。
+    #[cfg(test)]
+    seen: std::sync::Mutex<Vec<&'static str>>,
+}
+
+/// 停靠點的判斷結果。
+enum Halt {
+    /// 繼續做下去。
+    Go,
+    /// 使用者取消了。
+    Cancel,
+    /// 測試要在這裡故意失敗。
+    #[cfg(test)]
+    Fail,
+}
+
+/// 停靠點的共同判斷，`Ctx::stop_point`、`gate_point`、`point` 都經過這裡。
+///
+/// 依序做三件事。
+/// 1. 測試時記下這個停靠點的名稱（`Hooks::seen`）。
+/// 2. `cancel` 不是 `None` 時，測試指定在這裡取消（`cancel_at` 的名稱相同，
+///    或 `n` 不是 `None` 且 `cancel_nth` 相同）就設旗標。旗標設了就回傳 `Halt::Cancel`。
+/// 3. 測試指定在這裡失敗（`fail_point` 的名稱相同，
+///    或 `n` 不是 `None` 且 `fail_nth` 相同）就回傳 `Halt::Fail`。
+///
+/// `n` 是同名停靠點的第幾個，只有檔案那一層的停靠點（`gate_point`）有。
+fn halt_at(
+    hooks: &Hooks,
+    cancel: Option<&AtomicBool>,
+    name: &'static str,
+    n: Option<usize>,
+) -> Halt {
+    #[cfg(test)]
+    {
+        hooks
+            .seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(name);
+        if let Some(cancel) = cancel {
+            let nth_hit = n.is_some_and(|n| hooks.cancel_nth == Some((name, n)));
+            if hooks.cancel_at == Some(name) || nth_hit {
+                cancel.store(true, Ordering::Release);
+            }
+        }
+    }
+    #[cfg(not(test))]
+    let _ = (hooks, name, n);
+    if let Some(cancel) = cancel
+        && cancel.load(Ordering::Acquire)
+    {
+        return Halt::Cancel;
+    }
+    #[cfg(test)]
+    {
+        let nth_hit = n.is_some_and(|n| hooks.fail_nth == Some((name, n)));
+        if hooks.fail_point == Some(name) || nth_hit {
+            return Halt::Fail;
+        }
+    }
+    Halt::Go
 }
 
 /// 測試停靠點：`Hooks` 指定在這裡失敗就回傳錯誤。
 fn point(hooks: &Hooks, name: &'static str) -> Result<(), InstallError> {
-    #[cfg(test)]
-    if hooks.fail_point == Some(name) {
-        return Err(step_msg(name, "測試用的故意失敗"));
+    match halt_at(hooks, None, name, None) {
+        #[cfg(test)]
+        Halt::Fail => Err(step_msg(name, "測試用的故意失敗")),
+        _ => Ok(()),
     }
-    let _ = (hooks, name);
-    Ok(())
 }
 
 /// 升級時檔案那邊的停靠點（`n` 是第幾個）：取消了就停，再看測試要不要在這裡失敗。
@@ -289,28 +349,13 @@ fn gate_point(
     name: &'static str,
     n: usize,
 ) -> Result<(), files::InstallError> {
-    #[cfg(test)]
-    {
-        if hooks.cancel_at == Some(name) || hooks.cancel_nth == Some((name, n)) {
-            cancel.store(true, Ordering::Release);
-        }
-        if cancel.load(Ordering::Acquire) {
-            return Err(files::InstallError::Stopped);
-        }
-        if hooks.fail_point == Some(name) || hooks.fail_nth == Some((name, n)) {
-            return Err(files::InstallError::Interrupted {
-                why: format!("測試在 {name} 第 {n} 個故意失敗"),
-            });
-        }
-        Ok(())
-    }
-    #[cfg(not(test))]
-    {
-        let _ = (hooks, name, n);
-        if cancel.load(Ordering::Acquire) {
-            return Err(files::InstallError::Stopped);
-        }
-        Ok(())
+    match halt_at(hooks, Some(cancel), name, Some(n)) {
+        Halt::Cancel => Err(files::InstallError::Stopped),
+        #[cfg(test)]
+        Halt::Fail => Err(files::InstallError::Interrupted {
+            why: format!("測試在 {name} 第 {n} 個故意失敗"),
+        }),
+        Halt::Go => Ok(()),
     }
 }
 
@@ -378,14 +423,12 @@ impl Ctx<'_> {
     /// 停靠點：取消了就停（回滾由呼叫的人做），再看測試要不要在這裡失敗。
     /// commit 之後的 `after_commit` 不走這裡：已經裝好了，不理會取消。
     fn stop_point(&self, name: &'static str) -> Result<(), InstallError> {
-        #[cfg(test)]
-        if self.hooks.cancel_at == Some(name) {
-            self.cancel.store(true, Ordering::Release);
+        match halt_at(self.hooks, Some(self.cancel), name, None) {
+            Halt::Cancel => Err(InstallError::Cancelled),
+            #[cfg(test)]
+            Halt::Fail => Err(step_msg(name, "測試用的故意失敗")),
+            Halt::Go => Ok(()),
         }
-        if self.cancel.load(Ordering::Acquire) {
-            return Err(InstallError::Cancelled);
-        }
-        point(self.hooks, name)
     }
 }
 
