@@ -1,6 +1,6 @@
 # 082：讀未完成標記時，讀取的長度也以上限為限
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：是
 - 建議模型：Sonnet
 - 審查：Opus
@@ -96,4 +96,11 @@ cargo test --locked -p stub -- --test-threads=1
 
 ## 結果
 
-（實作完成後填寫）
+- `crates/stub/src/pending.rs`：`pending::read` 不再呼叫 `fs::read`，改為 `File::open` 後用 `take(MAX_LEN + 1)` 讀取，讀到的長度超過 `MAX_LEN` 時回傳 `PendingError::Corrupt`。`use std::io` 加入 `Read`。`fs::metadata` 那一段保持不變。
+- `crates/stub/src/install/tests.rs`：新增 `標記太大_回傳錯誤_不動任何東西`，放在 `標記壞掉_回傳錯誤_不動任何東西` 後面。
+- 四個指令全部通過。stub 的單元測試共 346 個，全部通過。
+- 單子沒有寫到、需要自行判斷的地方：測試中建立標記所在資料夾時，仿照既有測試加了 `fs::create_dir_all`。檢查標記沒有被動的方式，是確認檔案長度仍為 `(1 << 20) + 1`，沒有再讀回整個檔案。
+
+### 審查
+
+Opus 逐行看過 diff，並在本機重跑四個自動檢查，全部通過，stub 的單元測試有 346 個。`pending::read` 最多讀取上限多一個 byte，讀到的長度超過上限時回傳 `PendingError::Corrupt`，其他讀取錯誤仍是 `PendingError::Io`。實作自行判斷的兩項都可以接受。

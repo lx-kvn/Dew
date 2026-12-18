@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 
@@ -109,7 +109,16 @@ pub fn read(env: &Env, app_id: &str) -> Result<Option<Marker>, PendingError> {
     if len > MAX_LEN {
         return Err(PendingError::Corrupt(format!("檔案太大（{len} bytes）")));
     }
-    let bytes = fs::read(&path).map_err(PendingError::Io)?;
+    // 檢查大小之後到讀取之間，檔案可能被加長：最多讀上限多一個 byte，超過就視為壞掉。
+    let mut bytes = Vec::new();
+    File::open(&path)
+        .and_then(|f| f.take(MAX_LEN + 1).read_to_end(&mut bytes))
+        .map_err(PendingError::Io)?;
+    if bytes.len() as u64 > MAX_LEN {
+        return Err(PendingError::Corrupt(format!(
+            "檔案太大（超過 {MAX_LEN} bytes）"
+        )));
+    }
     let marker: Marker =
         serde_json::from_slice(&bytes).map_err(|e| PendingError::Corrupt(e.to_string()))?;
     if marker.schema != SCHEMA {

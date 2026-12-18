@@ -713,6 +713,20 @@ fn 標記壞掉_回傳錯誤_不動任何東西() {
 }
 
 #[test]
+fn 標記太大_回傳錯誤_不動任何東西() {
+    let s = Setup::new();
+    let before = look(&s);
+    let path = pending::marker_path(&s.t.env, APP_ID).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let size = (1u64 << 20) + 1;
+    fs::write(&path, vec![b' '; size as usize]).unwrap();
+    let err = s.plain().unwrap_err();
+    assert!(matches!(err, InstallError::PendingCorrupt(_)), "{err:?}");
+    assert_eq!(fs::metadata(&path).unwrap().len(), size, "標記不該被動");
+    assert_eq!(look(&s), before);
+}
+
+#[test]
 fn 標記的日誌路徑跟安裝資料夾對不起來_不動() {
     let s = Setup::new();
     let before = look(&s);
