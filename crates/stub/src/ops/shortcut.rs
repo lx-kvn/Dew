@@ -21,7 +21,8 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{Interface, PCWSTR};
 
-use crate::journal::{JournalWriter, Op};
+use crate::journal::Op;
+use crate::ops::recorder::Recorder;
 
 #[cfg(test)]
 mod tests;
@@ -131,7 +132,7 @@ pub fn shortcut_path(dir: &Path, name: &str, target: &Path) -> PathBuf {
 /// 所在資料夾的名字（也就是安裝資料夾名），再不行用 `target` 的檔名。
 /// `dir` 要是已經存在的資料夾，`target` 要是絕對路徑（不必真的存在）。
 pub fn create_shortcut(
-    journal: &mut JournalWriter,
+    recorder: &mut Recorder,
     dir: &Path,
     name: &str,
     target: &Path,
@@ -151,7 +152,7 @@ pub fn create_shortcut(
     }
 
     // 先記。
-    journal.record(&[Op::CreateShortcut { path: path.clone() }])?;
+    recorder.record(&[Op::CreateShortcut { path: path.clone() }])?;
 
     // 再做：先用 create_new 佔住檔名，Save 才會寫進這個空檔。
     OpenOptions::new()

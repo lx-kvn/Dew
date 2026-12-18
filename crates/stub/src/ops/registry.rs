@@ -17,7 +17,8 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::HSTRING;
 
-use crate::journal::{JournalWriter, Op, RegRoot, RegValue};
+use crate::journal::{Op, RegRoot, RegValue};
+use crate::ops::recorder::Recorder;
 use crate::undo::{Outcome, Why};
 
 #[cfg(test)]
@@ -195,8 +196,8 @@ pub fn delete_key_if_empty(key: &str) -> io::Result<Outcome> {
 }
 
 /// 先記再做的登錄表寫入。出錯直接回傳，不自己回滾；回滾是呼叫的人用 005 的 `undo` 做的。
-pub struct RegistryWriter<'a> {
-    journal: &'a mut JournalWriter,
+pub struct RegistryWriter<'a, 'j, 'r> {
+    recorder: &'a mut Recorder<'j, 'r>,
     #[cfg(test)]
     fail: Option<tests::Fail>,
     #[cfg(test)]
@@ -217,10 +218,10 @@ fn check_key(key: &str) -> io::Result<()> {
     Ok(())
 }
 
-impl<'a> RegistryWriter<'a> {
-    pub fn new(journal: &'a mut JournalWriter) -> Self {
+impl<'a, 'j, 'r> RegistryWriter<'a, 'j, 'r> {
+    pub fn new(recorder: &'a mut Recorder<'j, 'r>) -> Self {
         RegistryWriter {
-            journal,
+            recorder,
             #[cfg(test)]
             fail: None,
             #[cfg(test)]
@@ -260,7 +261,7 @@ impl<'a> RegistryWriter<'a> {
                 key: p.clone(),
             })
             .collect();
-        self.journal.record(&ops)?;
+        self.recorder.record(&ops)?;
 
         // 再做。
         for p in &paths {
@@ -310,7 +311,7 @@ impl<'a> RegistryWriter<'a> {
         };
         // 舊值要在寫之前讀，而且要先記起來。
         let prev = read_value_in(&k, name)?;
-        self.journal.record(&[Op::RegSetValue {
+        self.recorder.record(&[Op::RegSetValue {
             root: RegRoot::Hkcu,
             key: key.to_string(),
             name: name.to_string(),
@@ -348,7 +349,14 @@ impl<'a> RegistryWriter<'a> {
     }
 }
 
-/// 建一個機碼（上層已經存在）。
+/// 建好 Uninstall 上層機碼（含所有不存在的上層），不記日誌。
+/// 這一層在正式環境一般已經存在，也不在允許的根裡，所以不記、還原時也不刪。
+pub fn ensure_parent_key(key: &str) -> io::Result<()> {
+    check_key(key)?;
+    create_key(key)
+}
+
+/// 建一個機碼（`RegCreateKeyExW` 會一併建出所有不存在的上層）。
 fn create_key(key: &str) -> io::Result<()> {
     let name = HSTRING::from(key);
     let mut h = HKEY::default();

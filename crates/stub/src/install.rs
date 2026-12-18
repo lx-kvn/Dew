@@ -42,6 +42,7 @@ use windows::core::HSTRING;
 use crate::env::Env;
 use crate::journal::{self, JournalWriter, Op, Run, RunBegin, RunScope};
 use crate::ops::files::{self, Backups, FileInstaller, Recorded, Upgrade};
+use crate::ops::recorder::{RecordError, Recorder};
 use crate::ops::registry::{self, RegistryWriter};
 use crate::ops::shortcut::{create_shortcut, shortcut_path};
 use crate::pending::{self, Marker, PendingError};
@@ -223,6 +224,14 @@ fn step_msg(name: &'static str, msg: impl Into<String>) -> InstallError {
     InstallError::Step {
         step: name,
         source: Box::new(io::Error::other(msg.into())),
+    }
+}
+
+/// `Recorder::record` 的錯誤：被允許的根拒絕就是 `InstallError::Roots`，其他照 `step`。
+fn record_step(name: &'static str) -> impl FnOnce(RecordError) -> InstallError {
+    move |e| match e {
+        RecordError::Refused(r) => InstallError::Roots(r),
+        RecordError::Journal(e) => step(name)(e),
     }
 }
 
@@ -1127,6 +1136,8 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     .map_err(step("更新未完成標記"))?;
     ctx.say("日誌已開始");
     ctx.stop_point("after_begin")?;
+    let roots = ctx.roots;
+    let mut rec = Recorder::new(&mut w, roots);
 
     // 8. 檔案。每一塊都回報進度、問一次要不要取消。
     {
@@ -1137,7 +1148,7 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
             !cancel.load(Ordering::Acquire)
         };
         let installer =
-            FileInstaller::new(&mut w, ctx.install_dir.to_path_buf()).with_watch(&mut watch);
+            FileInstaller::new(&mut rec, ctx.install_dir.to_path_buf()).with_watch(&mut watch);
         #[cfg(test)]
         let installer = match hooks.batch_files {
             Some(n) => installer.with_batch(n, u64::MAX),
@@ -1159,28 +1170,28 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     // 9. uninstall.exe。
     let uninstall_exe = udir.join(UNINSTALL_EXE);
     let stub_len = ctx.payload.stub_len();
-    write_uninstall_exe(&mut w, ctx.exe, stub_len, &uninstall_exe)?;
+    write_uninstall_exe(&mut rec, ctx.exe, stub_len, &uninstall_exe)?;
     ctx.say("已寫入 uninstall.exe");
     ctx.stop_point("after_uninstall_exe")?;
 
     // 9b. 打包時放的圖示，給解除安裝畫面用（任務單 026）。清單沒有就不寫、不記。
     //     它在解除安裝資料夾裡，拆的時候算「入口」，跟 uninstall.exe 一起最後拆（024）。
     if let Some(png) = &manifest.icon_png {
-        write_new_file(&mut w, &udir.join(ICON_PNG), png, "寫圖示")?;
+        write_new_file(&mut rec, &udir.join(ICON_PNG), png, "寫圖示")?;
         ctx.say("已寫入圖示");
     }
     ctx.stop_point("after_icon")?;
 
     // 10. 登錄表。
     let main_exe = relative_path(ctx.install_dir, &manifest.main_exe);
-    write_registry(&mut w, ctx, &main_exe, &uninstall_exe, stub_len)?;
+    write_registry(&mut rec, ctx, &main_exe, &uninstall_exe, stub_len)?;
     ctx.say("已寫入登錄表的解除安裝資訊");
     ctx.stop_point("after_registry")?;
 
     // 11. 捷徑。開始功能表資料夾正式環境一定存在，測試環境不一定，這個資料夾不記日誌。
     fs::create_dir_all(&ctx.env.start_menu_dir).map_err(step("建開始功能表資料夾"))?;
     let shortcut = create_shortcut(
-        &mut w,
+        &mut rec,
         &ctx.env.start_menu_dir,
         &manifest.app_name,
         &main_exe,
@@ -1262,21 +1273,20 @@ fn run_upgrade(ctx: &mut Ctx, prog: &mut Made, prior: &Prior) -> Result<Done, In
         .map_err(step("更新未完成標記"))?;
     ctx.say("日誌已接續");
     ctx.stop_point("after_begin")?;
+    let mut rec = Recorder::new(&mut w, roots);
 
     // 3. 備份暫存資料夾。
     let backup_dir = ctx.install_dir.join(backup_dir_name(&run_id));
     let op = Op::CreateDir {
         path: backup_dir.clone(),
     };
-    roots.check_op(&op, &run_id).map_err(InstallError::Roots)?;
-    w.record(&[op]).map_err(step("記備份資料夾"))?;
+    rec.record(&[op]).map_err(record_step("記備份資料夾"))?;
     fs::create_dir(&backup_dir).map_err(step("建備份資料夾"))?;
     ctx.say("已建立備份資料夾");
     ctx.stop_point("after_backup_dir")?;
 
     let mut backups = Backups::new(backup_dir);
     let recorded = Recorded::from_runs(&prior.runs);
-    let mut guard = |op: &Op| roots.check_op(op, &run_id).map_err(|r| r.to_string());
     let mut gate = |name: &'static str, n: usize| gate_point(hooks, cancel, name, n);
 
     // 4. 檔案。每一塊都回報進度、問一次要不要取消。
@@ -1287,7 +1297,7 @@ fn run_upgrade(ctx: &mut Ctx, prog: &mut Made, prior: &Prior) -> Result<Done, In
             !cancel.load(Ordering::Acquire)
         };
         let installer =
-            FileInstaller::new(&mut w, ctx.install_dir.to_path_buf()).with_watch(&mut watch);
+            FileInstaller::new(&mut rec, ctx.install_dir.to_path_buf()).with_watch(&mut watch);
         #[cfg(test)]
         let installer = match hooks.batch_files {
             Some(n) => installer.with_batch(n, u64::MAX),
@@ -1298,7 +1308,6 @@ fn run_upgrade(ctx: &mut Ctx, prog: &mut Made, prior: &Prior) -> Result<Done, In
         let mut up = Upgrade {
             recorded: &recorded,
             backups: &mut backups,
-            guard: &mut guard,
             gate: &mut gate,
         };
         let stats = installer
@@ -1320,11 +1329,10 @@ fn run_upgrade(ctx: &mut Ctx, prog: &mut Made, prior: &Prior) -> Result<Done, In
             !cancel.load(Ordering::Acquire)
         };
         let mut installer =
-            FileInstaller::new(&mut w, ctx.install_dir.to_path_buf()).with_watch(&mut watch);
+            FileInstaller::new(&mut rec, ctx.install_dir.to_path_buf()).with_watch(&mut watch);
         let mut up = Upgrade {
             recorded: &recorded,
             backups: &mut backups,
-            guard: &mut guard,
             gate: &mut gate,
         };
         let gone = installer
@@ -1345,10 +1353,8 @@ fn run_upgrade(ctx: &mut Ctx, prog: &mut Made, prior: &Prior) -> Result<Done, In
     let stub_len = ctx.payload.stub_len();
     let exe = ctx.exe;
     put_file(
-        &mut w,
+        &mut rec,
         &PutFile {
-            roots,
-            run: &run_id,
             dest: &uninstall_exe,
             content: Content::Prefix { exe, len: stub_len },
             what: "寫 uninstall.exe",
@@ -1363,10 +1369,8 @@ fn run_upgrade(ctx: &mut Ctx, prog: &mut Made, prior: &Prior) -> Result<Done, In
     // 新版沒有圖示、舊版有的話，舊的 `icon.png` 留著（`remove_file` 只能搬安裝目錄底下的檔案）。
     if let Some(png) = &manifest.icon_png {
         put_file(
-            &mut w,
+            &mut rec,
             &PutFile {
-                roots,
-                run: &run_id,
                 dest: &udir.join(ICON_PNG),
                 content: Content::Bytes(png),
                 what: "寫圖示",
@@ -1381,7 +1385,7 @@ fn run_upgrade(ctx: &mut Ctx, prog: &mut Made, prior: &Prior) -> Result<Done, In
 
     // 7. 登錄表。
     let main_exe = relative_path(ctx.install_dir, &manifest.main_exe);
-    write_registry(&mut w, ctx, &main_exe, &uninstall_exe, stub_len)?;
+    write_registry(&mut rec, ctx, &main_exe, &uninstall_exe, stub_len)?;
     ctx.say("已更新登錄表的解除安裝資訊");
     ctx.stop_point("after_registry")?;
 
@@ -1403,8 +1407,7 @@ fn run_upgrade(ctx: &mut Ctx, prog: &mut Made, prior: &Prior) -> Result<Done, In
                     path: old.clone(),
                     backup: backup.clone(),
                 };
-                roots.check_op(&op, &run_id).map_err(InstallError::Roots)?;
-                w.record(&[op]).map_err(step("記移除舊捷徑"))?;
+                rec.record(&[op]).map_err(record_step("記移除舊捷徑"))?;
                 ctx.stop_point("before_remove_shortcut")?;
                 files::move_aside(&old, &backup).map_err(step("移除舊捷徑"))?;
                 ctx.stop_point("after_remove_shortcut")?;
@@ -1420,7 +1423,7 @@ fn run_upgrade(ctx: &mut Ctx, prog: &mut Made, prior: &Prior) -> Result<Done, In
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let made = create_shortcut(
-                &mut w,
+                &mut rec,
                 &ctx.env.start_menu_dir,
                 &manifest.app_name,
                 &main_exe,
@@ -1459,8 +1462,6 @@ enum Content<'a> {
 
 /// [`put_file`] 的參數。
 struct PutFile<'a> {
-    roots: &'a AllowedRoots,
-    run: &'a str,
     dest: &'a Path,
     content: Content<'a>,
     what: &'static str,
@@ -1472,7 +1473,7 @@ struct PutFile<'a> {
 /// 原本有就先記 `replace_file`，舊檔改名搬進備份，再用 `create_new` 寫。
 /// 目標是資料夾或連結就失敗。每個動作都先過允許的根檢查才記日誌。
 fn put_file(
-    w: &mut JournalWriter,
+    rec: &mut Recorder,
     p: &PutFile,
     backups: &mut Backups,
     stop: &mut dyn FnMut(&'static str) -> Result<(), InstallError>,
@@ -1513,8 +1514,7 @@ fn put_file(
             crc32: crc,
         },
     };
-    p.roots.check_op(&op, p.run).map_err(InstallError::Roots)?;
-    w.record(&[op]).map_err(step(what))?;
+    rec.record(&[op]).map_err(record_step(what))?;
 
     if let Some(b) = &backup {
         stop(p.points.0)?;
@@ -1545,7 +1545,7 @@ fn put_file(
 
 /// 寫登錄表的解除安裝資訊（第一次安裝和升級共用）。機碼已經在的話值照舊先記舊值再覆蓋。
 fn write_registry(
-    w: &mut JournalWriter,
+    rec: &mut Recorder,
     ctx: &Ctx,
     main_exe: &Path,
     uninstall_exe: &Path,
@@ -1556,7 +1556,10 @@ fn write_registry(
     let total = manifest.total_size().unwrap_or(0).saturating_add(stub_len);
     let size_kb = u32::try_from(total.div_ceil(1024)).unwrap_or(u32::MAX);
     let uninstall_string = format!("\"{}\"", uninstall_exe.display());
-    let mut reg = RegistryWriter::new(w);
+    // Uninstall 上層機碼正式環境一般已經存在，不在允許的根裡，所以先建好、不記日誌。
+    registry::ensure_parent_key(&ctx.env.uninstall_key_parent)
+        .map_err(step("建 Uninstall 機碼"))?;
+    let mut reg = RegistryWriter::new(rec);
     let r = (|| -> io::Result<()> {
         reg.ensure_key(&key)?;
         reg.set_string(&key, "DisplayName", &manifest.app_name)?;
@@ -1598,7 +1601,7 @@ fn installed_version(key: &str) -> Option<String> {
 
 /// 先記 `create_file`，成功後才寫 uninstall.exe：內容是安裝檔自己的前 `stub_len` bytes。
 fn write_uninstall_exe(
-    w: &mut JournalWriter,
+    rec: &mut Recorder,
     exe: &Path,
     stub_len: u64,
     dest: &Path,
@@ -1606,12 +1609,12 @@ fn write_uninstall_exe(
     const S: &str = "寫 uninstall.exe";
     let mut src = File::open(exe).map_err(step(S))?;
     let crc = copy_prefix(&mut src, stub_len, &mut io::sink()).map_err(step(S))?;
-    w.record(&[Op::CreateFile {
+    rec.record(&[Op::CreateFile {
         path: dest.to_path_buf(),
         size: stub_len,
         crc32: crc,
     }])
-    .map_err(step(S))?;
+    .map_err(record_step(S))?;
 
     src.seek(SeekFrom::Start(0)).map_err(step(S))?;
     let mut out = OpenOptions::new()
@@ -1629,17 +1632,17 @@ fn write_uninstall_exe(
 
 /// 寫一個全新的小檔案：先記日誌，再用 `create_new` 寫（已經有同名檔就失敗，不蓋掉別人的）。
 fn write_new_file(
-    w: &mut JournalWriter,
+    rec: &mut Recorder,
     dest: &Path,
     data: &[u8],
     what: &'static str,
 ) -> Result<(), InstallError> {
-    w.record(&[Op::CreateFile {
+    rec.record(&[Op::CreateFile {
         path: dest.to_path_buf(),
         size: data.len() as u64,
         crc32: crc32fast::hash(data),
     }])
-    .map_err(step(what))?;
+    .map_err(record_step(what))?;
     let mut out = OpenOptions::new()
         .write(true)
         .create_new(true)

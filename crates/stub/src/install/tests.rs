@@ -8,9 +8,10 @@ use std::sync::atomic::AtomicBool;
 
 use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
-    KEY_ENUMERATE_SUB_KEYS, KEY_READ, RegEnumKeyExW, RegEnumValueW,
+    HKEY_CURRENT_USER, KEY_ENUMERATE_SUB_KEYS, KEY_READ, RegDeleteTreeW, RegEnumKeyExW,
+    RegEnumValueW,
 };
-use windows::core::PWSTR;
+use windows::core::{HSTRING, PWSTR};
 
 use super::*;
 use crate::env::testing::{TestEnv, fake_exe, hkcu_key_exists, manifest_for, write_installer};
@@ -419,6 +420,29 @@ fn 其他位置的上層不存在_照舊不幫忙建() {
     s.dir = s.t.env.programs_dir.join("nope").join("Foo");
     assert!(s.plain().is_err());
     assert!(!s.t.env.programs_dir.join("nope").exists());
+}
+
+#[test]
+fn uninstall_上層機碼不存在_照樣安裝() {
+    let s = Setup::new();
+    let parent = s.t.env.uninstall_key_parent.clone();
+    assert!(
+        parent.starts_with(&s.t.reg_root),
+        "只能刪測試機碼底下的東西"
+    );
+    let name = HSTRING::from(parent.as_str());
+    // SAFETY: 只刪測試機碼底下的 Uninstall，name 以 0 結尾。
+    let err = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &name) };
+    assert_eq!(err, ERROR_SUCCESS);
+    assert!(!registry::key_exists(&parent).unwrap());
+
+    let report = s.plain().unwrap();
+    assert_installed(&s, &report);
+    assert!(registry::key_exists(&s.key()).unwrap());
+
+    uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
+    assert!(!registry::key_exists(&s.key()).unwrap());
+    assert!(registry::key_exists(&parent).unwrap());
 }
 
 #[test]

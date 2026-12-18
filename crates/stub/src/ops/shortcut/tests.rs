@@ -11,7 +11,7 @@ use windows::core::{Interface, PCWSTR};
 
 use super::*;
 use crate::env::testing::TestEnv;
-use crate::journal::{self, RunBegin, RunScope};
+use crate::journal::{self, JournalWriter, RunBegin, RunScope};
 use crate::roots::AllowedRoots;
 use crate::undo::{Mode, undo};
 
@@ -34,6 +34,10 @@ impl Setup {
             target: dest.join("app.exe"),
             t,
         }
+    }
+
+    fn roots(&self) -> AllowedRoots {
+        AllowedRoots::for_run(&self.t.env, &self.t.env.programs_dir.join("Foo"), APP_ID).unwrap()
     }
 
     fn begin(&self) -> JournalWriter {
@@ -78,7 +82,9 @@ fn read_link(path: &Path) -> (PathBuf, PathBuf) {
 fn 建出捷徑且目標和工作目錄正確() {
     let s = Setup::new();
     let mut w = s.begin();
-    let p = create_shortcut(&mut w, &s.t.env.start_menu_dir, "我的 App", &s.target).unwrap();
+    let roots = s.roots();
+    let mut rec = Recorder::new(&mut w, &roots);
+    let p = create_shortcut(&mut rec, &s.t.env.start_menu_dir, "我的 App", &s.target).unwrap();
     assert_eq!(p, s.t.env.start_menu_dir.join("我的 App.lnk"));
     assert!(p.is_file());
     let (target, workdir) = read_link(&p);
@@ -90,7 +96,9 @@ fn 建出捷徑且目標和工作目錄正確() {
 fn 名稱不能用的字元換成底線() {
     let s = Setup::new();
     let mut w = s.begin();
-    let p = create_shortcut(&mut w, &s.t.env.start_menu_dir, "A:B?C*D", &s.target).unwrap();
+    let roots = s.roots();
+    let mut rec = Recorder::new(&mut w, &roots);
+    let p = create_shortcut(&mut rec, &s.t.env.start_menu_dir, "A:B?C*D", &s.target).unwrap();
     assert_eq!(p.file_name().unwrap(), "A_B_C_D.lnk");
     assert!(p.is_file());
     assert_eq!(read_link(&p).0, s.target);
@@ -119,7 +127,9 @@ fn 名稱整理規則() {
 fn 名稱是空的就用安裝資料夾名() {
     let s = Setup::new();
     let mut w = s.begin();
-    let p = create_shortcut(&mut w, &s.t.env.start_menu_dir, " . ", &s.target).unwrap();
+    let roots = s.roots();
+    let mut rec = Recorder::new(&mut w, &roots);
+    let p = create_shortcut(&mut rec, &s.t.env.start_menu_dir, " . ", &s.target).unwrap();
     assert_eq!(p.file_name().unwrap(), "Foo.lnk");
 }
 
@@ -129,7 +139,9 @@ fn 已經存在就擋下來且不動原檔也不記日誌() {
     let existing = s.t.env.start_menu_dir.join("Foo.lnk");
     fs::write(&existing, b"not mine").unwrap();
     let mut w = s.begin();
-    let err = create_shortcut(&mut w, &s.t.env.start_menu_dir, "Foo", &s.target).unwrap_err();
+    let roots = s.roots();
+    let mut rec = Recorder::new(&mut w, &roots);
+    let err = create_shortcut(&mut rec, &s.t.env.start_menu_dir, "Foo", &s.target).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(fs::read(&existing).unwrap(), b"not mine");
     drop(w);
@@ -138,10 +150,28 @@ fn 已經存在就擋下來且不動原檔也不記日誌() {
 }
 
 #[test]
+fn 捷徑在允許的根外面_不建立() {
+    let s = Setup::new();
+    let other = s.t.root.join("別的資料夾");
+    fs::create_dir_all(&other).unwrap();
+    let mut w = s.begin();
+    let roots = s.roots();
+    let mut rec = Recorder::new(&mut w, &roots);
+    let err = create_shortcut(&mut rec, &other, "Foo", &s.target).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    drop(w);
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+    let runs = journal::read(&s.journal_path).unwrap();
+    assert!(runs[0].ops.is_empty());
+}
+
+#[test]
 fn 日誌有記且回滾後捷徑消失() {
     let s = Setup::new();
     let mut w = s.begin();
-    let p = create_shortcut(&mut w, &s.t.env.start_menu_dir, "Foo", &s.target).unwrap();
+    let roots = s.roots();
+    let mut rec = Recorder::new(&mut w, &roots);
+    let p = create_shortcut(&mut rec, &s.t.env.start_menu_dir, "Foo", &s.target).unwrap();
     drop(w);
     let runs = journal::read(&s.journal_path).unwrap();
     assert_eq!(runs[0].ops, vec![Op::CreateShortcut { path: p.clone() }]);
@@ -157,12 +187,14 @@ fn com_已經用別的模式初始化也能建() {
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     let s = Setup::new();
     let mut w = s.begin();
+    let roots = s.roots();
+    let mut rec = Recorder::new(&mut w, &roots);
     // 這個測試執行緒先用 MTA 初始化，create_shortcut 會遇到 RPC_E_CHANGED_MODE。
     // SAFETY: 配對的 CoUninitialize 在最後。
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let p = create_shortcut(&mut w, &s.t.env.start_menu_dir, "Foo", &s.target).unwrap();
+    let p = create_shortcut(&mut rec, &s.t.env.start_menu_dir, "Foo", &s.target).unwrap();
     assert!(p.is_file());
     // SAFETY: 對應上面成功的初始化。
     unsafe { CoUninitialize() };

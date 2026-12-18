@@ -1,6 +1,6 @@
 # 073：先記再做都經過同一個入口，記之前一律檢查允許的根
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：是
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查，並在本機跑三個自動檢查
@@ -228,4 +228,59 @@ stub 的測試約需 5 分鐘，不要平行執行。
 
 ## 結果
 
-（實作完成後填寫）
+### 改了哪些地方
+
+- 新增 `ops/recorder.rs` 和 `ops/recorder/tests.rs`，`ops/mod.rs` 加上 `pub mod recorder;`。
+- `ops/files.rs`、`ops/registry.rs`、`ops/shortcut.rs` 改為使用 `Recorder`。`Upgrade::guard` 欄位已刪除，`files.rs` 新增 `record_err` 轉換函式。
+- `install.rs` 新增 `record_step`。`run_steps` 與 `run_upgrade` 在日誌開始之後建立 `rec`，原本傳 `&mut w` 的寫入都改傳 `&mut rec`。`PutFile` 的 `roots`、`run` 欄位已刪除。
+- 測試：`files`、`registry`、`shortcut` 的 `tests.rs` 只改建立寫入者的地方，並各加一個任務單指定的新測試。`install/tests.rs` 原本的測試不需要修改，審查後的補修新增了一個測試（見本節最後一段）。
+
+### 四個指令的結果
+
+- `cargo fmt --check`：通過。
+- `cargo clippy --all-targets --locked -- -D warnings`：通過，沒有警告。
+- `cargo test --locked --workspace --exclude stub`：全部通過，沒有失敗。
+- `cargo test --locked -p stub -- --test-threads=1`：stub 本體 314 個測試通過（審查後的補修加入一個測試，變成 315 個），其餘測試檔 28、1、6 個通過，沒有失敗。
+
+### 最後的簽章
+
+```rust
+pub struct Recorder<'j, 'r> { journal: &'j mut JournalWriter, roots: &'r AllowedRoots }
+impl<'j, 'r> Recorder<'j, 'r> {
+    pub fn new(journal: &'j mut JournalWriter, roots: &'r AllowedRoots) -> Self;
+    pub fn run_id(&self) -> &str;
+    pub fn record(&mut self, batch: &[Op]) -> Result<(), RecordError>;
+}
+pub struct FileInstaller<'a, 'j, 'r> { recorder: &'a mut Recorder<'j, 'r>, .. }
+impl<'a, 'j, 'r> FileInstaller<'a, 'j, 'r> {
+    pub fn new(recorder: &'a mut Recorder<'j, 'r>, dest: PathBuf) -> Self;
+}
+pub struct RegistryWriter<'a, 'j, 'r> { recorder: &'a mut Recorder<'j, 'r>, .. }
+impl<'a, 'j, 'r> RegistryWriter<'a, 'j, 'r> {
+    pub fn new(recorder: &'a mut Recorder<'j, 'r>) -> Self;
+}
+pub fn create_shortcut(recorder: &mut Recorder, dir: &Path, name: &str, target: &Path) -> io::Result<PathBuf>;
+```
+
+### `guard` 與 `record` 之間的動作
+
+`upgrade_all` 中，`guard` 在整批 `ops` 組好之後、`record` 之前呼叫，兩者之間沒有任何副作用。`remove_obsolete` 中，`guard` 緊接在 `record` 之前，中間也沒有其他動作。`run_upgrade` 第 3 步、移除舊捷徑和 `put_file` 的 `check_op` 同樣緊接在 `record` 之前。因此檢查搬進 `Recorder::record` 之後，執行順序沒有改變。
+
+### 自行判斷的地方
+
+1. 單子要求在 `w.commit()` 之前讓 `rec` 結束，並提到可以用 `drop(rec)`。`Recorder` 沒有實作 `Drop`，clippy 會對 `drop(rec)` 報錯，所以改為不寫 `drop`，由借用在最後一次使用之後自然結束。
+2. `Recorder::record` 的空批次直接回傳 `Ok(())`。這會讓 `upgrade_all` 原本的 `if !ops.is_empty()` 判斷變成多餘，因此一併刪除。`install_all` 的空批次原本會呼叫 `JournalWriter::record(&[])`，現在不再呼叫。
+3. 測試中的新增輔助函式（`Setup::roots`）、測試名稱 `轉成_io_error_是_permission_denied` 改用小寫，因為 clippy 的 `non_snake_case` 不接受大寫字母。
+4. 登錄表新測試的機碼使用 `<測試機碼>\外面\a`，位於 `TestEnv` 的測試機碼底下，不在允許的根內。
+5. `cargo clippy` 輸出檢查「`\.record\(` 只出現在 recorder」時，另外有 `install.rs`、`files.rs`、`registry.rs`、`shortcut.rs` 呼叫的是 `Recorder::record`（不是 `JournalWriter::record`），符合預期。`JournalWriter::record` 只剩 `recorder.rs` 一處呼叫。
+
+
+### 審查後的補修：Uninstall 上層機碼
+
+`RegistryWriter::ensure_key` 在 `Software\Microsoft\Windows\CurrentVersion\Uninstall` 不存在時，會把這一層也記成 `RegCreateKey`。這一層不在允許的根（`uninstall_key_parent\<App ID>`）裡，所以 `Recorder` 會拒絕，全新安裝在沒有這個上層機碼的使用者帳號上會失敗。`TestEnv` 和 `prepare_test_env` 都先建好上層機碼，所以原本的測試沒有抓到。
+
+補修方式如下。
+
+- `ops/registry.rs` 新增 `pub fn ensure_parent_key(key: &str) -> io::Result<()>`，先呼叫 `check_key`，再呼叫 `create_key`（`RegCreateKeyExW` 會建出所有不存在的上層）。這個函式不記日誌，所以還原時也不會刪除這一層。
+- `install.rs` 的 `write_registry` 在 `RegistryWriter::new(rec)` 之前呼叫 `registry::ensure_parent_key(&ctx.env.uninstall_key_parent)`，失敗時回傳 `step("建 Uninstall 機碼")`。全新安裝和升級都經過這裡。
+- 新增測試 `install::tests::uninstall_上層機碼不存在_照樣安裝`：先用 `RegDeleteTreeW` 刪掉測試機碼底下的 `uninstall_key_parent`，再全新安裝，預期成功且 App 的機碼存在。接著解除安裝，預期 App 的機碼被刪除，而 `uninstall_key_parent` 仍然存在。

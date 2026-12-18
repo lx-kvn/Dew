@@ -8,7 +8,7 @@ use payload::{Codec, Manifest};
 
 use super::*;
 use crate::env::testing::{TestEnv, fake_exe, manifest_for, write_installer};
-use crate::journal::{self, RunBegin, RunScope};
+use crate::journal::{self, JournalWriter, RunBegin, RunScope};
 use crate::roots::AllowedRoots;
 use crate::undo::{Mode, undo};
 
@@ -64,6 +64,10 @@ impl Setup {
         }
     }
 
+    fn roots(&self) -> AllowedRoots {
+        AllowedRoots::for_run(&self.t.env, &self.dest, &self.manifest.app_id).unwrap()
+    }
+
     fn begin(&self) -> JournalWriter {
         JournalWriter::begin(
             &self.journal,
@@ -86,9 +90,11 @@ impl Setup {
         fail: Option<Fail>,
     ) -> Result<Stats, InstallError> {
         let mut w = self.begin();
+        let roots = self.roots();
+        let mut rec = Recorder::new(&mut w, &roots);
         let payload = payload::open(&self.exe).unwrap().unwrap();
         let mut inst =
-            FileInstaller::new(&mut w, self.dest.clone()).with_batch(batch_files, batch_bytes);
+            FileInstaller::new(&mut rec, self.dest.clone()).with_batch(batch_files, batch_bytes);
         inst.fail = fail;
         inst.install_all(&self.manifest, payload.files().unwrap())
     }
@@ -234,7 +240,9 @@ fn 日誌之後才冒出來的檔案_create_new_擋下() {
     let files = sample(2);
     let s = Setup::new(&files, Codec::None);
     let mut w = s.begin();
-    let mut inst = FileInstaller::new(&mut w, s.dest.clone());
+    let roots = s.roots();
+    let mut rec = Recorder::new(&mut w, &roots);
+    let mut inst = FileInstaller::new(&mut rec, s.dest.clone());
     let target = s.dest.join("x.txt");
     fs::write(&target, b"mine").unwrap();
     let entry = &s.manifest.files[0];
@@ -243,6 +251,27 @@ fn 日誌之後才冒出來的檔案_create_new_擋下() {
         .unwrap_err();
     assert!(matches!(err, InstallError::AlreadyExists { .. }));
     assert_eq!(fs::read(&target).unwrap(), b"mine");
+}
+
+#[test]
+fn 全新安裝_目的地在允許的根外面_什麼都不記也不寫() {
+    let files = sample(5);
+    let s = Setup::new(&files, Codec::None);
+    let other = s.t.env.programs_dir.join("Bar");
+    fs::create_dir_all(&other).unwrap();
+    let mut w = s.begin();
+    let roots = s.roots();
+    let err = {
+        let mut rec = Recorder::new(&mut w, &roots);
+        let payload = payload::open(&s.exe).unwrap().unwrap();
+        let mut inst = FileInstaller::new(&mut rec, other.clone());
+        inst.install_all(&s.manifest, payload.files().unwrap())
+            .unwrap_err()
+    };
+    assert!(matches!(err, InstallError::Refused { .. }), "{err}");
+    drop(w);
+    assert!(journal::read(&s.journal).unwrap()[0].ops.is_empty());
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
 }
 
 #[test]

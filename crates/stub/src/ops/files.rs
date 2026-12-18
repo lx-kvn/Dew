@@ -1,6 +1,6 @@
 //! 檔案操作（ADR-0002）：把負載裡的檔案寫進安裝目錄。
 //!
-//! 每一批動作都先 `journal.record(...)` 成功，才真的建資料夾、寫檔案（先記再做）。
+//! 每一批動作都先 `recorder.record(...)` 成功，才真的建資料夾、寫檔案（先記再做）。
 //! 出錯直接回傳，不自己回滾；回滾是呼叫的人用 005 的 `undo` 做的。
 
 use std::collections::{HashMap, HashSet};
@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 use payload::{FileEntry, FileReader, Manifest, PayloadError};
 
-use crate::journal::{JournalWriter, Op, Run};
+use crate::journal::{Op, Run};
+use crate::ops::recorder::{RecordError, Recorder};
 
 #[cfg(test)]
 mod tests;
@@ -120,8 +121,8 @@ impl std::error::Error for InstallError {
 pub type Watch<'w> = dyn FnMut(u64) -> bool + 'w;
 
 /// 把負載的檔案寫進安裝目錄。
-pub struct FileInstaller<'a> {
-    journal: &'a mut JournalWriter,
+pub struct FileInstaller<'a, 'j, 'r> {
+    recorder: &'a mut Recorder<'j, 'r>,
     /// 安裝目錄（絕對路徑，呼叫的人先建好）。
     dest: PathBuf,
     batch_files: usize,
@@ -271,8 +272,6 @@ pub struct Upgrade<'u> {
     /// 日誌裡已經裝好的檔案內容。
     pub recorded: &'u Recorded,
     pub backups: &'u mut Backups,
-    /// 每個動作記日誌前都先問它（允許的根檢查）；回傳錯誤就整個停下來。
-    pub guard: &'u mut dyn FnMut(&Op) -> Result<(), String>,
     /// 停靠點，參數是名稱和第幾個（從 0 數）：`before_replace`、`after_backup`、`after_replace`、
     /// `before_remove_file`、`after_remove_file`。回傳錯誤就停下來（測試用來故意失敗或取消）。
     pub gate: &'u mut dyn FnMut(&'static str, usize) -> Result<(), InstallError>,
@@ -390,13 +389,20 @@ pub fn upgrade_targets(dest: &Path, manifest: &Manifest, recorded: &Recorded) ->
     out
 }
 
-impl<'a> FileInstaller<'a> {
+fn record_err(e: RecordError) -> InstallError {
+    match e {
+        RecordError::Refused(r) => InstallError::Refused { why: r.to_string() },
+        RecordError::Journal(source) => InstallError::Journal { source },
+    }
+}
+
+impl<'a, 'j, 'r> FileInstaller<'a, 'j, 'r> {
     /// `dest` 要是已經存在的絕對路徑。批次大小用預設值。
-    pub fn new(journal: &'a mut JournalWriter, dest: PathBuf) -> Self {
+    pub fn new(recorder: &'a mut Recorder<'j, 'r>, dest: PathBuf) -> Self {
         let mut known_dirs = HashSet::new();
         known_dirs.insert(dest.clone());
         FileInstaller {
-            journal,
+            recorder,
             dest,
             batch_files: DEFAULT_BATCH_FILES,
             batch_bytes: DEFAULT_BATCH_BYTES,
@@ -455,9 +461,7 @@ impl<'a> FileInstaller<'a> {
                 size: e.size,
                 crc32: e.crc32,
             }));
-            self.journal
-                .record(&ops)
-                .map_err(|source| InstallError::Journal { source })?;
+            self.recorder.record(&ops).map_err(record_err)?;
 
             // 再做。
             for dir in &batch.dirs {
@@ -575,7 +579,7 @@ impl<'a> FileInstaller<'a> {
     /// 3. 其他：記 `replace_file`，把舊檔改名搬到備份位置，再寫新檔。
     ///
     /// 目標是資料夾或連結時回 [`InstallError::NotAFile`]，這一批什麼都還沒做。
-    /// 每一批的動作都先通過 `up.guard`（允許的根檢查）才記日誌。
+    /// 每一批的動作都由 `Recorder` 先檢查允許的根才記日誌。
     /// 停靠點的名稱見 [`Upgrade::gate`]。
     pub fn upgrade_all(
         &mut self,
@@ -609,15 +613,9 @@ impl<'a> FileInstaller<'a> {
                     }),
                 }
             }
-            // 先檢查再記：不通過的動作不會進日誌，也就不會被還原時才發現。
-            for op in &ops {
-                (up.guard)(op).map_err(|why| InstallError::Refused { why })?;
-            }
-            if !ops.is_empty() {
-                self.journal
-                    .record(&ops)
-                    .map_err(|source| InstallError::Journal { source })?;
-            }
+            // `Recorder` 先檢查再記：不通過的動作不會進日誌，也就不會被還原時才發現。
+            // 空的批次不檢查也不寫。
+            self.recorder.record(&ops).map_err(record_err)?;
 
             for dir in &batch.dirs {
                 self.make_dir(dir)?;
@@ -707,10 +705,7 @@ impl<'a> FileInstaller<'a> {
                 path: path.clone(),
                 backup: backup.clone(),
             };
-            (up.guard)(&op).map_err(|why| InstallError::Refused { why })?;
-            self.journal
-                .record(&[op])
-                .map_err(|source| InstallError::Journal { source })?;
+            self.recorder.record(&[op]).map_err(record_err)?;
             (up.gate)("before_remove_file", n)?;
             move_aside(path, &backup)?;
             (up.gate)("after_remove_file", n)?;

@@ -11,7 +11,7 @@ use windows::core::PWSTR;
 
 use super::*;
 use crate::env::testing::TestEnv;
-use crate::journal::{self, RunBegin, RunScope};
+use crate::journal::{self, JournalWriter, RunBegin, RunScope};
 use crate::roots::AllowedRoots;
 use crate::undo::{Mode, Report, undo};
 
@@ -188,7 +188,8 @@ fn 三層都不存在_依序記_回滾後全消失() {
     let key = s.key(r"a\b\c");
     {
         let mut j = s.begin();
-        RegistryWriter::new(&mut j).ensure_key(&key).unwrap();
+        let mut rec = Recorder::new(&mut j, &s.roots);
+        RegistryWriter::new(&mut rec).ensure_key(&key).unwrap();
     }
     assert!(key_exists(&key).unwrap());
     // 連 <App ID> 那層也是這次建的，所以是四層，由淺到深。
@@ -209,7 +210,8 @@ fn 上層原本就存在_只記缺的() {
     let key = s.key(r"a\b\c");
     {
         let mut j = s.begin();
-        let mut w = RegistryWriter::new(&mut j);
+        let mut rec = Recorder::new(&mut j, &s.roots);
+        let mut w = RegistryWriter::new(&mut rec);
         w.ensure_key(&key).unwrap();
         // 已經存在：什麼都不記。
         w.ensure_key(&key).unwrap();
@@ -231,7 +233,8 @@ fn 蓋掉_expand_sz_回滾後型別和內容都還原() {
     let before = s.snapshot();
     {
         let mut j = s.begin();
-        let mut w = RegistryWriter::new(&mut j);
+        let mut rec = Recorder::new(&mut j, &s.roots);
+        let mut w = RegistryWriter::new(&mut rec);
         w.set_string(&key, "Path", "新的").unwrap();
         w.set_string(&key, "", "新預設值").unwrap();
         w.set_dword(&key, "Count", 7).unwrap();
@@ -276,7 +279,8 @@ fn 寫原本沒有的值_回滾後值消失() {
     let before = s.snapshot();
     {
         let mut j = s.begin();
-        let mut w = RegistryWriter::new(&mut j);
+        let mut rec = Recorder::new(&mut j, &s.roots);
+        let mut w = RegistryWriter::new(&mut rec);
         w.set_string(&key, "DisplayName", "Foo").unwrap();
     }
     assert!(read_value(&key, "DisplayName").unwrap().is_some());
@@ -291,7 +295,8 @@ fn 使用者加了值_解除安裝後機碼留下() {
     let key = s.key(r"a\b\c");
     {
         let mut j = s.begin();
-        let mut w = RegistryWriter::new(&mut j);
+        let mut rec = Recorder::new(&mut j, &s.roots);
+        let mut w = RegistryWriter::new(&mut rec);
         w.ensure_key(&key).unwrap();
         w.set_string(&key, "DisplayName", "Foo").unwrap();
         j.commit().unwrap();
@@ -311,7 +316,8 @@ fn 機碼不存在時不能寫值_而且什麼都不記() {
     let s = Setup::new();
     let key = s.key("nope");
     let mut j = s.begin();
-    let e = RegistryWriter::new(&mut j)
+    let mut rec = Recorder::new(&mut j, &s.roots);
+    let e = RegistryWriter::new(&mut rec)
         .set_dword(&key, "X", 1)
         .unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::NotFound);
@@ -321,10 +327,24 @@ fn 機碼不存在時不能寫值_而且什麼都不記() {
 }
 
 #[test]
+fn 機碼在允許的根外面_不寫() {
+    let s = Setup::new();
+    let key = format!(r"{}\外面\a", s.t.reg_root);
+    let mut j = s.begin();
+    let mut rec = Recorder::new(&mut j, &s.roots);
+    let e = RegistryWriter::new(&mut rec).ensure_key(&key).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    drop(j);
+    assert!(!key_exists(&key).unwrap());
+    assert!(s.ops().is_empty());
+}
+
+#[test]
 fn 壞的機碼路徑被擋下() {
     let s = Setup::new();
     let mut j = s.begin();
-    let mut w = RegistryWriter::new(&mut j);
+    let mut rec = Recorder::new(&mut j, &s.roots);
+    let mut w = RegistryWriter::new(&mut rec);
     for bad in ["", r"\a", r"a\", r"a\\b", "a\0b"] {
         let e = w.ensure_key(bad).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
@@ -337,7 +357,8 @@ fn 壞的機碼路徑被擋下() {
 /// 回傳到哪個動作為止都成功。
 fn scenario(s: &Setup, fail: Option<Fail>) -> io::Result<()> {
     let mut j = s.begin();
-    let mut w = RegistryWriter::new(&mut j);
+    let mut rec = Recorder::new(&mut j, &s.roots);
+    let mut w = RegistryWriter::new(&mut rec);
     w.fail = fail;
     let c = s.key(r"x\y\z");
     w.ensure_key(&c)?;
