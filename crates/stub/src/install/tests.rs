@@ -2805,11 +2805,24 @@ fn 升級_問完才被鎖住_回滾乾淨() {
     assert_current(&s, 3);
 }
 
+/// 照 `install_with` 的方式從日誌認出上一次的安裝。認不得就 panic。
+fn prior_of(s: &Setup) -> Prior {
+    let roots = AllowedRoots::for_run(&s.t.env, &s.dir, APP_ID).unwrap();
+    let observed = state::observe(&roots.uninstall_key(), &journal_path(s)).unwrap();
+    match state::classify(&s.t.env, APP_ID, &observed) {
+        state::Situation::Recognized { installed, total } => Prior {
+            runs: installed.runs,
+            total,
+        },
+        _ => panic!("日誌應該認得"),
+    }
+}
+
 #[test]
 fn 升級要查的檔案_清單正確() {
     let s = ready_to_upgrade();
     user_edits(&s);
-    let prior = recognize_prior(&s.t.env, &journal_path(&s), APP_ID, &s.dir).unwrap();
+    let prior = prior_of(&s);
     let payload = payload::open(&s.exe).unwrap().unwrap();
     let mut got = in_use_targets(&s.t.env, &s.dir, payload.manifest(), &prior);
     let key = |p: &PathBuf| p.to_string_lossy().to_lowercase();

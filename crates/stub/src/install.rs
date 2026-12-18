@@ -54,6 +54,7 @@ use crate::uninstall::{self, UninstallError};
 use crate::version::{self, VersionOrder};
 
 mod finish;
+mod state;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -567,66 +568,22 @@ pub fn check(env: &Env, exe: &Path) -> Result<Check, InstallError> {
     let journal_path = uninstall_dir(env, &app_id).join(journal::FILE_NAME);
 
     let marker = pending::read(env, &app_id).map_err(InstallError::PendingCorrupt)?;
-    let journal_there = match fs::symlink_metadata(&journal_path) {
-        Ok(_) => true,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        Err(e) => return Err(step("檢查是否已經安裝")(e)),
-    };
-    // 讀不懂就是 `None`：當成認不得，不猜。
-    let runs = journal_there
-        .then(|| journal::read(&journal_path).ok())
-        .flatten();
-    let finished = runs.as_deref().is_some_and(journal::is_finished);
-    // 有標記、日誌又不是每一段都裝好：安裝會先把最後那段還原掉，判斷時當它已經不在。
-    // 有標記但日誌最後一段已經 commit（收尾沒做完）：安裝只刪標記，照最後一段判斷。
-    let previous_unfinished = marker.is_some() && !finished;
-
-    // 判斷時算數的段：跳過回滾完的；有上次沒裝完的，再去掉最後面沒 commit 的那段。
-    let counted: Option<Vec<Run>> = runs.as_deref().map(|runs| {
-        let mut live: Vec<Run> = journal::live_runs(runs).cloned().collect();
-        if previous_unfinished {
-            while live.last().is_some_and(|r| !r.committed) {
-                live.pop();
-            }
-        }
-        live
-    });
-
-    let installed = if previous_unfinished {
-        // 還原完之後，前面裝好的段還在的話就還算裝過。
-        counted.as_ref().filter(|c| !c.is_empty()).map(|_| None)
-    } else {
-        let key_there = registry::key_exists(&uninstall_key).map_err(step("檢查是否已經安裝"))?;
-        let listed = key_there
-            && registry::read_value(&uninstall_key, "DisplayName")
-                .map_err(step("檢查是否已經安裝"))?
-                .is_some();
-        if !listed && journal_there && finished {
-            // 上次解除安裝拆到登錄表之後停了：安裝會先接著收完，不算裝過。
-            None
-        } else if key_there || journal_there {
-            Some(
-                key_there
-                    .then(|| installed_version(&uninstall_key))
-                    .flatten(),
-            )
-        } else {
-            None
-        }
-    };
-
-    // 認得日誌（每一段都裝好、同一個程式裝在同一個地方）才分得出是哪一種；
-    // 認不得就照舊擋下來，裝到預設位置的判斷也不換。
-    let recognized = counted
+    let observed = state::observe(&uninstall_key, &journal_path)?;
+    // 撞名時「日誌記錄過的安裝目錄」要用還原之前的全部段，所以先記下來。
+    let ours: Vec<PathBuf> = observed
+        .runs
         .as_deref()
-        .filter(|c| !c.is_empty())
-        .and_then(|c| uninstall::installed(env, c).ok())
-        .map(|i| i.runs[i.runs.len() - 1].begin.clone())
-        .filter(|last| last.app_id == app_id);
+        .map(|runs| runs.iter().map(|r| r.begin.install_dir.clone()).collect())
+        .unwrap_or_default();
+    let (observed, previous_unfinished) = state::assume_cleaned(observed, marker.is_some());
+    let situation = state::classify(env, &app_id, &observed);
 
-    let (installed, kind, version_order, install_dir) = match (installed, recognized) {
-        (None, _) => (None, Kind::Fresh, None, install_dir),
-        (Some(_), Some(last)) => {
+    let (installed, kind, version_order, install_dir) = match situation {
+        state::Situation::Fresh | state::Situation::UninstallUnfinished => {
+            (None, Kind::Fresh, None, install_dir)
+        }
+        state::Situation::Recognized { installed, .. } => {
+            let last = installed.runs[installed.runs.len() - 1].begin.clone();
             let order = version::compare(&manifest.app_version, &last.app_version);
             let from = last.app_version.clone();
             let kind = match order {
@@ -639,8 +596,10 @@ pub fn check(env: &Env, exe: &Path) -> Result<Check, InstallError> {
             };
             (Some(installed), kind, Some(order), last.install_dir)
         }
-        (Some(version), None) => (
-            Some(Installed { version }),
+        state::Situation::Unrecognized => (
+            Some(Installed {
+                version: observed.registry_version.clone(),
+            }),
             Kind::Unrecognized,
             None,
             install_dir,
@@ -649,10 +608,6 @@ pub fn check(env: &Env, exe: &Path) -> Result<Check, InstallError> {
 
     // 只有第一次安裝才看預設位置有沒有被別人使用。日誌記錄過的安裝目錄一律當成能裝。
     let conflict = if kind == Kind::Fresh {
-        let ours: Vec<PathBuf> = runs
-            .as_deref()
-            .map(|runs| runs.iter().map(|r| r.begin.install_dir.clone()).collect())
-            .unwrap_or_default();
         find_conflict(env, &manifest, &ours)
     } else {
         None
@@ -736,11 +691,6 @@ fn find_conflict(env: &Env, manifest: &Manifest, ours: &[PathBuf]) -> Option<Con
     Some(Conflict { existing, proposed })
 }
 
-/// 日誌是不是一次裝好的安裝：跳過回滾完的段，至少剩一段，而且每一段都已經 commit（任務單 054）。
-fn is_finished_install(journal_path: &Path) -> bool {
-    journal::read(journal_path).is_ok_and(|runs| journal::is_finished(&runs))
-}
-
 /// 升級前要查的檔案：`files::upgrade_targets` 的結果，加上解除安裝資料夾裡會被取代、而且存在的檔案。
 fn in_use_targets(
     env: &Env,
@@ -792,52 +742,43 @@ fn install_with(
     // 解除安裝資訊機碼在，或解除安裝資料夾裡有日誌，都算裝過（ADR-0009 第 7 點）。
     let uninstall_key = roots.uninstall_key();
     let journal_path = uninstall_dir(env, &app_id).join(journal::FILE_NAME);
-    let key_there = registry::key_exists(&uninstall_key).map_err(step("檢查是否已經安裝"))?;
-    let journal_there = match fs::symlink_metadata(&journal_path) {
-        Ok(_) => true,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        Err(e) => return Err(step("檢查是否已經安裝")(e)),
-    };
-    // 「設定 → 應用程式」看不到它（機碼不在，或 DisplayName 已經拆掉）、日誌卻是完整的一次安裝：
-    // 上次解除安裝拆到登錄表之後停了（任務單 013），先接著收完。
-    // 日誌沒 commit 或讀不懂就照舊當成裝過，不猜。
-    let listed = key_there
-        && registry::read_value(&uninstall_key, "DisplayName")
-            .map_err(step("檢查是否已經安裝"))?
-            .is_some();
-    let (key_there, journal_there) =
-        if !listed && journal_there && is_finished_install(&journal_path) {
-            log("上次解除安裝沒做完，先接著收拾");
-            let done = uninstall::uninstall(env, &journal_path)
-                .map_err(InstallError::PreviousUninstallIncomplete)?;
-            log(&format!(
-                "收拾完了（留下 {} 個改過的檔案、{} 個資料夾）",
-                done.kept_files.len(),
-                done.kept_dirs.len()
-            ));
-            let key_there =
-                registry::key_exists(&uninstall_key).map_err(step("檢查是否已經安裝"))?;
-            (key_there, false)
-        } else {
-            (key_there, journal_there)
-        };
+    let mut observed = state::observe(&uninstall_key, &journal_path)?;
+    let mut situation = state::classify(env, &app_id, &observed);
+    if let state::Situation::UninstallUnfinished = situation {
+        // 「設定 → 應用程式」看不到它、日誌卻是完整的一次安裝：
+        // 上次解除安裝拆到登錄表之後停了（任務單 013），先接著收完。
+        log("上次解除安裝沒做完，先接著收拾");
+        let done = uninstall::uninstall(env, &journal_path)
+            .map_err(InstallError::PreviousUninstallIncomplete)?;
+        log(&format!(
+            "收拾完了（留下 {} 個改過的檔案、{} 個資料夾）",
+            done.kept_files.len(),
+            done.kept_dirs.len()
+        ));
+        observed = state::observe(&uninstall_key, &journal_path)?;
+        situation = state::classify(env, &app_id, &observed);
+    }
     // 已經裝過：日誌認得、而且就是裝在這個安裝目錄，就是升級、重新安裝或降版（ADR-0013 第 1 點）。
     // 認不得（只有登錄表、日誌讀不懂或對不起來、裝在別的資料夾）照舊擋下來。
-    let mut prior = None;
-    if key_there || journal_there {
-        if journal_there {
-            prior = recognize_prior(env, &journal_path, &app_id, install_dir);
+    let prior = match situation {
+        state::Situation::Fresh => None,
+        state::Situation::Recognized { installed, total }
+            if installed.roots.check_is_install_dir(install_dir).is_ok() =>
+        {
+            Some(Prior {
+                runs: installed.runs,
+                total,
+            })
         }
-        if prior.is_none() {
-            let version = if key_there {
-                installed_version(&uninstall_key)
-            } else {
-                None
-            };
+        state::Situation::Recognized { .. }
+        | state::Situation::Unrecognized
+        | state::Situation::UninstallUnfinished => {
             log("這個程式已經安裝了，什麼都不做");
-            return Err(InstallError::AlreadyInstalled { version });
+            return Err(InstallError::AlreadyInstalled {
+                version: observed.registry_version.clone(),
+            });
         }
-    }
+    };
 
     // 3. 檢查安裝目錄。
     match fs::symlink_metadata(install_dir) {
@@ -856,11 +797,7 @@ fn install_with(
             // 日誌說裝過、資料夾卻不在了（例如上次解除安裝拆到一半）：升級不建安裝資料夾，
             // 照舊當成已經安裝，使用者要先解除安裝。
             log("日誌說已經安裝，但安裝資料夾不在，什麼都不做");
-            let version = if key_there {
-                installed_version(&uninstall_key)
-            } else {
-                None
-            };
+            let version = observed.registry_version.clone();
             return Err(InstallError::AlreadyInstalled { version });
         }
         Ok(m) => {
@@ -1000,27 +937,6 @@ fn install_with(
             Err(roll_back(&mut ctx, &prog, cause))
         }
     }
-}
-
-/// 日誌認得、可以接著升級嗎？日誌讀得懂、跳過回滾完的段之後每一段都已經 commit、
-/// 同一個 App ID、同一個安裝目錄，而且那個安裝目錄就是這次要裝的位置（`Check` 給的）。
-/// 任何一項不符都是 `None`，呼叫的人照舊擋下來。
-fn recognize_prior(
-    env: &Env,
-    journal_path: &Path,
-    app_id: &str,
-    install_dir: &Path,
-) -> Option<Prior> {
-    let all = journal::read(journal_path).ok()?;
-    let inst = uninstall::installed(env, &all).ok()?;
-    let last = inst.runs.last()?;
-    if last.begin.app_id != app_id || inst.roots.check_is_install_dir(install_dir).is_err() {
-        return None;
-    }
-    Some(Prior {
-        runs: inst.runs,
-        total: all.len(),
-    })
 }
 
 struct Done {
@@ -1582,21 +1498,6 @@ fn write_registry(
         reg.set_dword(&key, "NoRepair", 1)
     })();
     r.map_err(step("寫登錄表"))
-}
-
-/// 讀 `DisplayVersion`（字串值），讀不到就是 `None`。
-fn installed_version(key: &str) -> Option<String> {
-    let v = registry::read_value(key, "DisplayVersion").ok()??;
-    if v.kind != 1 && v.kind != 2 {
-        return None;
-    }
-    let units: Vec<u16> = v
-        .data
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .take_while(|&u| u != 0)
-        .collect();
-    Some(String::from_utf16_lossy(&units))
 }
 
 /// 先記 `create_file`，成功後才寫 uninstall.exe：內容是安裝檔自己的前 `stub_len` bytes。

@@ -1,6 +1,6 @@
 # 075：安裝前檢查和真正安裝共用同一份「安裝狀態」判斷
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：是
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查，並在本機跑三個自動檢查
@@ -358,4 +358,32 @@ stub 的測試約需 5 到 7 分鐘，不要平行執行。
 
 ## 結果
 
-（實作完成後填寫）
+### 改了什麼
+
+- 新增 `crates/stub/src/install/state.rs`，內容是 `Observed`、`Situation`、`observe`、`assume_cleaned`、`classify`、`installed_version`，與單子的簽章相同。
+- `install.rs` 的 `check` 與 `install_with` 第 2 步改成呼叫 `state::observe`、`state::classify`（`check` 另外呼叫 `state::assume_cleaned`）。`install_with` 第 3 步日誌說裝過、資料夾卻不在的分支，改用 `observed.registry_version`。
+- 刪除 `install.rs` 的 `recognize_prior`、`is_finished_install`、`installed_version`，刪除後沒有其他地方使用。
+- 新增 `state/tests.rs`，共 14 個測試，名稱與單子的表相同。
+- `install/tests.rs` 新增 `prior_of`，`升級要查的檔案_清單正確` 改呼叫它，斷言沒有改。
+
+### 四個指令
+
+- `cargo fmt --check`：通過。
+- `cargo clippy --all-targets --locked -- -D warnings`：通過。
+- `cargo test --locked --workspace --exclude stub`：全部通過（72、12、72、61、7 個，另有 0 個的測試檔）。
+- `cargo test --locked -p stub -- --test-threads=1`：334 個通過（含新增的 14 個），另有 28、1、6 個通過，沒有失敗。
+
+### 可見度
+
+`step`、`Prior`、`state` 的可見度都沒有調整。子模組直接存取上層的私有項目，編譯沒有問題。
+
+### 自行判斷的地方
+
+- `state/tests.rs` 沒有用 `JournalWriter` 寫檔再讀回，而是直接以結構字面值建立 `Run`（欄位都是公開的）。`uninstall::installed` 只看 `Run` 的內容，不讀檔案，所以結果相同，而且不需要暫存日誌檔。
+- `check` 的 `Recognized` 分支以 `installed.runs[installed.runs.len() - 1]` 取最後一段，沿用原本程式的寫法。
+
+### 審查
+
+Opus 逐行審查了 diff，並在本機重跑四個指令，全部通過（stub 本體 334 個測試）。審查時逐一對照了下列情況，結果都與原本相同：沒裝過、只有登錄表、日誌讀不懂、日誌認得但安裝目錄不同、上次解除安裝拆到登錄表之後停了、有未完成標記而且第一段沒裝完、有未完成標記而且升級那段沒裝完。`check` 的 `conflict` 仍然使用還原之前的全部段。`install_with` 在 `cleanup_previous` 之後才讀現況，擋下時回報的版本仍然是登錄表的 `DisplayVersion`。
+
+唯一的差別是，有未完成標記時 `check` 現在也會讀登錄表。這只會影響讀登錄表失敗時回報哪一個錯誤，判斷結果不變，單子已經說明接受這一點。測試直接以結構字面值建立 `Run`，不寫日誌檔，`uninstall::installed` 只看內容，所以結果相同。
