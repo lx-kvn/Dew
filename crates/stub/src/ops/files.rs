@@ -236,9 +236,13 @@ impl Recorded {
     }
 }
 
-/// 比對路徑用的鍵：`/` 當 `\`、不分大小寫（跟允許的根的比對規則一致）。
+/// 比對路徑用的鍵：`/` 當 `\`、不分大小寫、不管結尾的 `\`（跟允許的根的比對規則一致）。
 pub(crate) fn path_key(p: &Path) -> String {
-    p.to_string_lossy().replace('/', "\\").to_lowercase()
+    p.to_string_lossy()
+        .replace('/', "\\")
+        .to_lowercase()
+        .trim_end_matches('\\')
+        .to_string()
 }
 
 /// 備份位置 `<安裝目錄>\.dew-<run>\` 底下依序取名：`0`、`1`、`2`……

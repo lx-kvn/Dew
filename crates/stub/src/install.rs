@@ -567,7 +567,7 @@ pub fn check(env: &Env, exe: &Path) -> Result<Check, InstallError> {
     let runs = journal_there
         .then(|| journal::read(&journal_path).ok())
         .flatten();
-    let finished = runs.as_deref().is_some_and(is_finished);
+    let finished = runs.as_deref().is_some_and(journal::is_finished);
     // 有標記、日誌又不是每一段都裝好：安裝會先把最後那段還原掉，判斷時當它已經不在。
     // 有標記但日誌最後一段已經 commit（收尾沒做完）：安裝只刪標記，照最後一段判斷。
     let previous_unfinished = marker.is_some() && !finished;
@@ -691,19 +691,11 @@ fn conflict_candidates(base: &str) -> Vec<String> {
     names
 }
 
-/// 比較路徑用的字串：轉成小寫、去掉結尾的 `\`。
-fn path_key(path: &Path) -> String {
-    path.to_string_lossy()
-        .to_lowercase()
-        .trim_end_matches('\\')
-        .to_string()
-}
-
 /// 這個位置能不能裝：不存在，或是空資料夾。
 /// `ours` 是這個 App ID 的日誌記錄過的安裝目錄，日誌記錄過的位置一律當成能裝。
 fn is_free(path: &Path, ours: &[PathBuf]) -> bool {
-    let key = path_key(path);
-    if ours.iter().any(|p| path_key(p) == key) {
+    let key = files::path_key(path);
+    if ours.iter().any(|p| files::path_key(p) == key) {
         return true;
     }
     let meta = match fs::symlink_metadata(path) {
@@ -726,23 +718,18 @@ fn find_conflict(env: &Env, manifest: &Manifest, ours: &[PathBuf]) -> Option<Con
     if is_free(&existing, ours) {
         return None;
     }
-    let existing_key = path_key(&existing);
+    let existing_key = files::path_key(&existing);
     let proposed = conflict_candidates(&manifest.conflict_folder_name_or_default())
         .into_iter()
         .map(|name| env.programs_dir.join(name))
-        .filter(|path| path_key(path) != existing_key)
+        .filter(|path| files::path_key(path) != existing_key)
         .find(|path| is_free(path, ours));
     Some(Conflict { existing, proposed })
 }
 
 /// 日誌是不是一次裝好的安裝：跳過回滾完的段，至少剩一段，而且每一段都已經 commit（任務單 054）。
 fn is_finished_install(journal_path: &Path) -> bool {
-    journal::read(journal_path).is_ok_and(|runs| is_finished(&runs))
-}
-
-fn is_finished(runs: &[Run]) -> bool {
-    let mut live = journal::live_runs(runs).peekable();
-    live.peek().is_some() && live.all(|r| r.committed)
+    journal::read(journal_path).is_ok_and(|runs| journal::is_finished(&runs))
 }
 
 /// 升級前要查的檔案：`files::upgrade_targets` 的結果，加上解除安裝資料夾裡會被取代、而且存在的檔案。

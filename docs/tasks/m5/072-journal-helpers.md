@@ -1,6 +1,6 @@
 # 072：收掉日誌相關的重複小工具
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：是（改到 `journal/`、`install.rs`、`install/finish.rs`、`uninstall.rs`）
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查，並在本機跑三個自動檢查
@@ -147,4 +147,41 @@ stub 的測試約需 5 分鐘，不要平行執行。
 
 ## 結果
 
-（實作完成後填寫）
+**改了哪些地方**
+
+- `journal/mod.rs`：在 `live_runs` 之後新增 `is_finished`，並依單子改了模組說明和 `FILE_NAME` 的注釋。
+- `journal/write.rs`：`open` 的 strict 分支改成呼叫 `super::is_finished`。「最後一行寫到一半」的檢查仍在前面，順序不變，錯誤訊息不變。
+- `uninstall.rs`：`in_use_now` 先判斷 `journal::is_finished`，再收集 `live`。
+- `install.rs`：刪除私有的 `is_finished` 和 `path_key`。`is_finished_install` 和第 570 行改呼叫 `journal::is_finished`。`is_free` 和 `find_conflict` 改用 `files::path_key`。
+- `install/finish.rs`：刪除私有的 `path_key`，改由 `crate::ops::files` 匯入。
+- `ops/files.rs`：`path_key` 改成單子指定的規則（多去掉結尾所有的 `\`）。
+- 新增測試：`journal/tests.rs` 五個（`已完成_一段_commit`、`已完成_回滾完的段不算`、`未完成_最後一段沒_commit`、`未完成_全部都回滾完`、`未完成_空的`），`ops/files/tests.rs` 兩個（`路徑鍵_斜線和大小寫`、`路徑鍵_結尾的反斜線`）。
+
+**四個指令的結果**
+
+- `cargo fmt --check`：通過。
+- `cargo clippy --all-targets --locked -- -D warnings`：通過，沒有警告。
+- `cargo test --locked --workspace --exclude stub`：全部通過（各測試檔的通過數量為 72、12、72、61、7，另有 1 個既有的忽略測試）。
+- `cargo test --locked -p stub -- --test-threads=1`：全部通過（306、28、1、6），約 333 秒。既有測試沒有修改。
+- `rg "fn path_key"` 只剩 `ops/files.rs`，`fn is_finished` 只剩 `journal/mod.rs`（以 grep 確認）。
+
+**`path_key` 每個呼叫的地方**
+
+- `install.rs` 的 `is_free`：`ours` 的每一項和 `path` 都經過 `path_key` 才比較。
+- `install.rs` 的 `find_conflict`：`existing_key` 和候選路徑都經過 `path_key` 才比較。
+- `install.rs` 的 `prior_shortcuts`：本來就用 `files::path_key`，兩邊都經過 `path_key`。
+- `finish.rs` 的第 2 步：只用來放進同一個 `HashSet` 去重。重複的 `CreateDir` 路徑只差結尾 `\` 時會合併成同一個，指向同一個資料夾，沒有副作用。
+- `finish.rs` 的 `is_backup_dir`：`parent` 和兩個安裝目錄都經過 `path_key` 才比較。
+- `ops/files.rs` 的 `Recorded::set`、`last`：鍵和查詢都經過 `path_key`。
+- `ops/files.rs` 的 `obsolete_candidates`：`wanted`、`prefix` 與 `Recorded` 的鍵都經過 `path_key`。
+- 沒有任何一處把 `path_key` 的結果拿去跟沒有經過 `path_key` 的字串比較。
+
+**單子沒寫到、自己判斷的地方**
+
+- `obsolete_candidates` 的 `prefix` 是 `path_key(dest)` 加上 `\`。新規則下，若 `dest` 是磁碟機根目錄（例如 `C:\`），鍵會變成 `c:`，前綴變成 `c:\`，與以前的 `c:\\` 不同。安裝目錄不可能是磁碟機根目錄，所以沒有改，也沒有新增處理。
+- 新增的 `journal/tests.rs` 測試共用一個輔助函式 `runs_ending`，由它依序寫出各段日誌再讀回，單子沒有指定這個寫法。
+- 在 `finish.rs` 以 `use crate::ops::files::{Recorded, crc_of, path_key}` 匯入，沒有改成 `files::path_key` 的寫法。
+
+### 審查
+
+Opus 逐行審查了 diff，並在本機重跑四個指令，全部通過。`path_key` 的每一個呼叫處都是兩邊一起經過 `path_key` 再比較，或是放進同一個集合，所以多去掉結尾的 `\` 只會讓原本因結尾的 `\` 而比對不到的路徑變成相等。`obsolete_candidates` 的前綴在安裝目錄是磁碟機根目錄時會改變，但安裝目錄不會是磁碟機根目錄，所以維持現狀。刪除、取代與回滾的順序都沒有改變。

@@ -70,8 +70,7 @@ impl JournalWriter {
                 if valid_len as u64 != len {
                     return Err(invalid("日誌最後一行寫到一半，不能接著寫"));
                 }
-                let mut live = runs.iter().filter(|r| !r.aborted).peekable();
-                if live.peek().is_none() || !live.all(|r| r.committed) {
+                if !super::is_finished(&runs) {
                     return Err(invalid("日誌裡有還沒完成的一段，不能接著寫"));
                 }
             }

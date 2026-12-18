@@ -108,10 +108,10 @@ pub fn in_use_now(journal_path: &Path) -> Vec<String> {
     let Ok(runs) = journal::read(journal_path) else {
         return Vec::new();
     };
-    let live: Vec<Run> = journal::live_runs(&runs).cloned().collect();
-    if live.is_empty() || live.iter().any(|r| !r.committed) {
+    if !journal::is_finished(&runs) {
         return Vec::new();
     }
+    let live: Vec<Run> = journal::live_runs(&runs).cloned().collect();
     in_use::who_uses(&files_to_check(&live)).unwrap_or_default()
 }
 

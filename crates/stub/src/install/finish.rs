@@ -22,7 +22,7 @@ use windows::core::HSTRING;
 
 use super::{Hooks, InstallError};
 use crate::journal::{Op, Run};
-use crate::ops::files::{Recorded, crc_of};
+use crate::ops::files::{Recorded, crc_of, path_key};
 use crate::product::BACKUP_PREFIX;
 use crate::roots::{AllowedRoots, backup_dir_name};
 use crate::undo::{Outcome, Why, delete_empty_dir, delete_file};
@@ -386,9 +386,4 @@ fn is_backup_dir(path: &Path, run_install_dir: &Path, roots: &AllowedRoots) -> b
             .starts_with(BACKUP_PREFIX)
     });
     in_install_dir && prefixed
-}
-
-/// 比對路徑用的鍵：`/` 當 `\`、不分大小寫。
-fn path_key(p: &Path) -> String {
-    p.to_string_lossy().replace('/', "\\").to_lowercase()
 }

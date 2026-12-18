@@ -1,6 +1,6 @@
 //! 日誌（ADR-0002）：安裝時每個有副作用的動作，**先記再做**。
 //!
-//! 檔案是 `<安裝目錄>\uninstall-journal.jsonl`：UTF-8，一行一個 JSON 物件，`\n` 結尾，只往後加。
+//! 檔案是 `<解除安裝資料夾>\uninstall-journal.jsonl`（ADR-0009）：UTF-8，一行一個 JSON 物件，`\n` 結尾，只往後加。
 //! 這個模組只管日誌本身的格式、寫入、讀取，不執行任何動作、不做還原（還原是 005）。
 //!
 //! 一份日誌可以有好幾段（run）：第一次安裝一段，之後每次升級、重新安裝、降版各接一段（ADR-0013）。
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 pub use read::{JournalError, Run, read};
 pub use write::{JournalWriter, write_abort};
 
-/// 日誌的檔名，放在安裝目錄裡。
+/// 日誌的檔名，放在解除安裝資料夾裡（ADR-0009）。
 pub const FILE_NAME: &str = "uninstall-journal.jsonl";
 /// 目前的格式版本。讀到比這個新的就拒絕，不猜。
 pub const SCHEMA: u64 = 1;
@@ -151,6 +151,13 @@ pub fn last_committed(runs: &[Run]) -> Option<&Run> {
 /// 跳過已經回滾完（`abort`）的段，其他照日誌順序。
 pub fn live_runs(runs: &[Run]) -> impl Iterator<Item = &Run> {
     runs.iter().filter(|r| !r.aborted)
+}
+
+/// 日誌是不是一次裝好的安裝：跳過已經回滾完（`abort`）的段之後至少剩一段，
+/// 而且剩下的每一段都已經 `run_commit`（任務單 054）。
+pub fn is_finished(runs: &[Run]) -> bool {
+    let mut live = live_runs(runs).peekable();
+    live.peek().is_some() && live.all(|r| r.committed)
 }
 
 impl RunBegin {

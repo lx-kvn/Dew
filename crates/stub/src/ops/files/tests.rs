@@ -319,3 +319,19 @@ fn 沒有失敗點時_空的清單也能裝() {
         }
     );
 }
+
+#[test]
+fn 路徑鍵_斜線和大小寫() {
+    assert_eq!(
+        path_key(Path::new("C:/Foo/Bar.TXT")),
+        path_key(Path::new("c:\\foo\\bar.txt"))
+    );
+}
+
+#[test]
+fn 路徑鍵_結尾的反斜線() {
+    assert_eq!(
+        path_key(Path::new("C:\\Foo\\")),
+        path_key(Path::new("C:\\Foo"))
+    );
+}

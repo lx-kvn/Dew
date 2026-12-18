@@ -737,3 +737,44 @@ fn append_run_中間壞掉不能接() {
     assert!(JournalWriter::append_run(&f.path, begin_info(&f.dir)).is_err());
     assert_eq!(fs::read(&f.path).unwrap(), join(&lines));
 }
+
+/// 依序寫出幾段日誌（每一段的結尾由 `ends` 決定：`commit`、`abort` 或 `none`），再讀回來。
+fn runs_ending(ends: &[&str]) -> Vec<Run> {
+    let f = fixture();
+    let ops = every_op(&f.dir);
+    for (i, end) in ends.iter().enumerate() {
+        let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+        w.record(&ops[i..=i]).unwrap();
+        match *end {
+            "commit" => w.commit().unwrap(),
+            "abort" => w.abort().unwrap(),
+            _ => drop(w),
+        }
+    }
+    read(&f.path).unwrap()
+}
+
+#[test]
+fn 已完成_一段_commit() {
+    assert!(is_finished(&runs_ending(&["commit"])));
+}
+
+#[test]
+fn 已完成_回滾完的段不算() {
+    assert!(is_finished(&runs_ending(&["commit", "abort"])));
+}
+
+#[test]
+fn 未完成_最後一段沒_commit() {
+    assert!(!is_finished(&runs_ending(&["commit", "none"])));
+}
+
+#[test]
+fn 未完成_全部都回滾完() {
+    assert!(!is_finished(&runs_ending(&["abort"])));
+}
+
+#[test]
+fn 未完成_空的() {
+    assert!(!is_finished(&[]));
+}
