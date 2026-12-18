@@ -176,7 +176,7 @@ pub fn version_hint_rect() -> D2D_RECT_F {
     rect(FIELD_X, 138.0, FIELD_R, 154.0)
 }
 
-/// 填資料頁底下那排（換資料夾、資料夾資訊、製作、紅字）要往下移多少。
+/// 填資料頁底下那排（選擇其他資料夾、資料夾資訊、製作、紅字）要往下移多少。
 pub fn form_dy(adv_open: bool) -> f32 {
     VERSION_ROW + if adv_open { ADV_EXTRA } else { 0.0 }
 }
@@ -241,7 +241,7 @@ pub fn switch_track() -> D2D_RECT_F {
 
 /// 填資料頁底下顯示資料夾名稱、檔案數和安裝到哪個資料夾名的地方（最多三行）。
 pub fn info_rect(dy: f32) -> D2D_RECT_F {
-    rect(124.0, 380.0 + dy, 400.0, 432.0 + dy)
+    rect(160.0, 380.0 + dy, 400.0, 432.0 + dy)
 }
 
 /// 填資料頁的紅字（預覽失敗、拖進不能用的東西），在按鈕下面。
@@ -250,7 +250,7 @@ pub fn form_error_rect(dy: f32) -> D2D_RECT_F {
 }
 
 pub fn reset_rect(dy: f32) -> D2D_RECT_F {
-    rect(32.0, 398.0 + dy, 112.0, 430.0 + dy)
+    rect(32.0, 398.0 + dy, 148.0, 430.0 + dy)
 }
 
 pub fn make_rect(dy: f32) -> D2D_RECT_F {
@@ -868,7 +868,7 @@ impl App {
         self.preview_gen += 1;
     }
 
-    /// 「換資料夾」：回空白頁。
+    /// 「選擇其他資料夾」：回空白頁。
     pub fn reset(&mut self) {
         self.clear_data();
         self.page = Page::Empty;
@@ -1597,7 +1597,7 @@ impl App {
             } else {
                 "主程式沒有圖示"
             }),
-            Preview::Failed(_) => Some("圖示讀不了"),
+            Preview::Failed(_) => Some("無法讀取圖示"),
             _ => None,
         };
         if let Some(n) = note {
@@ -1871,7 +1871,7 @@ impl App {
             let shown = fonts.fit(&install, &fonts.hint, info_w, 1);
             draw_text(&shown, &fonts.hint, line(1), t.sub);
         }
-        button(Hit::Reset, "換資料夾", false);
+        button(Hit::Reset, "選擇其他資料夾", false);
         button(Hit::Make, "製作安裝檔", true);
 
         let error = self.error.clone().or(match &self.preview {
@@ -2684,12 +2684,12 @@ mod tests {
         assert_eq!(form_height(true), 572.0);
         // 收起時底下那排往下移 20
         let closed = layout_with(Page::Form, 0, 1, false);
-        assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 418.0, 112.0, 450.0]);
+        assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 418.0, 148.0, 450.0]);
         assert_rect(
             hit_rect(&closed, Hit::Make),
             [412.0, 418.0, W - 32.0, 450.0],
         );
-        assert_rect(info_rect(form_dy(false)), [124.0, 400.0, 400.0, 452.0]);
+        assert_rect(info_rect(form_dy(false)), [160.0, 400.0, 400.0, 452.0]);
         assert_rect(
             form_error_rect(form_dy(false)),
             [32.0, 454.0, W - 32.0, 476.0],
@@ -2702,7 +2702,7 @@ mod tests {
         let open = layout_with(Page::Form, 0, 1, true);
         assert_rect(
             hit_rect(&open, Hit::Reset),
-            [32.0, 398.0 + form_dy(true), 112.0, 430.0 + form_dy(true)],
+            [32.0, 398.0 + form_dy(true), 148.0, 430.0 + form_dy(true)],
         );
         assert_rect(
             hit_rect(&open, Hit::Make),
@@ -2715,7 +2715,7 @@ mod tests {
         );
         assert_rect(
             info_rect(form_dy(true)),
-            [124.0, 380.0 + form_dy(true), 400.0, 432.0 + form_dy(true)],
+            [160.0, 380.0 + form_dy(true), 400.0, 432.0 + form_dy(true)],
         );
         assert_rect(
             form_error_rect(form_dy(true)),
@@ -2731,7 +2731,7 @@ mod tests {
             ("提示", adv_hint_rect()),
             ("資訊", info_rect(form_dy(true))),
             ("紅字", form_error_rect(form_dy(true))),
-            ("換資料夾", hit_rect(&open, Hit::Reset)),
+            ("選擇其他資料夾", hit_rect(&open, Hit::Reset)),
             ("製作", hit_rect(&open, Hit::Make)),
         ] {
             assert!(

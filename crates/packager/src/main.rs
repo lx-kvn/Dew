@@ -30,6 +30,6 @@ fn main() {
     }
     if let Err(e) = window::run(dark, open, out) {
         // 沒有主控台可以印，只能跳訊息框
-        window::fatal(&format!("沒辦法開啟視窗：{e}"));
+        window::fatal(&format!("無法開啟視窗。{e}"));
     }
 }

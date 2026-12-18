@@ -377,7 +377,7 @@ fn check_error_text(e: &InstallError) -> String {
         InstallError::NoPayload => "這個安裝檔裡沒有要安裝的內容。請重新下載。",
         InstallError::Payload(_) => "安裝檔已損毀或不完整。請重新下載。",
         InstallError::PendingCorrupt(_) | InstallError::PendingMismatch(_) => {
-            "上次安裝留下的紀錄無法讀取。為避免弄壞你的檔案，安裝已停止。"
+            "上次安裝留下的紀錄無法讀取。為避免損壞檔案，已停止安裝。"
         }
         InstallError::Roots(_) => "無法使用預設的安裝位置。",
         _ => "無法開始安裝。",
@@ -799,7 +799,7 @@ fn run_uninstall_ui(env: &Env, journal: &Path, say: &mut dyn FnMut(&str)) -> u8 
         Ok(s) => s,
         Err(e) => {
             say(&format!("讀不懂解除安裝紀錄：{e}"));
-            show_error("解除安裝紀錄無法讀取。為避免弄壞你的檔案，沒有做任何變更。");
+            show_error("解除安裝紀錄無法讀取。為避免損壞檔案，未進行任何變更。");
             return 2;
         }
     };

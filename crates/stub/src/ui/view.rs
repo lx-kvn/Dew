@@ -543,7 +543,7 @@ impl App {
             Outcome::UninstallFailed { removed: true } => Info::new(
                 Glyph::Bang,
                 format!("無法完整解除安裝「{n}」"),
-                format!("「{n}」已經移除，但有些資料夾沒有刪掉。"),
+                format!("「{n}」已移除，但部分資料夾無法刪除。"),
                 vec![],
                 vec![btn("關閉", Act::Done, true)],
             ),
