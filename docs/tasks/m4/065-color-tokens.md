@@ -1,6 +1,6 @@
 # 065：顏色改為依用途分組，並符合對比標準
 
-- 狀態：待做（等使用者確認 ADR-0014 的色卡）
+- 狀態：待做
 - 危險區：否（只改顏色）
 - 建議模型：DeepSeek V4.1 Flash（OpenCode 的 `build`）
 - 審查：Opus 審查 diff 和截圖
@@ -26,9 +26,9 @@
 | `accent_text` | `0x0066cc` | `0x409cff` | 連結色的文字 |
 | `progress` | `0x0071e3` | `0x409cff` | 進度條 |
 | `track` | 不變 | 不變 | 進度條的軌道 |
-| `success` | `0x248a3d` | `0x248a3d` | 成功符號的底色 |
+| `success` | `0x2e9e4a` | `0x2e9e4a` | 成功符號的底色 |
 | `success_text` | `0x1e7f37` | `0x30d158` | 成功的文字 |
-| `warning` | `0xb25000` | `0xc25700` | 警告符號的底色 |
+| `warning` | `0xdd6e00` | `0xdd6e00` | 警告符號的底色 |
 | `warning_text` | `0xb25000` | `0xff9f0a` | 警告的文字 |
 | `danger` | `0xd70015` | `0xd70015` | 錯誤符號的底色 |
 | `danger_text` | `0xd70015` | `0xff6961` | 錯誤的文字 |
