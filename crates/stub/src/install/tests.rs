@@ -2315,18 +2315,94 @@ fn set_journal_install_dir(s: &Setup, dir: &Path) {
 }
 
 #[test]
-fn 裝過但安裝資料夾不見了_不建資料夾_照舊擋下來() {
+fn 裝過但安裝資料夾不見了_重新安裝_補回全部檔案() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    fs::remove_dir_all(&s.dir).unwrap();
+    let report = s.plain().unwrap();
+    // `assert_installed` 要求日誌只有一段，這裡有兩段，所以改用 `assert_current`，再補檢查捷徑。
+    assert_current(&s, 2);
+    assert!(report.shortcut.is_file());
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    assert!(!runs[1].begin.install_dir_created);
+    assert!(backup_dirs(&s).is_empty());
+    assert!(!s.marker());
+}
+
+#[test]
+fn check_裝過但安裝資料夾不見了_是重新安裝() {
     let s = Setup::new();
     s.plain().unwrap();
     fs::remove_dir_all(&s.dir).unwrap();
     let before = look(&s);
-    assert!(matches!(
-        s.plain(),
-        Err(InstallError::AlreadyInstalled { .. })
-    ));
+    let c = check(&s.t.env, &s.exe).unwrap();
+    assert_eq!(c.kind, Kind::Reinstall);
+    assert!(c.installed.is_some());
+    assert_eq!(c.install_dir, s.dir);
+    assert_eq!(look(&s), before);
     assert!(!s.dir.exists());
+}
+
+#[test]
+fn 升級時安裝資料夾不見了_照常升級() {
+    let s = ready_to_upgrade();
+    fs::remove_dir_all(&s.dir).unwrap();
+    s.plain().unwrap();
+    for (p, d) in &s.files {
+        assert_eq!(&fs::read(path_of(&s, p)).unwrap(), d, "{p}");
+    }
+    // 舊版有、新版沒有的檔案不存在。
+    assert!(!path_of(&s, "d/e.txt").exists());
+    assert_eq!(reg_string(&s.key(), "DisplayVersion").unwrap(), "2.0");
+}
+
+#[test]
+fn 安裝資料夾不見了_重新安裝失敗_回滾後留下空的安裝資料夾() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    fs::remove_dir_all(&s.dir).unwrap();
+    let before = look(&s);
+    let hooks = Hooks {
+        fail_point: Some("after_files"),
+        ..Hooks::default()
+    };
+    match s.go(&hooks) {
+        Err(InstallError::RolledBack { report, .. }) => assert!(report.is_clean()),
+        other => panic!("{other:?}"),
+    }
+    assert!(s.dir.is_dir());
+    assert!(fs::read_dir(&s.dir).unwrap().next().is_none());
+    fs::remove_dir(&s.dir).unwrap();
+    // `look` 只比日誌在不在，所以日誌多一段 abort 不影響比較。
     assert_eq!(look(&s), before);
     assert!(!s.marker());
+}
+
+#[test]
+fn 安裝資料夾不見了_重新安裝後解除安裝_全部清乾淨() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    fs::remove_dir_all(&s.dir).unwrap();
+    s.plain().unwrap();
+    uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
+    assert!(!s.dir.exists());
+    assert!(!registry::key_exists(&s.key()).unwrap());
+    assert!(!s.t.env.start_menu_dir.join("測試程式.lnk").exists());
+    assert!(!s.udir().exists());
+}
+
+#[test]
+fn 安裝資料夾不見了_上層也不見了_什麼都不建() {
+    let mut s = Setup::new();
+    let parent = s.t.env.programs_dir.join("nope");
+    s.dir = parent.join("Foo");
+    fs::create_dir(&parent).unwrap();
+    s.plain().unwrap();
+    fs::remove_dir_all(&parent).unwrap();
+    assert!(matches!(s.plain(), Err(InstallError::RolledBack { .. })));
+    assert!(!parent.exists());
+    assert!(!s.marker());
+    assert_eq!(journal::read(&journal_path(&s)).unwrap().len(), 1);
 }
 
 #[test]

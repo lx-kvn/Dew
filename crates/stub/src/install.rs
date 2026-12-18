@@ -393,6 +393,8 @@ struct Ctx<'a> {
     cancel: &'a AtomicBool,
     /// 升級、重新安裝、降版時，日誌裡已經裝好的那幾段；第一次安裝是 `None`。
     prior: Option<&'a Prior>,
+    /// 升級、重新安裝、降版時，安裝目錄不在（使用者自己刪掉），要先建立。第一次安裝一定是 `false`。
+    recreate_dir: bool,
 }
 
 /// 升級開始前讀到的日誌。
@@ -486,7 +488,7 @@ impl Reporter<'_> {
 /// 這次做到哪了；失敗要回滾時需要。
 #[derive(Default)]
 struct Made {
-    /// 安裝目錄是這次建出來的（決定 `install_dir_created`）。升級時安裝目錄原本就在，一定是 `false`。
+    /// 安裝目錄是這次建出來的（決定 `install_dir_created`）。升級時一定是 `false`，安裝資料夾被刪掉而重新建立時也是。
     created_dir: bool,
     /// 這次是升級、重新安裝或降版：值是開始前日誌裡的段數（見 [`Prior::total`]）。
     upgrade_base: Option<usize>,
@@ -826,6 +828,7 @@ fn install_with(
     };
 
     // 3. 檢查安裝目錄。
+    let mut recreate_dir = false;
     match fs::symlink_metadata(install_dir) {
         Ok(m) if prior.is_some() => {
             // 升級：安裝目錄原本就該在。
@@ -839,11 +842,13 @@ fn install_with(
                 .map_err(InstallError::Roots)?;
         }
         Err(e) if prior.is_some() && e.kind() == io::ErrorKind::NotFound => {
-            // 日誌說裝過、資料夾卻不在了（例如上次解除安裝拆到一半）：升級不建安裝資料夾，
-            // 照舊當成已經安裝，使用者要先解除安裝。
-            log("日誌說已經安裝，但安裝資料夾不在，什麼都不做");
-            let version = observed.registry_version.clone();
-            return Err(InstallError::AlreadyInstalled { version });
+            // 日誌說裝過、資料夾卻不在了（使用者自己刪掉）：當成重新安裝。
+            // 安裝目錄在 `run_steps` 寫完未完成標記之後才建立（`recreate_install_dir`）。
+            roots
+                .check_is_install_dir(install_dir)
+                .map_err(InstallError::Roots)?;
+            log("日誌說已經安裝，但安裝資料夾不在，重新建立後照升級的流程安裝");
+            recreate_dir = true;
         }
         Ok(m) => {
             if !m.is_dir()
@@ -916,6 +921,7 @@ fn install_with(
         },
         cancel,
         prior: prior.as_ref(),
+        recreate_dir,
     };
     let mut prog = Made {
         upgrade_base: prior.as_ref().map(|p| p.total),
@@ -1028,6 +1034,7 @@ struct UpgradeRun<'p> {
 /// 升級、重新安裝、降版（任務單 058）接在同一份日誌後面開新的一段，只寫有變的檔案。
 /// 兩條路的差別如下：
 /// - 全新安裝才建安裝資料夾和解除安裝資料夾。升級時兩者都原本就在，不建。
+///   升級時安裝資料夾被使用者刪掉的話，先把安裝資料夾建回來，不記日誌。
 /// - 全新安裝用 `JournalWriter::begin` 開始日誌，升級用 `JournalWriter::append_run` 接續日誌。
 /// - 升級才有備份暫存資料夾 `<安裝目錄>\.dew-<run>\`，開頭先記 `create_dir`。
 /// - 升級的檔案不存在就新建，內容一樣就跳過，其他的先記 `replace_file`、舊檔改名搬進備份、再寫新檔。
@@ -1056,9 +1063,12 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     ctx.say("已寫入未完成標記");
     ctx.stop_point("after_pending")?;
 
-    // 2. 全新安裝才建安裝資料夾和解除安裝資料夾。升級時兩者都原本就在。
+    // 2. 全新安裝才建安裝資料夾和解除安裝資料夾。升級時兩者都原本就在，
+    //    只有安裝資料夾被使用者刪掉時，先把安裝資料夾建回來。
     if ctx.prior.is_none() {
         make_dirs(ctx, prog)?;
+    } else if ctx.recreate_dir {
+        recreate_install_dir(ctx)?;
     }
 
     // 3. 開始或接續日誌，並把 run 識別碼補進標記。
@@ -1097,6 +1107,23 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     w.commit().map_err(step("寫入完成記號"))?;
     ctx.say("日誌已 commit");
     Ok(Done { main_exe, shortcut })
+}
+
+/// 升級才有：安裝資料夾被使用者刪掉時，在接續日誌之前把它建回來（只建最後一層）。
+/// 規則與 `make_dirs` 建安裝目錄相同：上層是 `env.programs_dir` 時先 `create_dir_all` 它，
+/// 其他位置的上層必須已經存在。這個資料夾不記日誌，`install_dir_created` 也維持 `false`，
+/// 回滾時不刪。
+fn recreate_install_dir(ctx: &mut Ctx) -> Result<(), InstallError> {
+    if ctx.install_dir.parent() == Some(ctx.env.programs_dir.as_path()) {
+        fs::create_dir_all(&ctx.env.programs_dir).map_err(step("建程式資料夾"))?;
+    }
+    match fs::create_dir(ctx.install_dir) {
+        Ok(()) => ctx.say("已重新建立安裝資料夾"),
+        // 檢查之後才有人建立：是不是資料夾，由後面的步驟照升級的規則處理。
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(step("建安裝資料夾")(e)),
+    }
+    Ok(())
 }
 
 /// 全新安裝才有：建安裝資料夾和解除安裝資料夾。
