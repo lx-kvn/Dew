@@ -1,6 +1,6 @@
 # 066：完成頁的「開啟」按鈕寫出程式名稱
 
-- 狀態：待做
+- 狀態：完成（7048b9d）
 - 危險區：否（只改按鈕文字）
 - 建議模型：DeepSeek V4.1 Flash（OpenCode 的 `build`）。DeepSeek 執行 24 分鐘沒有任何進展，所以改由 Sonnet 實作。
 - 審查：Opus 審查 diff 和截圖
