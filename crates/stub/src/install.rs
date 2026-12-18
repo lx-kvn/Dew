@@ -47,13 +47,15 @@ use crate::ops::registry::{self, RegistryWriter};
 use crate::ops::shortcut::{create_shortcut, shortcut_path};
 use crate::pending::{self, Marker, PendingError};
 use crate::roots::{AllowedRoots, Reject, backup_dir_name, uninstall_dir};
-use crate::undo::{
-    Mode, Outcome, Report, remove_install_dir_if_ours, remove_uninstall_dir_if_empty, undo,
-};
+use crate::undo::Report;
+// 測試用：`install/tests.rs` 透過 `super::*` 取用。
+#[cfg(test)]
+use crate::undo::Outcome;
 use crate::uninstall::{self, UninstallError};
 use crate::version::{self, VersionOrder};
 
 mod finish;
+mod rewind;
 mod state;
 
 #[cfg(test)]
@@ -1605,26 +1607,27 @@ fn roll_back(ctx: &mut Ctx, prog: &Made, cause: InstallError) -> InstallError {
         Err(e) => return incomplete(cause, Report::default(), Some(format!("找日誌失敗：{e}"))),
     };
     ctx.say("安裝失敗，開始還原");
-    let report = undo(&runs, Mode::Rollback, ctx.roots);
-    if !report.is_clean() {
-        return incomplete(cause, report, None);
-    }
-
-    if journal_path.exists() {
-        if let Err(r) = ctx.roots.check_in_uninstall_dir(&journal_path) {
-            return incomplete(cause, report, Some(format!("日誌位置不被允許：{r}")));
+    let report = match rewind::rewind(
+        &journal_path,
+        ctx.roots,
+        rewind::Target::Whole {
+            runs: &runs,
+            begin: &begin,
+        },
+    ) {
+        Ok(report) => report,
+        Err(rewind::Failed { report, stop }) => {
+            let note = match stop {
+                rewind::Stop::Unclean => None,
+                rewind::Stop::JournalRefused(r) => Some(format!("日誌位置不被允許：{r}")),
+                rewind::Stop::RemoveJournal(e) => Some(format!("刪日誌失敗：{e}")),
+                rewind::Stop::InstallDir(dir) => Some(format!("安裝資料夾：{dir}")),
+                rewind::Stop::UninstallDir(note) => Some(note),
+                rewind::Stop::WriteAbort(_) => unreachable!("Whole 不寫 abort"),
+            };
+            return incomplete(cause, report, note);
         }
-        if let Err(e) = fs::remove_file(&journal_path) {
-            return incomplete(cause, report, Some(format!("刪日誌失敗：{e}")));
-        }
-    }
-    let dir = remove_install_dir_if_ours(&begin, ctx.roots);
-    if dir.is_problem() {
-        return incomplete(cause, report, Some(format!("安裝資料夾：{dir}")));
-    }
-    if let Err(note) = drop_uninstall_dir(ctx.roots) {
-        return incomplete(cause, report, Some(note));
-    }
+    };
     if let Err(e) = pending::remove(ctx.env, &app_id) {
         return incomplete(cause, report, Some(format!("刪未完成標記失敗：{e}")));
     }
@@ -1671,13 +1674,26 @@ fn roll_back_upgrade(ctx: &mut Ctx, base: usize, cause: InstallError) -> Install
             return incomplete(cause, report, Some(note));
         }
         if !ours.aborted {
-            report = undo(std::slice::from_ref(ours), Mode::Rollback, ctx.roots);
-            if !report.is_clean() {
-                return incomplete(cause, report, None);
-            }
-            if let Err(e) = journal::write_abort(&journal_path, &ours.id) {
-                return incomplete(cause, report, Some(format!("寫入 abort 失敗：{e}")));
-            }
+            report = match rewind::rewind(
+                &journal_path,
+                ctx.roots,
+                rewind::Target::Last { run: ours },
+            ) {
+                Ok(report) => report,
+                Err(rewind::Failed { report, stop }) => {
+                    let note = match stop {
+                        rewind::Stop::Unclean => None,
+                        rewind::Stop::WriteAbort(e) => Some(format!("寫入 abort 失敗：{e}")),
+                        rewind::Stop::JournalRefused(_)
+                        | rewind::Stop::RemoveJournal(_)
+                        | rewind::Stop::InstallDir(_)
+                        | rewind::Stop::UninstallDir(_) => {
+                            unreachable!("Last 只還原和寫 abort")
+                        }
+                    };
+                    return incomplete(cause, report, note);
+                }
+            };
         }
     }
     if let Err(e) = pending::remove(ctx.env, &app_id) {
@@ -1687,17 +1703,6 @@ fn roll_back_upgrade(ctx: &mut Ctx, base: usize, cause: InstallError) -> Install
     InstallError::RolledBack {
         cause: Box::new(cause),
         report,
-    }
-}
-
-/// 解除安裝資料夾空了就刪；不在也算好。裡面還有東西就是問題（不該有我們以外的東西）。
-fn drop_uninstall_dir(roots: &AllowedRoots) -> Result<(), String> {
-    match remove_uninstall_dir_if_empty(roots) {
-        Outcome::Done | Outcome::Skipped(_) => Ok(()),
-        other => Err(format!(
-            "解除安裝資料夾 {}：{other}",
-            roots.uninstall_dir().display()
-        )),
     }
 }
 
@@ -1724,7 +1729,7 @@ fn cleanup_previous(
         .map_err(InstallError::Roots)?;
     // 解除安裝資料夾（空了才刪）和標記，最後一起收。
     let drop_marker = || {
-        drop_uninstall_dir(&roots).map_err(|n| step_msg("收拾上次的解除安裝資料夾", n))?;
+        rewind::drop_uninstall_dir(&roots).map_err(|n| step_msg("收拾上次的解除安裝資料夾", n))?;
         pending::remove(env, app_id).map_err(step("刪未完成標記"))
     };
 
@@ -1781,26 +1786,40 @@ fn cleanup_previous(
 
     if !single {
         // 升級做到一半：只還原最後這一段，寫 abort，日誌和前面的段都留著。
-        let report = undo(std::slice::from_ref(run), Mode::Rollback, &roots);
-        if !report.is_clean() {
-            return Err(InstallError::PreviousCleanupIncomplete { report });
-        }
-        journal::write_abort(&journal_path, &run.id).map_err(step("寫上次的 abort"))?;
+        let report = rewind::rewind(&journal_path, &roots, rewind::Target::Last { run }).map_err(
+            |f| match f.stop {
+                rewind::Stop::Unclean => {
+                    InstallError::PreviousCleanupIncomplete { report: f.report }
+                }
+                rewind::Stop::WriteAbort(e) => step("寫上次的 abort")(e),
+                rewind::Stop::JournalRefused(_)
+                | rewind::Stop::RemoveJournal(_)
+                | rewind::Stop::InstallDir(_)
+                | rewind::Stop::UninstallDir(_) => unreachable!("Last 只還原和寫 abort"),
+            },
+        )?;
         pending::remove(env, app_id).map_err(step("刪未完成標記"))?;
         log("上次沒做完的升級已經還原，回到升級之前的狀態");
         return Ok(Some(report));
     }
 
-    let report = undo(&runs, Mode::Rollback, &roots);
-    if !report.is_clean() {
-        return Err(InstallError::PreviousCleanupIncomplete { report });
-    }
-    fs::remove_file(&journal_path).map_err(step("刪上次的日誌"))?;
-    let dir = remove_install_dir_if_ours(&run.begin, &roots);
-    if dir.is_problem() {
-        return Err(step_msg("收拾上次的安裝資料夾", dir.to_string()));
-    }
-    drop_marker()?;
+    let report = rewind::rewind(
+        &journal_path,
+        &roots,
+        rewind::Target::Whole {
+            runs: &runs,
+            begin: &run.begin,
+        },
+    )
+    .map_err(|f| match f.stop {
+        rewind::Stop::Unclean => InstallError::PreviousCleanupIncomplete { report: f.report },
+        rewind::Stop::JournalRefused(r) => InstallError::Roots(r),
+        rewind::Stop::RemoveJournal(e) => step("刪上次的日誌")(e),
+        rewind::Stop::InstallDir(dir) => step_msg("收拾上次的安裝資料夾", dir.to_string()),
+        rewind::Stop::UninstallDir(n) => step_msg("收拾上次的解除安裝資料夾", n),
+        rewind::Stop::WriteAbort(_) => unreachable!("Whole 不寫 abort"),
+    })?;
+    pending::remove(env, app_id).map_err(step("刪未完成標記"))?;
     log("上次的安裝已經還原乾淨");
     Ok(Some(report))
 }

@@ -1,6 +1,6 @@
 # 076：三條收拾路徑共用同一個「倒回」操作
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：是
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查，並在本機跑三個自動檢查
@@ -272,4 +272,35 @@ stub 的測試約需 5 到 7 分鐘，不要平行執行。
 
 ## 結果
 
-（實作完成後填寫）
+**改了什麼**
+
+- 新增 `crates/stub/src/install/rewind.rs`，內容照單子的簽章：`Target`、`Stop`、`Failed`、`rewind`，並把 `drop_uninstall_dir` 搬進來。`Stop` 和 `Failed` 都加了 `#[derive(Debug)]`，因為 `Reject`、`Outcome`、`Report` 都已經實作 `Debug`。
+- `install.rs` 加上 `mod rewind;`，`roll_back`、`roll_back_upgrade` 和 `cleanup_previous` 的兩個分支都改呼叫 `rewind::rewind`。`install.rs` 裡已經沒有 `undo(`、`journal::write_abort`、`remove_install_dir_if_ours` 和 `drop_uninstall_dir` 的定義。
+- 新增 `crates/stub/src/install/rewind/tests.rs`，共 7 個測試，名稱與單子的表相同。記項目時用的是 `ops::recorder::Recorder`。
+
+**四個指令的結果**
+
+- `cargo fmt --check`：通過。
+- `cargo clippy --all-targets --locked -- -D warnings`：通過。
+- `cargo test --locked --workspace --exclude stub`：通過。
+- `cargo test --locked -p stub -- --test-threads=1`：通過。stub 的單元測試 341 個全過（含新增的 7 個），整合測試 28、1、6 個全過。
+
+**`unreachable!` 的位置**
+
+- `roll_back`：`Stop::WriteAbort(_)`（`Whole` 不寫 abort）。
+- `roll_back_upgrade`：`JournalRefused`、`RemoveJournal`、`InstallDir`、`UninstallDir` 四種（`Last` 只還原和寫 abort）。
+- `cleanup_previous` 有好幾段的分支：同樣四種。
+- `cleanup_previous` 只有一段的分支：`Stop::WriteAbort(_)`。
+
+**單子沒寫到、自己判斷的地方**
+
+1. `install/tests.rs` 透過 `use super::*` 取用 `Outcome`，而 `install.rs` 的 import 改完之後，正式程式不再用到 `Outcome`，測試因此編不過。我在 `install.rs` 加了 `#[cfg(test)] use crate::undo::Outcome;`，並寫了注釋，沒有改 `install/tests.rs`。
+2. 單子的測試「有項目沒拆乾淨」寫的是把檔案內容改掉。回滾模式（`Mode::Rollback`）刪 `create_file` 時不比對大小和 CRC32，內容改掉並不會讓還原失敗。我改成用 `share_mode(0)` 開著那個檔案，讓刪除因共用違規而失敗，兩個「沒拆乾淨」的測試都這樣做。
+3. 測試的 `Fixture` 把 `TestEnv` 放在欄位 `_t`，只為了讓暫存環境活到測試結束，避免未讀欄位的警告，沒有加 `#[allow]`。
+4. `cleanup_previous` 的 `drop_marker` 閉包內的呼叫改成 `rewind::drop_uninstall_dir`，`cargo fmt` 重排了幾處換行，邏輯沒有變。
+
+### 審查
+
+Opus 逐行審查了 diff，並在本機重跑四個指令，全部通過（stub 本體 341 個測試）。四條路徑的操作順序與原本相同，任何一步失敗時後面的步驟都不做，未完成標記只在 `rewind` 成功之後才刪。每一種 `Stop` 對應到的錯誤種類和訊息都與原本逐一相同。`roll_back_upgrade` 在這一段已經 `aborted` 時仍然跳過倒回。
+
+單子原本要求「沒拆乾淨」的測試以改掉檔案內容來製造。回滾模式刪除 `create_file` 時不比對大小和 CRC32，所以這個做法無效，是單子寫錯。實作改以不共用的方式開著那個檔案，讓刪除失敗，這個做法正確。`install.rs` 為了讓 `install/tests.rs` 繼續透過 `super::*` 取用 `Outcome`，加了一行只在測試時編譯的 `use`，這是單子限制不能改 `install/tests.rs` 造成的，可以接受。
