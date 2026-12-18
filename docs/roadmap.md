@@ -157,6 +157,12 @@ M5 在 M4 驗收之後開始（M4 已於 2026-12-18 驗收）。M5 不新增功�
 
 2026-12-18 使用者決定先拆 01～03。04～07 等之後要改畫面或打包工具時再拆單。
 
+2026-12-19 補齊任務單 074 時，Opus 把候選 01 剩下的三件事移出 074，之後另外拆單：
+
+- `undo.rs` 的 `delete_file`、`delete_empty_dir`、`final_path`、`mark_delete`、`Outcome`、`Why` 被 `install/finish.rs`、`self_delete.rs`、`ops/registry.rs` 借用，形成 `ops` 與 `undo` 互相依賴。
+- 搬檔案有三種寫法：`files::move_aside` 用 `fs::rename`，`undo::rename_into` 用檔案代號，`finish::rename_new` 用 `MoveFileExW`。要先確認三者的差別是不是刻意的。
+- 測試輔助函式重複：`backup_of` 在 `undo/tests.rs` 與 `uninstall/tests.rs` 各有一份，`begin_info` 與 `next_run` 有三份。
+
 檢討時順帶發現下列問題，它們不屬於架構，留給 M5 第二項（找漏洞）處理：
 
 - 全新安裝時，檔案、uninstall.exe、圖示、登錄表、捷徑寫進日誌之前沒有檢查允許的根，只有升級有檢查。還原時一定會再檢查，所以不會刪錯東西。這個問題已由任務單 073 修正。
