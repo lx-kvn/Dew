@@ -105,7 +105,7 @@ fn scan_reports_junction() {
         return;
     }
     match scan(&src) {
-        Err(BuildError::ReadSource { path, .. }) => assert_eq!(path, "link"),
+        Err(BuildError::Link { path }) => assert_eq!(path, "link"),
         other => panic!("應該回報 link：{other:?}"),
     }
     // 移除連結本身，不動目標。

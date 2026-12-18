@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use builder::{BuildConfig, Progress};
+use ui::product::PRODUCT_NAME;
 
 /// 做好了：輸出的路徑、大小，加上要提醒使用者的一行（設定檔沒存成之類的）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,15 +56,88 @@ fn last_part(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-/// 給畫面看的錯誤訊息。會帶長路徑的 `OutputInsideSource` 只留資料夾名，其他照 builder 的原樣
-/// （builder 的字也會出現在命令列，這裡不改）。
+/// 系統錯誤在畫面上的原因。認得的種類回傳一句話（以「。」結尾），其他回傳空字串。
+pub fn io_reason(e: &std::io::Error) -> &'static str {
+    match e.raw_os_error() {
+        // 檔案共用衝突、鎖定衝突
+        Some(32) | Some(33) => return "檔案正由其他程式使用中。",
+        Some(112) => return "磁碟空間不足。",
+        _ => {}
+    }
+    match e.kind() {
+        std::io::ErrorKind::StorageFull => "磁碟空間不足。",
+        std::io::ErrorKind::PermissionDenied => "沒有存取權限。",
+        std::io::ErrorKind::NotFound => "找不到此檔案或資料夾。",
+        _ => "",
+    }
+}
+
+/// 給畫面看的製作錯誤。命令列的文字見 `BuildError` 的 `Display`，這裡不影響它。
 pub fn friendly(e: &builder::BuildError) -> String {
     match e {
         builder::BuildError::OutputInsideSource { source, .. } => format!(
-            "安裝檔不能存在來源資料夾「{}」裡面，請換一個位置。",
+            "安裝檔不能儲存在來源資料夾「{}」中。請選擇其他位置。",
             last_part(source)
         ),
-        other => other.to_string(),
+        builder::BuildError::ReadSource { path, source } => {
+            format!("無法讀取來源資料夾中的「{path}」。{}", io_reason(source))
+        }
+        builder::BuildError::Link { path } => format!(
+            "來源資料夾中的「{path}」是符號連結或目錄連接，無法打包。請改用實際的檔案或資料夾。"
+        ),
+        builder::BuildError::ReadIcon { path, source } => {
+            format!("無法讀取圖示「{}」。{}", last_part(path), io_reason(source))
+        }
+        builder::BuildError::ExtractIcon(_) => "無法從主程式取得圖示。".to_string(),
+        builder::BuildError::RoundIcon(_) => {
+            "無法讀取圖示。檔案可能不是有效的 PNG 圖片。".to_string()
+        }
+        builder::BuildError::StampResources(_) => "無法寫入安裝檔的圖示和版本資訊。".to_string(),
+        builder::BuildError::ReadStub { .. } => {
+            format!("無法讀取「stub.exe」。請確認此檔案和「{PRODUCT_NAME}.exe」在同一個資料夾中。")
+        }
+        builder::BuildError::TooLarge => "來源資料夾中的檔案總大小過大。".to_string(),
+        builder::BuildError::Manifest(_) => "打包設定不正確。".to_string(),
+        builder::BuildError::WriteOutput { path, source } => format!(
+            "無法儲存安裝檔「{}」。{}",
+            last_part(path),
+            io_reason(source)
+        ),
+        builder::BuildError::Payload(e) => match e {
+            payload::PayloadError::Io(e) => format!("無法寫入安裝檔的內容。{}", io_reason(e)),
+            _ => "無法寫入安裝檔的內容。".to_string(),
+        },
+    }
+}
+
+/// 給畫面看的設定檔錯誤。命令列的文字見 `ConfigError` 的 `Display`，這裡不影響它。
+pub fn friendly_config(e: &builder::ConfigError) -> String {
+    match e {
+        builder::ConfigError::Read { path, source } => format!(
+            "無法讀取設定檔「{}」。{}",
+            last_part(path),
+            io_reason(source)
+        ),
+        builder::ConfigError::Write { path, source } => format!(
+            "無法儲存設定檔「{}」。{}",
+            last_part(path),
+            io_reason(source)
+        ),
+        builder::ConfigError::Parse { path, .. } => {
+            format!("無法辨識設定檔「{}」的內容。", last_part(path))
+        }
+        builder::ConfigError::NewerFormat(_) => {
+            format!("此設定檔由較新版本的 {PRODUCT_NAME} 建立。請更新 {PRODUCT_NAME} 後再開啟。")
+        }
+        builder::ConfigError::BadFormat(_) => "設定檔的格式版本不正確。".to_string(),
+        builder::ConfigError::BadId(_) => "設定檔中的可讀 ID 不正確。".to_string(),
+        builder::ConfigError::BadFolderName(_) => "設定檔中的安裝資料夾名稱不正確。".to_string(),
+        builder::ConfigError::BadConflictFolderName(_) => {
+            "設定檔中的備用資料夾名稱不正確。".to_string()
+        }
+        builder::ConfigError::BadPath { path, source } => {
+            format!("無法使用路徑「{}」。{}", last_part(path), io_reason(source))
+        }
     }
 }
 
@@ -75,7 +149,7 @@ pub fn run(
     stub: &Path,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Built, String> {
-    let plan = cfg.to_plan(version).map_err(|e| e.to_string())?;
+    let plan = cfg.to_plan(version).map_err(|e| friendly_config(&e))?;
     let summary = builder::build(&plan, stub, out, progress).map_err(|e| friendly(&e))?;
 
     let cfg_path = sidecar_path(out, &cfg.folder_name);
@@ -84,10 +158,7 @@ pub fn run(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let note = match sidecar_action(&cfg_path, &cfg.readable_id) {
-        Sidecar::Save => cfg
-            .save(&cfg_path)
-            .err()
-            .map(|e| format!("無法儲存設定檔：{e}")),
+        Sidecar::Save => cfg.save(&cfg_path).err().map(|e| friendly_config(&e)),
         Sidecar::KeepOther => Some(format!(
             "未儲存設定檔：同一個位置已有其他 App 的「{shown}」。"
         )),
@@ -231,10 +302,193 @@ mod tests {
         };
         assert_eq!(
             friendly(&e),
-            "安裝檔不能存在來源資料夾「haze-0.2.0」裡面，請換一個位置。"
+            "安裝檔不能儲存在來源資料夾「haze-0.2.0」中。請選擇其他位置。"
         );
         assert_eq!(last_part("D:/x/y/"), "y");
         assert_eq!(last_part("solo"), "solo");
+    }
+
+    /// 沒有存取權限的系統錯誤，當作測試用的代表值。
+    fn denied() -> std::io::Error {
+        std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+    }
+
+    /// 每一種製作錯誤，加上它應該顯示的文字。
+    fn 製作錯誤的文字() -> Vec<(builder::BuildError, String)> {
+        use builder::BuildError as E;
+        use payload::PayloadError as P;
+        vec![
+            (
+                E::OutputInsideSource {
+                    out: "C:\\a\\b\\haze-0.2.0\\x.exe".into(),
+                    source: "C:\\a\\b\\haze-0.2.0".into(),
+                },
+                "安裝檔不能儲存在來源資料夾「haze-0.2.0」中。請選擇其他位置。".to_string(),
+            ),
+            (
+                E::ReadSource {
+                    path: "sub/a.dll".into(),
+                    source: denied(),
+                },
+                "無法讀取來源資料夾中的「sub/a.dll」。沒有存取權限。".to_string(),
+            ),
+            (
+                E::Link {
+                    path: "sub/link".into(),
+                },
+                "來源資料夾中的「sub/link」是符號連結或目錄連接，無法打包。請改用實際的檔案或資料夾。"
+                    .to_string(),
+            ),
+            (
+                E::ReadIcon {
+                    path: "C:\\a\\b\\icon.png".into(),
+                    source: denied(),
+                },
+                "無法讀取圖示「icon.png」。沒有存取權限。".to_string(),
+            ),
+            (
+                E::ExtractIcon("沒有圖示".into()),
+                "無法從主程式取得圖示。".to_string(),
+            ),
+            (
+                E::RoundIcon("壞掉的 PNG".into()),
+                "無法讀取圖示。檔案可能不是有效的 PNG 圖片。".to_string(),
+            ),
+            (
+                E::StampResources("寫不進去".into()),
+                "無法寫入安裝檔的圖示和版本資訊。".to_string(),
+            ),
+            (
+                E::ReadStub {
+                    path: "C:\\a\\b\\stub.exe".into(),
+                    source: denied(),
+                },
+                format!("無法讀取「stub.exe」。請確認此檔案和「{PRODUCT_NAME}.exe」在同一個資料夾中。"),
+            ),
+            (E::TooLarge, "來源資料夾中的檔案總大小過大。".to_string()),
+            (E::Manifest(P::NotExe), "打包設定不正確。".to_string()),
+            (
+                E::WriteOutput {
+                    path: "C:\\a\\b\\out.exe".into(),
+                    source: denied(),
+                },
+                "無法儲存安裝檔「out.exe」。沒有存取權限。".to_string(),
+            ),
+            (
+                E::Payload(P::Io(denied())),
+                "無法寫入安裝檔的內容。沒有存取權限。".to_string(),
+            ),
+            (E::Payload(P::NotExe), "無法寫入安裝檔的內容。".to_string()),
+        ]
+    }
+
+    /// 每一種設定檔錯誤，加上它應該顯示的文字。
+    fn 設定檔錯誤的文字() -> Vec<(builder::ConfigError, String)> {
+        use builder::ConfigError as C;
+        vec![
+            (
+                C::Read {
+                    path: "C:\\a\\b\\app.dew.json".into(),
+                    source: denied(),
+                },
+                "無法讀取設定檔「app.dew.json」。沒有存取權限。".to_string(),
+            ),
+            (
+                C::Write {
+                    path: "C:\\a\\b\\app.dew.json".into(),
+                    source: denied(),
+                },
+                "無法儲存設定檔「app.dew.json」。沒有存取權限。".to_string(),
+            ),
+            (
+                C::Parse {
+                    path: "C:\\a\\b\\app.dew.json".into(),
+                    detail: "第 1 行第 1 個字附近".into(),
+                },
+                "無法辨識設定檔「app.dew.json」的內容。".to_string(),
+            ),
+            (
+                C::NewerFormat(2),
+                format!(
+                    "此設定檔由較新版本的 {PRODUCT_NAME} 建立。請更新 {PRODUCT_NAME} 後再開啟。"
+                ),
+            ),
+            (C::BadFormat(0), "設定檔的格式版本不正確。".to_string()),
+            (
+                C::BadId(builder::IdError::Empty),
+                "設定檔中的可讀 ID 不正確。".to_string(),
+            ),
+            (
+                C::BadFolderName("太長".into()),
+                "設定檔中的安裝資料夾名稱不正確。".to_string(),
+            ),
+            (
+                C::BadConflictFolderName("太長".into()),
+                "設定檔中的備用資料夾名稱不正確。".to_string(),
+            ),
+            (
+                C::BadPath {
+                    path: "C:\\a\\b\\x".into(),
+                    source: denied(),
+                },
+                "無法使用路徑「x」。沒有存取權限。".to_string(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn 系統錯誤的原因() {
+        let shared = "檔案正由其他程式使用中。";
+        assert_eq!(io_reason(&std::io::Error::from_raw_os_error(32)), shared);
+        assert_eq!(io_reason(&std::io::Error::from_raw_os_error(33)), shared);
+        assert_eq!(
+            io_reason(&std::io::Error::from_raw_os_error(112)),
+            "磁碟空間不足。"
+        );
+        assert_eq!(
+            io_reason(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            "沒有存取權限。"
+        );
+        assert_eq!(
+            io_reason(&std::io::Error::from(std::io::ErrorKind::NotFound)),
+            "找不到此檔案或資料夾。"
+        );
+        assert_eq!(io_reason(&std::io::Error::other("x")), "");
+    }
+
+    #[test]
+    fn 每種製作錯誤都有畫面文字() {
+        for (e, want) in 製作錯誤的文字() {
+            assert_eq!(friendly(&e), want, "{e}");
+        }
+    }
+
+    #[test]
+    fn 每種設定檔錯誤都有畫面文字() {
+        for (e, want) in 設定檔錯誤的文字() {
+            assert_eq!(friendly_config(&e), want, "{e}");
+        }
+    }
+
+    #[test]
+    fn 畫面文字不含命令列用語() {
+        let banned = ["失敗", "symlink", "junction", "你", "(os error"];
+        let mut texts: Vec<String> = 製作錯誤的文字().iter().map(|(e, _)| friendly(e)).collect();
+        texts.extend(設定檔錯誤的文字().iter().map(|(e, _)| friendly_config(e)));
+        for text in texts {
+            for b in banned {
+                assert!(!text.contains(b), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn 原因空白時不多出空白() {
+        let e = builder::BuildError::ReadSource {
+            path: "a.dll".into(),
+            source: std::io::Error::other("x"),
+        };
+        assert_eq!(friendly(&e), "無法讀取來源資料夾中的「a.dll」。");
     }
 
     #[test]
@@ -252,7 +506,10 @@ mod tests {
             &mut |_| {},
         )
         .unwrap_err();
-        assert!(err.contains("裡面") && !err.contains('\\'), "{err}");
+        assert!(
+            err.contains("來源資料夾「src」中") && !err.contains('\\'),
+            "{err}"
+        );
         assert!(!src.join("x.exe").exists());
     }
 }

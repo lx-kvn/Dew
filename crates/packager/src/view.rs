@@ -2360,7 +2360,7 @@ mod tests {
         let dw: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.unwrap();
         let fonts = Fonts::new(&dw).unwrap();
-        let short = "安裝檔不能存在來源資料夾「x」裡面。";
+        let short = "安裝檔不能儲存在來源資料夾「x」中。";
         assert_eq!(fonts.fit(short, &fonts.msg, MSG_W, MSG_LINES), short);
         let long = "很長的訊息".repeat(80);
         let shown = fonts.fit(&long, &fonts.msg, MSG_W, MSG_LINES);

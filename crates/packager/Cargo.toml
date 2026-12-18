@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 builder = { path = "../builder" }
+payload = { path = "../payload" }
 ui = { path = "../ui" }
 windows-numerics = "0.3"
 

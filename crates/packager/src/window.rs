@@ -149,11 +149,11 @@ fn load(target: Dropped) -> Loaded {
     let result = match target {
         Dropped::Folder(p) => builder::scan(&p)
             .map(|s| (s, None))
-            .map_err(|e| e.to_string()),
+            .map_err(|e| make::friendly(&e)),
         Dropped::Config(p) => builder::BuildConfig::load(&p)
-            .map_err(|e| e.to_string())
+            .map_err(|e| make::friendly_config(&e))
             .and_then(|cfg| {
-                let scan = builder::scan(&cfg.source).map_err(|e| e.to_string())?;
+                let scan = builder::scan(&cfg.source).map_err(|e| make::friendly(&e))?;
                 Ok((scan, Some((p, cfg))))
             }),
         Dropped::Other => Err(NOT_ACCEPTED.to_string()),

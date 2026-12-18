@@ -44,11 +44,9 @@ pub fn scan(source: &Path) -> Result<Scan, BuildError> {
             let path = entry.path();
             let ty = entry.file_type().map_err(|e| read_err(source, &path, e))?;
             if ty.is_symlink() {
-                return Err(read_err(
-                    source,
-                    &path,
-                    io::Error::other("是資料夾或檔案連結（symlink／junction），不支援"),
-                ));
+                return Err(BuildError::Link {
+                    path: rel_path(source, &path),
+                });
             }
             if ty.is_dir() {
                 stack.push(path);

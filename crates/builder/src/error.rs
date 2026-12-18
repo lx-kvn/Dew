@@ -8,6 +8,8 @@ pub enum BuildError {
     OutputInsideSource { out: String, source: String },
     /// 讀來源資料夾或裡面的檔案失敗。
     ReadSource { path: String, source: io::Error },
+    /// 來源資料夾裡有資料夾或檔案連結（符號連結或交接點），不打包。`path` 是相對來源資料夾、以 `/` 分隔的路徑。
+    Link { path: String },
     /// 讀圖示 PNG 失敗。
     ReadIcon { path: String, source: io::Error },
     /// 從主程式挖圖示失敗。
@@ -35,6 +37,10 @@ impl fmt::Display for BuildError {
                 write!(f, "輸出檔 {out} 在來源資料夾 {source} 裡面，會把自己打進去")
             }
             Self::ReadSource { path, source } => write!(f, "讀 {path} 失敗：{source}"),
+            Self::Link { path } => write!(
+                f,
+                "讀 {path} 失敗：是資料夾或檔案連結（symlink／junction），不支援"
+            ),
             Self::ReadIcon { path, source } => write!(f, "讀圖示 {path} 失敗：{source}"),
             Self::ExtractIcon(e) => write!(f, "從主程式挖圖示失敗：{e}"),
             Self::RoundIcon(e) => write!(f, "套圓角失敗，圖示可能不是正常的 PNG：{e}"),

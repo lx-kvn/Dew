@@ -583,7 +583,7 @@ fn 來源裡有交接點就不打包() {
     let out = t.0.join("out.exe");
     let err = build(&plan(&src), &stub(), &out, &mut no_progress()).unwrap_err();
     match err {
-        BuildError::ReadSource { path, .. } => assert_eq!(path, "link"),
+        BuildError::Link { path } => assert_eq!(path, "link"),
         other => panic!("應該回報 link：{other:?}"),
     }
     assert!(!out.exists());
@@ -611,7 +611,7 @@ fn 來源裡有指向上層的交接點也會停止() {
     let out = t.0.join("out.exe");
     let err = build(&plan(&src), &stub(), &out, &mut no_progress()).unwrap_err();
     match err {
-        BuildError::ReadSource { path, .. } => assert_eq!(path, "data/loop"),
+        BuildError::Link { path } => assert_eq!(path, "data/loop"),
         other => panic!("應該回報 data/loop：{other:?}"),
     }
     // 移除連結本身，不動目標。

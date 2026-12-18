@@ -110,6 +110,7 @@ name = "packager"
 version = "0.0.0"
 dependencies = [
  "builder",
+ "payload",
  "ui",
  "windows",
  "windows-numerics",
