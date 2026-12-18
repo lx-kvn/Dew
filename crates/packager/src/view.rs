@@ -612,6 +612,9 @@ pub struct App {
     moving: bool,
     /// 系統要求減少動態：動畫直接到位
     reduced: bool,
+    /// 讀取系統是否要求減少動態的函式。正式執行時是 `system_reduced_motion`。
+    /// 測試時換成回傳固定值的函式，讓結果不受執行測試的電腦的設定影響。
+    read_reduced: fn() -> bool,
     /// 「做完才能關閉」顯示到什麼時候
     hint_until: Option<Instant>,
     /// 背景做完了，等進度條跑到底再換頁
@@ -653,6 +656,7 @@ impl App {
             bytes: (0, 0),
             moving: false,
             reduced: false,
+            read_reduced: system_reduced_motion,
             hint_until: None,
             finishing: None,
             built: None,
@@ -989,7 +993,7 @@ impl App {
 
     /// 有動畫要開始跑了：從靜止開始的第一格不要把閒置的時間算進去。
     fn kick(&mut self) {
-        self.reduced = system_reduced_motion();
+        self.reduced = (self.read_reduced)();
         if !self.moving {
             self.last_tick = None;
             self.moving = true;
@@ -2040,7 +2044,7 @@ mod tests {
 
     #[test]
     fn 點擊判斷跟版面同一份() {
-        let app = App::new(96.0, false);
+        let app = new_app();
         let (hit, r) = layout(Page::Empty)[0];
         assert_eq!(
             app.hit((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0),
@@ -2051,7 +2055,7 @@ mod tests {
 
     #[test]
     fn 按下後在別處放開不算點擊() {
-        let mut app = App::new(96.0, false);
+        let mut app = new_app();
         let (hit, r) = layout(Page::Empty)[0];
         let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         app.mouse_down(cx, cy);
@@ -2071,7 +2075,7 @@ mod tests {
 
     #[test]
     fn 失敗回空白頁並留下訊息() {
-        let mut app = App::new(96.0, false);
+        let mut app = new_app();
         app.start_loading("x".into());
         assert_eq!(app.page, Page::Loading);
         assert!(!app.accepts_input());
@@ -2124,7 +2128,7 @@ mod tests {
 
     #[test]
     fn 灰掉的按鈕點不到() {
-        let mut app = App::new(96.0, false);
+        let mut app = new_app();
         app.page = Page::Form;
         // 還沒有表單：製作和「用主程式的」都不能按
         let center = |h: Hit| {
@@ -2153,7 +2157,7 @@ mod tests {
             total_bytes: 1,
             exes: vec!["App.exe".into()],
         };
-        let mut app = App::new(96.0, false);
+        let mut app = new_app();
         app.finish_loading(Loaded {
             result: Ok((scan, None)),
         });
@@ -2184,7 +2188,7 @@ mod tests {
             total_bytes: 1,
             exes: vec!["App.exe".into()],
         };
-        let mut app = App::new(96.0, false);
+        let mut app = new_app();
         app.finish_loading(Loaded {
             result: Ok((scan, None)),
         });
@@ -2200,6 +2204,13 @@ mod tests {
         assert_eq!(app.field_text(3), "org.x.app");
     }
 
+    /// 測試用的 App。動畫一律照常播放，不讀取執行測試的電腦的系統設定。
+    fn new_app() -> App {
+        let mut app = App::new(96.0, false);
+        app.read_reduced = || false;
+        app
+    }
+
     /// 一個有表單的 App（假的掃描結果）。
     fn app_with_form() -> App {
         use builder::ScanFile;
@@ -2212,7 +2223,7 @@ mod tests {
             total_bytes: 1,
             exes: vec!["App.exe".into()],
         };
-        let mut app = App::new(96.0, false);
+        let mut app = new_app();
         app.finish_loading(Loaded {
             result: Ok((scan, None)),
         });
@@ -2480,7 +2491,6 @@ mod tests {
         assert!(app.hit(300.0, 300.0).is_none());
         let t0 = Instant::now();
         app.progress(50, 100);
-        app.reduced = false;
         assert!(app.animating());
         // 進度條追到一半附近，還沒到
         for _ in 0..120 {
@@ -2794,6 +2804,18 @@ mod tests {
     }
 
     #[test]
+    fn 減少動態時進階直接展開和收起() {
+        let mut app = app_with_form();
+        app.read_reduced = || true;
+        app.toggle_advanced();
+        assert!(app.adv_open);
+        assert_eq!(app.adv_progress(), 1.0);
+        app.toggle_advanced();
+        assert!(!app.adv_open);
+        assert_eq!(app.adv_progress(), 0.0);
+    }
+
+    #[test]
     fn 設定檔有撞名時的名稱就一開始展開() {
         use builder::ScanFile;
         let scan = builder::Scan {
@@ -2817,7 +2839,7 @@ mod tests {
             round_icon: false,
             source: PathBuf::from("Nope").join("app"),
         };
-        let mut app = App::new(96.0, false);
+        let mut app = new_app();
         app.finish_loading(Loaded {
             result: Ok((
                 scan.clone(),
