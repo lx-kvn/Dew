@@ -7,7 +7,7 @@
 把任何 Windows 應用程式打包成 macOS DMG 風格、拖曳就能安裝的安裝檔。是舊專案 `mac-style-windows-installer`（Python 版）的 Rust 重寫，目標是拿掉網頁介面、跑得更快、體積更小。
 
 - **名稱是 Dew**（2026-12-12 定案，GitHub 上沒有同類工具撞名）。程式碼裡會出現在使用者電腦上的名字一律從 `product.rs` 的常數拿，不要到處寫死。
-- 技術：Rust + `windows` crate。安裝檔的畫面不用介面框架，自己用 Win32 + Direct2D + DirectWrite 畫，預設用 CPU 畫（ADR-0005）。打包工具用什麼還沒決定。
+- 技術：Rust + `windows` crate。安裝檔的畫面不用介面框架，自己用 Win32 + Direct2D + DirectWrite 畫，預設用 CPU 畫（ADR-0005）。打包工具 `Dew.exe` 也用同樣的方式自己畫（ADR-0010）。
 - 本機 Rust 是 1.93，`Cargo.toml` 寫 `rust-version = "1.93"`（edition 2024）。不要擅自更新使用者電腦上的 Rust。
 - 介面走 Apple 風格。Claude Code 做介面、動畫前先載入 `apple-design` skill。
 - 畫 App 圖示一律用使用者給的 Apple 圓角範本（Affinity 檔）：`../素材/App Icon 範本/`（repo 上一層）。`App Icon 範本.af` 是滿版的，`App Icon 完整範本.af` 含陰影跟留白。`App Icon 圖標繪製範本.af`／`.svg` 多了輔助線（米字線、128 一格的格線、三個同心圓），畫新圖示時拿來對齊；它的圓角曲線跟 `App Icon 曲線範本.svg` 一樣。
@@ -84,17 +84,17 @@
 
 ### 危險區
 
-寫錯會刪到或弄壞使用者東西的程式。這些檔案（實際路徑等程式寫出來再補）的改動，commit 前一定要叫 `review` 審過，並在 commit 內文寫 `審查：review 已看過`：
+寫錯會刪到或弄壞使用者東西的程式。這些檔案的改動，commit 前一定要叫 `review` 審過，並在 commit 內文寫 `審查：review 已看過`：
 
-- 日誌的寫入和還原（回滾、解除安裝）
-- 「允許的根」檢查
-- 讀 exe 檔頭、找負載起點
-- 自我刪除
-- 任何會刪檔案、刪資料夾、刪登錄表的程式
+- 日誌的寫入和還原（回滾、解除安裝）：`crates/stub/src/journal/`、`undo.rs`、`uninstall.rs`、`uninstall/`、`pending.rs`
+- 「允許的根」檢查：`crates/stub/src/roots.rs`
+- 讀 exe 檔頭、找負載起點：`crates/payload/src/pe.rs`、`read.rs`
+- 自我刪除：`crates/stub/src/self_delete.rs`
+- 任何會刪檔案、刪資料夾、刪登錄表的程式：`crates/stub/src/ops/`、`install.rs`、`install/`
 
 ## 自動檢查
 
-從第一天就開最嚴格的，有警告就算失敗（CI 等 Cargo 專案建好再加）：
+從第一天就開最嚴格的，有警告就算失敗。`.github/workflows/ci.yml` 已經寫好，會在 Windows 上跑同樣的三個指令，但 repo 還沒推上 GitHub，所以 CI 還沒實際執行過：
 
 ```
 cargo fmt --check
@@ -103,8 +103,35 @@ cargo test --locked
 ```
 
 - commit 前這三個都要過。
+- stub 的測試平行執行時，偶爾會整個行程異常結束（0xc0000409，原因還沒查到，見路線圖）。所以本機把第三個指令拆成兩個，stub 一次只跑一個測試，約需 5 分鐘：
+
+  ```
+  cargo test --locked --workspace --exclude stub
+  cargo test --locked -p stub -- --test-threads=1
+  ```
+
+- 只跑一個測試時，寫出套件和測試名稱的一部分，例如 `cargo test --locked -p stub -- grace_tests::開啟按鈕`。測試名稱多半是中文。
+- 安裝畫面的截圖用 `cargo run --release --example ui_shots -p stub -- <輸出資料夾>` 產生，淺色和深色各一張。輸出資料夾放在 `../實驗/` 底下。
 - 不要為了讓檢查過關而加 `#[allow(...)]`；真的需要的話，旁邊寫為什麼。
 - 編譯產物放在 repo 外面，已經寫在 `.cargo/config.toml`（正式程式 → `../編譯產物/cargo-target`）和 `experiments/.cargo/config.toml`（實驗 → `../編譯產物/cargo-target-exp`），直接 `cargo build` 就好，不用設環境變數。
+
+## 程式架構
+
+Cargo workspace 有五個 crate。`experiments/` 不在 workspace 裡，每個實驗是獨立的專案。
+
+| crate | 產出 | 做什麼 |
+|---|---|---|
+| `stub` | `stub.exe`（空殼） | 安裝檔和解除安裝程式的本體。同一支程式依照自己的位置和檔名判斷身分（`role.rs`，ADR-0001、ADR-0009），不看命令列參數 |
+| `payload` | 程式庫 | 負載的格式。負載接在空殼 exe 的結尾（ADR-0001、ADR-0008），`pe.rs` 從 exe 檔頭算出負載的起點 |
+| `builder` | 程式庫和 `dew-builder.exe` | 打包的核心：掃描來源資料夾、寫圖示和版本資源（ADR-0012）、把空殼與負載組成安裝檔。命令列和打包工具共用 |
+| `packager` | `Dew.exe`（打包工具） | 打包工具的畫面，製作時呼叫 `builder` |
+| `ui` | 程式庫 | 安裝檔和打包工具共用的畫法：顏色（`color.rs`，ADR-0014）、字型、彈簧動畫、讀系統設定。不放任何會寫檔案或登錄表的程式 |
+
+`dew-builder.exe` 和 `Dew.exe` 都從自己旁邊找 `stub.exe`，`dew-builder` 也可以用 `--stub` 指定。
+
+安裝的流程如下。每一個會留在使用者電腦上的變更，都先寫進日誌（ADR-0002）再執行，所以失敗、取消或當機時，可以依照日誌倒著還原（`undo.rs`，ADR-0007）。升級、重新安裝和降版在同一份日誌後面接著記一段新的安裝（ADR-0013）。解除安裝程式是空殼的複本，放在 `%LOCALAPPDATA%\Dew\Uninstall` 底下，讀同一份日誌倒著拆（ADR-0009）。
+
+`stub.exe` 帶 `--test-env <暫存根目錄> <測試機碼>` 執行時，會把所有資料夾和登錄表換到測試的位置，參數的完整說明在 `crates/stub/src/main.rs` 開頭。測試一律透過 `stub::env::Env` 取得系統資料夾。
 
 ## 實測守則
 
