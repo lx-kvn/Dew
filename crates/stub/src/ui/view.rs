@@ -1627,7 +1627,7 @@ impl App {
                     &w,
                     &self.fonts.sub,
                     rect(90.0, 340.0, 510.0, 358.0),
-                    t.orange,
+                    t.warning_text,
                     wa,
                 );
             }
@@ -1637,7 +1637,7 @@ impl App {
         let (ax, ay) = ((HOME.0 + TARGET.0) / 2.0, HOME.1);
         // SAFETY: 一般 Direct2D 呼叫
         unsafe {
-            let b = g.color(t.arrow, a);
+            let b = g.color(t.tertiary, a);
             let p = |x: f32, y: f32| Vector2 {
                 X: ax + x,
                 Y: ay + y,
@@ -1675,7 +1675,7 @@ impl App {
                 };
                 g.rt.FillRoundedRectangle(&rr(320.0), g.color(t.track, bv));
                 if fill > 0.5 {
-                    g.rt.FillRoundedRectangle(&rr(fill.max(4.0)), g.color(t.accent, bv));
+                    g.rt.FillRoundedRectangle(&rr(fill.max(4.0)), g.color(t.progress, bv));
                 }
             }
         }
@@ -1707,10 +1707,10 @@ impl App {
         let l = self.info_layout(i);
         let (cx, cy) = (W / 2.0, l.top + 22.0);
         let color = match i.glyph {
-            Glyph::Check => t.green,
-            Glyph::Cross => t.red,
-            Glyph::Stopped => t.sub,
-            Glyph::Bang => t.orange,
+            Glyph::Check => t.success,
+            Glyph::Cross => t.danger,
+            Glyph::Stopped => t.neutral,
+            Glyph::Bang => t.warning,
             Glyph::Info => t.accent,
         };
         let ps = i.pop.x.max(0.0);
@@ -1968,7 +1968,7 @@ impl App {
                     g.color(t.hover, 1.0),
                 );
             }
-            let b = g.color(if hot { t.text } else { t.close }, dim);
+            let b = g.color(if hot { t.text } else { t.tertiary }, dim);
             let p = |x: f32, y: f32| Vector2 {
                 X: CLOSE.0 + x,
                 Y: CLOSE.1 + y,

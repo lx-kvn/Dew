@@ -1325,7 +1325,7 @@ impl App {
                     let fill = rect(bar.left, bar.top, bar.left + w, bar.bottom);
                     rt.FillRoundedRectangle(
                         &rounded(fill, 3.0f32.min(w / 2.0)),
-                        color(alpha(t.accent, a)),
+                        color(alpha(t.progress, a)),
                     );
                 }
             }
@@ -1350,7 +1350,7 @@ impl App {
                     "製作完成前無法關閉。",
                     &fonts.body,
                     l.hint,
-                    alpha(t.orange, a),
+                    alpha(t.warning_text, a),
                 );
             }
         };
@@ -1378,7 +1378,7 @@ impl App {
                     button(Hit::PickConfig, LABEL_PICK_CONFIG, false);
                     button(Hit::PickFolder, LABEL_PICK_FOLDER, true);
                     if let Some(e) = &self.error {
-                        draw_text(e, &fonts.error, error_rect(), t.red);
+                        draw_text(e, &fonts.error, error_rect(), t.danger_text);
                     }
                 }
                 Page::Loading => {
@@ -1428,7 +1428,7 @@ impl App {
                         );
                         if let (Some(n), Some(r)) = (&b.note, l.note) {
                             let shown = fonts.fit(n, &fonts.error, r.right - r.left, 2);
-                            draw_text(&shown, &fonts.error, r, alpha(t.orange, fade));
+                            draw_text(&shown, &fonts.error, r, alpha(t.warning_text, fade));
                         }
                     }
                     button(Hit::Again, LABEL_AGAIN, false);
@@ -1487,7 +1487,7 @@ impl App {
         };
         // SAFETY: 一般 COM 呼叫
         unsafe {
-            g.brush.SetColor(&t.red);
+            g.brush.SetColor(&t.danger);
             g.rt.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: p(0.0, 0.0),
@@ -1520,7 +1520,7 @@ impl App {
         unsafe {
             g.brush.SetColor(&D2D1_COLOR_F {
                 a: alpha,
-                ..t.green
+                ..t.success
             });
             g.rt.FillEllipse(
                 &D2D1_ELLIPSE {
@@ -1656,7 +1656,7 @@ impl App {
             let focus = self.focus_field == Some(i);
             let bad = i == 3 && id_error.is_some();
             let (edge, width) = if bad {
-                (t.red, 1.5)
+                (t.danger, 1.5)
             } else if focus {
                 (t.accent, 2.0)
             } else {
@@ -1669,7 +1669,7 @@ impl App {
             }
         }
         match &id_error {
-            Some(e) => draw_text(&e.to_string(), &fonts.hint, hint_rect(), t.red),
+            Some(e) => draw_text(&e.to_string(), &fonts.hint, hint_rect(), t.danger_text),
             None => {
                 let hint = if form.id.text.trim().is_empty() {
                     "例如 com.yourname.app。之後的每個版本都要使用相同的 ID。"
@@ -1716,7 +1716,7 @@ impl App {
         let (shown, shown_color) = if form.main.is_empty() {
             ("資料夾裡沒有 .exe", t.sub)
         } else if !form.main_ok {
-            (form.main.as_str(), t.red)
+            (form.main.as_str(), t.danger_text)
         } else {
             (form.main.as_str(), t.text)
         };
@@ -1737,8 +1737,13 @@ impl App {
         // 「進階」和展開後的撞名時的名稱
         let adv = self.adv_progress().clamp(0.0, 1.0);
         let conflict_error = form.conflict_error();
-        let toggle_color = if !self.adv_open && conflict_error.is_some() {
-            t.red
+        let toggle_arrow = if !self.adv_open && conflict_error.is_some() {
+            t.danger
+        } else {
+            t.sub
+        };
+        let toggle_text = if !self.adv_open && conflict_error.is_some() {
+            t.danger_text
         } else {
             t.sub
         };
@@ -1751,7 +1756,7 @@ impl App {
             X: cx + x * cos - y * sin,
             Y: cy + x * sin + y * cos,
         };
-        let brush = color(toggle_color);
+        let brush = color(toggle_arrow);
         // SAFETY: 一般 COM 呼叫
         unsafe {
             rt.DrawLine(pt(-2.0, -4.0), pt(2.0, 0.0), brush, 1.5, &g.round);
@@ -1761,7 +1766,7 @@ impl App {
             "進階",
             &fonts.field,
             rect(FIELD_X + 18.0, 354.0, FIELD_X + 60.0, 378.0),
-            toggle_color,
+            toggle_text,
         );
         if self.kfocus == Some(Hit::Advanced) {
             let r = adv_toggle_rect();
@@ -1789,7 +1794,7 @@ impl App {
             let bx = rounded(field_box(label_y), 6.0);
             let focus = self.focus_field == Some(4);
             let (edge, width) = if conflict_error.is_some() {
-                (t.red, 1.5)
+                (t.danger, 1.5)
             } else if focus {
                 (t.accent, 2.0)
             } else {
@@ -1805,7 +1810,7 @@ impl App {
                     &e.to_string(),
                     &fonts.hint,
                     adv_hint_rect(),
-                    alpha(t.red, adv),
+                    alpha(t.danger_text, adv),
                 ),
                 None => {
                     let hint = format!(
@@ -1854,7 +1859,7 @@ impl App {
             _ => None,
         });
         if let Some(e) = error {
-            draw_text(&e, &fonts.error, form_error_rect(dy), t.red);
+            draw_text(&e, &fonts.error, form_error_rect(dy), t.danger_text);
         }
     }
 }

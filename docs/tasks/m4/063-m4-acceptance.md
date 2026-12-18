@@ -23,7 +23,7 @@
 
 ## 安裝檔
 
-安裝檔放在 `../實驗/063-輸出/`（相對 repo 根目錄），不進 Git。四支安裝檔都以 `crates/builder` 的 `dew-builder build` 打包，負載是 `../實驗/測試資料/haze-0.2.0` 的 `Haze.exe` 和 `LICENSE.txt`，再加上幾個測試用的文字檔。
+安裝檔放在 `../實驗/063-輸出/`（相對 repo 根目錄），不進 Git。三支安裝檔都以 `crates/builder` 的 `dew-builder build` 打包，負載是 `../實驗/測試資料/haze-0.2.0` 的 `Haze.exe` 和 `LICENSE.txt`，再加上幾個測試用的文字檔。
 
 | 檔名 | 程式名稱 | 版本 | 安裝資料夾 | 負載 |
 |---|---|---|---|---|
