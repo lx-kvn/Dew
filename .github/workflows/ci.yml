@@ -26,4 +26,6 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      - run: cargo test --locked --workspace --exclude stub
+      # stub 的測試平行執行時偶爾會異常結束（0xc0000409，原因尚未查明），所以一次只跑一個測試。
+      - run: cargo test --locked -p stub -- --test-threads=1
