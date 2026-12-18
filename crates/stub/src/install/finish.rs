@@ -23,9 +23,9 @@ use windows::core::HSTRING;
 use super::{Hooks, InstallError};
 use crate::journal::{Op, Run};
 use crate::ops::files::{Recorded, crc_of, path_key};
+use crate::ops::remove::{Outcome, Why, delete_empty_dir, delete_file};
 use crate::product::BACKUP_PREFIX;
 use crate::roots::{AllowedRoots, backup_dir_name};
-use crate::undo::{Outcome, Why, delete_empty_dir, delete_file};
 
 /// 同一個檔案名稱最多試到第幾個編號。
 const MAX_BESIDE: u32 = 99;

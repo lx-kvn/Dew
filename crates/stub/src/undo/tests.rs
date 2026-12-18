@@ -526,7 +526,7 @@ fn 檢查之後才被換成_junction_也刪不到外面() {
     fs::write(outside.join("a.txt"), b"a").unwrap();
     junction(&s.dir.join("sub"), &outside);
 
-    let o = remove(&s.dir.join(r"sub\a.txt"), Kind::File(None));
+    let o = delete_file(&s.dir.join(r"sub\a.txt"), None);
     assert!(
         matches!(&o, Outcome::Refused(r) if r.rule == Rule::PathChanged),
         "{o}"
@@ -534,7 +534,7 @@ fn 檢查之後才被換成_junction_也刪不到外面() {
     assert!(outside.join("a.txt").exists());
 
     // junction 本身：不跟隨，看到的是重新導向點
-    let o = remove(&s.dir.join("sub"), Kind::Dir);
+    let o = delete_empty_dir(&s.dir.join("sub"));
     assert!(
         matches!(&o, Outcome::Refused(r) if r.rule == Rule::ReparsePoint),
         "{o}"

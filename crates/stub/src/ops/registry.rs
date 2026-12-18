@@ -19,7 +19,7 @@ use windows::core::HSTRING;
 
 use crate::journal::{Op, RegRoot, RegValue};
 use crate::ops::recorder::Recorder;
-use crate::undo::{Outcome, Why};
+use crate::ops::remove::{Outcome, Why};
 
 #[cfg(test)]
 mod tests;

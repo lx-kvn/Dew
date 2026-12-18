@@ -1,6 +1,6 @@
 # 079：刪除檔案的底層工具搬到 `ops::remove`，解開 `undo` 與 `ops` 的互相依賴
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：是
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查，並在本機跑四個自動檢查
@@ -141,4 +141,38 @@ stub 的測試約需 3 到 7 分鐘。
 
 ## 結果
 
-（實作完成後填寫）
+### 搬移的項目
+
+新增的 `ops/remove.rs` 內容逐字取自 `undo.rs`，各項目的可見度如下。
+
+- `enum Why` 與它的 `impl fmt::Display`：`pub`。
+- `enum Outcome` 與它的 `impl Outcome`、`impl fmt::Display`：`pub`。
+- `delete_file`、`delete_empty_dir`、`final_path`、`mark_delete`：`pub(crate)`。
+- `to_io`：原本是私有，依單子改成 `pub(crate)`。
+- `enum Kind`、`remove`、`remove_opened`、`crc_of`：私有。
+
+`undo.rs` 以 `pub use crate::ops::remove::{Outcome, Why};` 重新匯出，並另外取用 `delete_empty_dir`、`delete_file`、`final_path`、`to_io`。`ops/mod.rs` 新增 `pub mod remove;` 並更新模組注釋。`ops/registry.rs`、`install/finish.rs`、`self_delete.rs` 只改了 `use` 那一行。
+
+### 四個指令的結果
+
+- `cargo fmt --check`：通過。
+- `cargo clippy --all-targets --locked -- -D warnings`：通過，沒有警告。
+- `cargo test --locked --workspace --exclude stub`：全部通過。
+- `cargo test --locked -p stub -- --test-threads=1`：343 個測試全部通過。
+
+### 其他需要修改的測試
+
+除了單子列出的兩處（`undo/tests.rs` 約第 529 行和第 537 行）之外，沒有其他測試需要修改。
+
+### 自行判斷的地方
+
+- `undo.rs` 的 `use` 區原本的標準庫與 `windows` 匯入，依搬移後實際用到的項目重新整理。`cargo fmt` 沒有改動其他檔案。
+- 「做完長什麼樣子」的第一條 `grep -rn "crate::undo" crates/stub/src/ops` 並不是空的。剩下三筆都在測試檔，分別是 `ops/files/tests.rs`、`ops/registry/tests.rs`、`ops/shortcut/tests.rs`，它們使用 `crate::undo::{Mode, undo, Report}` 來做還原驗證。這些檔案不在單子允許修改的範圍內，所以沒有動。正式程式碼底下的 `ops/` 已經沒有任何 `crate::undo`。
+
+### 審查
+
+Opus 逐行比對了搬移前後的程式，並在本機重跑四個自動檢查，全部通過，stub 的單元測試有 343 個。審查確認了下列幾點。
+
+- `ops/remove.rs` 裡的函式與原本 `undo.rs` 裡的內容相同，只有 `to_io` 的可見度改成 `pub(crate)`。
+- `undo.rs` 改呼叫 `delete_file`、`delete_empty_dir` 的地方共有七處，比單子列的三處多。`undo_one` 裡的四處原本也直接呼叫私有的 `remove`，單子漏列了。每一處傳給底層的 `Kind` 都與原本相同。
+- `ops/` 底下的三個測試檔仍然使用 `crate::undo`，以還原驗證動作的結果。這是測試對 `undo` 的依賴，正式程式碼的 `ops` 已經不依賴 `undo`，所以不修改。單子的驗收條件應限定在正式程式碼。

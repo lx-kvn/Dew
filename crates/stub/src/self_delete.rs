@@ -37,8 +37,8 @@ use windows::Win32::System::Threading::{
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::env::Env;
+use crate::ops::remove::{final_path, mark_delete};
 use crate::product::PRODUCT_NAME;
-use crate::undo::{final_path, mark_delete};
 
 #[cfg(test)]
 mod tests;
