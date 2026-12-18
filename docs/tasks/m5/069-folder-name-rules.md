@@ -1,6 +1,6 @@
 # 069：安裝資料夾名稱的規則只留在負載一份
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：是（只改 `crates/stub/src/ops/shortcut.rs` 的保留名稱判斷，不改任何刪除或寫入的程式）
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查，並在本機跑三個自動檢查
@@ -246,4 +246,35 @@ stub 的測試約需 5 分鐘，不要平行執行。
 
 ## 結果
 
-（實作完成後填寫）
+### 改了哪些地方
+
+- `crates/payload/src/manifest.rs`：新增 `NameError` 與 `reason()`，`check_component` 和 `check_folder_name` 改回傳 `NameError`，`is_reserved` 改名為公開的 `is_reserved_name`。`Manifest::validate` 新增「撞名時的名稱不可與安裝資料夾名稱相同（不分大小寫）」的檢查。`check_component` 的檢查順序、條件（控制字元仍是 `< 0x20`）和訊息文字都沒有改。`crates/payload/src/lib.rs` 匯出 `NameError` 與 `is_reserved_name`。
+- `crates/builder`：`name.rs` 的 `folder_from_name` 改為呼叫 `check_folder_name`，並匯出 `NameError`。`config.rs` 新增 `ConfigError::BadFolderName`，`check_conflict_folder_name` 改名為 `check_folder_names` 並先檢查 `folder_name`，兩個錯誤變體的 `Display` 改為「…不合格：{why}」。
+- `crates/packager/src/form.rs`：刪除 `MAX_CONFLICT_NAME_LEN`、`is_reserved_name` 與 `ConflictError::Rejected`，`conflict_error` 只剩空字串、同名兩項自己的判斷，其餘規則由 `check_folder_name` 的 `NameError` 對應而來。
+- `crates/stub/src/ops/shortcut.rs`：刪除 `is_reserved`，`sanitize_name` 改呼叫 `payload::is_reserved_name`。
+- 新增的測試依單子所列的名稱加在 `payload/src/tests.rs`、`builder/src/tests.rs`、`builder/src/config/tests.rs`、`packager/src/form.rs`。既有測試的斷言都沒有修改。
+
+### 四個指令的結果
+
+- `cargo fmt --check`：通過。
+- `cargo clippy --all-targets --locked -- -D warnings`：通過，沒有警告。
+- `cargo test --locked --workspace --exclude stub`：全部通過，各測試檔通過的數量為 69、10、72、49、7，合計 207 個。
+- `cargo test --locked -p stub -- --test-threads=1`：全部通過，各測試檔通過的數量為 308、28、1、6，合計 343 個。
+- `rg "fn is_reserved" crates` 只剩 `is_reserved_name` 一個，`MAX_CONFLICT_NAME_LEN` 與 `ConflictError::Rejected` 已無任何結果。
+
+### `sanitize_name` 行為相同的確認結果
+
+stub 既有的 `sanitize_name` 測試全部不改而通過。分析上，在 ASCII 與一般空白的情況下，新舊判斷的結果相同。只有一種邊界情況不同：舊的 `trim_end()` 會去掉主檔名尾端的所有 Unicode 空白，新的 `trim_end_matches(' ')` 只去掉半形空白。因此 `CON` 後面接全形空白（U+3000）再接副檔名這類名稱，舊程式會判為保留名稱，新程式不會。Windows 是否把這種名稱當成裝置，這次沒有驗證。
+
+### 自己判斷的地方
+
+1. 上述 `trim_end()` 與 `trim_end_matches(' ')` 的差異，單子認為結果相同，實際上有這一個邊界差異，沒有處理，留待審查決定。
+2. `check_component` 原本的文件注釋「檢查單一路徑元件」被夾在 `check_folder_name` 的注釋中間，搬到 `check_component` 上方。
+3. `NameError` 放在 `check_path` 之前，並在 `Manifest::validate` 的兩處 `check_folder_name` 呼叫之後加入同名檢查，錯誤訊息文字依單子寫入。
+4. `crates/packager/src/form.rs` 既有的測試「撞名時的名稱_跟負載的檢查一致」沒有修改而仍然通過。
+5. 單子要求的 `builder/src/tests.rs` 測試因為 `name.rs` 沒有測試模組而加在該處，既有的 `folder_from_name` 測試不需要修改。
+6. `config/tests.rs` 的讀檔失敗測試，是先用 `save` 存出合格的設定檔，再把檔案中的 `folder_name` 改成 `"CON"` 後呼叫 `load`。
+
+### 審查
+
+Opus 逐行審查了 diff，並在合併任務單 070 之後重跑四個指令，全部通過。`sanitize_name` 的邊界差異維持新的寫法。Windows 判斷裝置名稱時只去掉主檔名結尾的半形空白和 `.`，所以全形空白結尾的名稱不是裝置名稱，新的判斷比舊的準確。另外，`folder_from_name` 原本不把 `CONIN$`、`CONOUT$` 與 `COM¹` 這類名稱當成保留名稱，改用 `check_folder_name` 之後一併修正。

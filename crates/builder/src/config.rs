@@ -38,6 +38,8 @@ pub enum ConfigError {
     BadFormat(u32),
     /// 可讀 ID 不合格。
     BadId(IdError),
+    /// 安裝資料夾名稱不合格。
+    BadFolderName(String),
     /// 撞名時的名稱不合格。
     BadConflictFolderName(String),
     /// 路徑轉絕對路徑失敗。
@@ -56,7 +58,8 @@ impl fmt::Display for ConfigError {
             ),
             Self::BadFormat(n) => write!(f, "設定檔的格式版本 {n} 不對，應該是 {FORMAT}"),
             Self::BadId(e) => write!(f, "設定檔裡的{e}"),
-            Self::BadConflictFolderName(why) => write!(f, "撞名時的名稱{why}"),
+            Self::BadFolderName(why) => write!(f, "安裝資料夾名稱不合格：{why}"),
+            Self::BadConflictFolderName(why) => write!(f, "撞名時的名稱不合格：{why}"),
             Self::BadPath { path, source } => write!(f, "路徑 {path} 無法使用：{source}"),
         }
     }
@@ -159,12 +162,14 @@ impl BuildConfig {
             round_icon: repr.round_icon,
             source: resolve(&dir, &repr.source)?,
         };
-        config.check_conflict_folder_name()?;
+        config.check_folder_names()?;
         Ok(config)
     }
 
-    /// 撞名時的名稱有沒有填；有填就照安裝資料夾名的規則檢查，而且不能跟它一樣。
-    fn check_conflict_folder_name(&self) -> Result<(), ConfigError> {
+    /// 檢查安裝資料夾名稱；撞名時的名稱有填的話也要檢查，而且不能跟安裝資料夾名稱一樣。
+    fn check_folder_names(&self) -> Result<(), ConfigError> {
+        check_folder_name(&self.folder_name)
+            .map_err(|why| ConfigError::BadFolderName(why.to_string()))?;
         let Some(name) = &self.conflict_folder_name else {
             return Ok(());
         };
@@ -180,7 +185,7 @@ impl BuildConfig {
 
     /// 存檔：縮排兩格，先寫暫存檔再改名。可讀 ID 不合格會拒絕。
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
-        self.check_conflict_folder_name()?;
+        self.check_folder_names()?;
         let dir = config_dir(path)?;
         let icon = match &self.icon {
             IconSource::None => IconRepr::None,
@@ -225,7 +230,7 @@ impl BuildConfig {
 
     /// 轉成打包用的 `Plan`。App ID 從可讀 ID 算；版本號直接放進去，格式由 `build` 檢查。
     pub fn to_plan(&self, version: &str) -> Result<Plan, ConfigError> {
-        self.check_conflict_folder_name()?;
+        self.check_folder_names()?;
         let readable = normalize_readable_id(&self.readable_id).map_err(ConfigError::BadId)?;
         Ok(Plan {
             source: self.source.clone(),

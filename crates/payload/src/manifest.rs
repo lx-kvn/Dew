@@ -181,9 +181,13 @@ impl Manifest {
         check_text(&self.app_version, "app_version", 64, false)?;
         check_text(&self.publisher, "publisher", 256, true)?;
 
-        check_folder_name(&self.folder_name).map_err(|r| bad_path(&self.folder_name, r))?;
+        check_folder_name(&self.folder_name)
+            .map_err(|r| bad_path(&self.folder_name, r.reason()))?;
         if let Some(name) = &self.conflict_folder_name {
-            check_folder_name(name).map_err(|r| bad_path(name, r))?;
+            check_folder_name(name).map_err(|r| bad_path(name, r.reason()))?;
+            if name.eq_ignore_ascii_case(&self.folder_name) {
+                return invalid("conflict_folder_name 不能跟 folder_name 一樣（不分大小寫）");
+            }
         }
 
         let mut files = HashSet::new();
@@ -251,55 +255,101 @@ fn check_text(s: &str, field: &str, max: usize, may_be_empty: bool) -> Result<()
     Err(PayloadError::ManifestInvalid(format!("{field} {why}")))
 }
 
+/// 安裝資料夾名稱或路徑元件不合格的原因。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameError {
+    /// 空字串。
+    Empty,
+    /// 是 `.` 或 `..`。
+    DotOrDotDot,
+    /// 安裝資料夾名稱含 ASCII 以外的字元。只有 `check_folder_name` 會回傳這個。
+    NonAscii,
+    /// 含 U+0000～U+001F 的控制字元。
+    Control,
+    /// 含 `\ / : * ? " < > |` 之一。
+    BadChar,
+    /// 以空白或 `.` 結尾。
+    Trailing,
+    /// UTF-16 長度超過 `MAX_COMPONENT_LEN`。
+    TooLong,
+    /// 是 Windows 保留的名稱。
+    Reserved,
+}
+
+impl NameError {
+    /// 原因的說明文字。
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Empty => "有空的路徑元件",
+            Self::DotOrDotDot => "不能是 . 或 ..",
+            Self::NonAscii => "安裝資料夾名只能用 ASCII",
+            Self::Control => "含控制字元",
+            Self::BadChar => r#"含不允許的字元 \ / : * ? " < > |"#,
+            Self::Trailing => "不能以空白或 . 結尾",
+            Self::TooLong => "路徑元件太長",
+            Self::Reserved => "是 Windows 保留的名稱",
+        }
+    }
+}
+
+impl std::fmt::Display for NameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason())
+    }
+}
+
+impl std::error::Error for NameError {}
+
 /// 檢查一個 `/` 分隔的相對路徑。
 pub(crate) fn check_path(path: &str) -> Result<(), PayloadError> {
     if path.encode_utf16().count() > MAX_PATH_LEN {
         return Err(bad_path(path, "路徑太長"));
     }
     for c in path.split('/') {
-        check_component(c).map_err(|r| bad_path(path, r))?;
+        check_component(c).map_err(|r| bad_path(path, r.reason()))?;
     }
     Ok(())
 }
 
-/// 檢查單一路徑元件（資料夾名或檔名）。
 /// 安裝資料夾名（`folder_name`、`conflict_folder_name`）的規則：只能用 ASCII，再加上一般路徑元件的規則。
 /// 打包工具也用這個檢查，兩邊才不會不一樣。
-pub fn check_folder_name(name: &str) -> Result<(), &'static str> {
+pub fn check_folder_name(name: &str) -> Result<(), NameError> {
     if !name.is_ascii() {
-        return Err("安裝資料夾名只能用 ASCII");
+        return Err(NameError::NonAscii);
     }
     check_component(name)
 }
 
-pub(crate) fn check_component(c: &str) -> Result<(), &'static str> {
+/// 檢查單一路徑元件（資料夾名或檔名）。
+pub(crate) fn check_component(c: &str) -> Result<(), NameError> {
     if c.is_empty() {
-        return Err("有空的路徑元件");
+        return Err(NameError::Empty);
     }
     if c == "." || c == ".." {
-        return Err("不能是 . 或 ..");
+        return Err(NameError::DotOrDotDot);
     }
     if c.chars().any(|ch| (ch as u32) < 0x20) {
-        return Err("含控制字元");
+        return Err(NameError::Control);
     }
     if c.chars().any(|ch| r#"\/:*?"<>|"#.contains(ch)) {
-        return Err(r#"含不允許的字元 \ / : * ? " < > |"#);
+        return Err(NameError::BadChar);
     }
     if c.ends_with(' ') || c.ends_with('.') {
-        return Err("不能以空白或 . 結尾");
+        return Err(NameError::Trailing);
     }
     if c.encode_utf16().count() > MAX_COMPONENT_LEN {
-        return Err("路徑元件太長");
+        return Err(NameError::TooLong);
     }
-    if is_reserved(c) {
-        return Err("是 Windows 保留的名稱");
+    if is_reserved_name(c) {
+        return Err(NameError::Reserved);
     }
     Ok(())
 }
 
 /// CON、PRN、AUX、NUL、COM0～9、LPT0～9（不分大小寫、不管副檔名）。
 /// Windows 也把 CONIN$、CONOUT$ 和上標數字的 COM¹ 之類當保留名稱，一起擋。
-fn is_reserved(c: &str) -> bool {
+/// 安裝檔的捷徑名稱和打包核心取安裝資料夾名稱時也用這個判斷。
+pub fn is_reserved_name(c: &str) -> bool {
     let stem = c.split('.').next().unwrap_or("").trim_end_matches(' ');
     let stem = stem.to_ascii_uppercase();
     if matches!(

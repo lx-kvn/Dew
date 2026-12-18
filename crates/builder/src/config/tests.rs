@@ -395,3 +395,42 @@ fn to_plan_照搬並算出_app_id() {
     bad.readable_id = "x".into();
     assert!(matches!(bad.to_plan("1"), Err(ConfigError::BadId(_))));
 }
+
+#[test]
+fn 安裝資料夾名稱不合格_讀檔失敗() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("good.dew.json");
+    sample(&root).save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains(r#""folder_name": "Haze""#), "{text}");
+    fs::write(
+        &file,
+        text.replace(r#""folder_name": "Haze""#, r#""folder_name": "CON""#),
+    )
+    .unwrap();
+    let e = BuildConfig::load(&file).unwrap_err();
+    assert!(matches!(e, ConfigError::BadFolderName(_)), "{e}");
+}
+
+#[test]
+fn 安裝資料夾名稱不合格_存檔失敗() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("bad.dew.json");
+    let mut c = sample(&root);
+    c.folder_name = "a:b".into();
+    let e = c.save(&file).unwrap_err();
+    assert!(matches!(e, ConfigError::BadFolderName(_)), "{e}");
+    assert!(!file.exists());
+}
+
+#[test]
+fn 安裝資料夾名稱不合格_to_plan_失敗() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let mut c = sample(&root);
+    c.folder_name = "a:b".into();
+    let e = c.to_plan("1.0").unwrap_err();
+    assert!(matches!(e, ConfigError::BadFolderName(_)), "{e}");
+}

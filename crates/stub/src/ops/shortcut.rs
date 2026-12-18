@@ -91,37 +91,12 @@ pub fn sanitize_name(name: &str) -> String {
         })
         .collect();
     let mut out = replaced.trim().trim_end_matches(['.', ' ']).to_string();
-    if is_reserved(&out) {
+    if payload::is_reserved_name(&out) {
         // 加在第一個 `.` 前面：`LPT9.app` → `LPT9_.app`（裝置名稱看的是第一個點之前）。
         let at = out.find('.').unwrap_or(out.len());
         out.insert(at, '_');
     }
     out
-}
-
-/// Windows 保留的裝置名稱（CON、NUL、COM1、LPT1……，不分大小寫、不管副檔名）。
-/// 程式名稱剛好是這些的話，後面加 `_`，不然建出來的檔名會被當成裝置。
-fn is_reserved(name: &str) -> bool {
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end()
-        .to_ascii_uppercase();
-    if matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) {
-        return true;
-    }
-    let mut c = stem.chars();
-    let prefix: String = c.by_ref().take(3).collect();
-    let rest: String = c.collect();
-    matches!(prefix.as_str(), "COM" | "LPT")
-        && rest.chars().count() == 1
-        && rest
-            .chars()
-            .all(|d| d.is_ascii_digit() || matches!(d, '¹' | '²' | '³'))
 }
 
 fn wide(p: &Path) -> Vec<u16> {

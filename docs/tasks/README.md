@@ -154,7 +154,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 
 | # | 標題 | 危險區 | 建議模型 | 審查 | 狀態 |
 |---|---|---|---|---|---|
-| [069](m5/069-folder-name-rules.md) | 安裝資料夾名稱的規則只留在負載一份 | 是 | Sonnet | Opus | 待做 |
+| [069](m5/069-folder-name-rules.md) | 安裝資料夾名稱的規則只留在負載一份 | 是 | Sonnet | Opus | 完成 |
 | [070](m5/070-version-rules.md) | 版本號的比較搬到負載，打包時提示比不出新舊的版本號 | 否 | DeepSeek | Opus | 完成 |
 | [071](m5/071-packager-version-hint.md) | 打包工具在畫面上顯示版本號的提示 | 否 | DeepSeek | Opus＋使用者看實際視窗 | 待做（版面未定） |
 | [072](m5/072-journal-helpers.md) | 收掉日誌相關的重複小工具 | 是 | Sonnet | Opus | 待做 |

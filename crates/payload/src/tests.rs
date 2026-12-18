@@ -1022,3 +1022,72 @@ fn 破壞_有圖示的負載_逐_byte_改掉() {
         }
     }
 }
+
+// ---------- 安裝資料夾名稱的規則 ----------
+
+#[test]
+fn 資料夾名稱_各種原因() {
+    let long = "a".repeat(256);
+    let cases: [(&str, NameError); 11] = [
+        ("", NameError::Empty),
+        (".", NameError::DotOrDotDot),
+        ("..", NameError::DotOrDotDot),
+        ("Haze\u{e9}", NameError::NonAscii),
+        ("a\u{1}b", NameError::Control),
+        ("a:b", NameError::BadChar),
+        ("Haze.", NameError::Trailing),
+        ("Haze ", NameError::Trailing),
+        (long.as_str(), NameError::TooLong),
+        ("CON", NameError::Reserved),
+        ("conin$.txt", NameError::Reserved),
+    ];
+    for (name, want) in cases {
+        assert_eq!(check_folder_name(name), Err(want), "{name:?}");
+    }
+}
+
+#[test]
+fn 資料夾名稱_合格() {
+    for name in ["Haze", "Haze 2", "a\u{7f}b", "COM10", "LPT"] {
+        assert_eq!(check_folder_name(name), Ok(()), "{name:?}");
+    }
+}
+
+#[test]
+fn 保留名稱() {
+    for name in ["CON", "con.txt", "Com1", "COM\u{b9}", "LPT9.app", "CONOUT$"] {
+        assert!(is_reserved_name(name), "{name:?}");
+    }
+    for name in ["COM10", "CONSOLE", "LPT", "AUXX"] {
+        assert!(!is_reserved_name(name), "{name:?}");
+    }
+}
+
+#[test]
+fn 清單_撞名時的名稱跟安裝資料夾同名_拒絕() {
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.folder_name = "Haze".into();
+    m.conflict_folder_name = Some("haze".into());
+    match m.validate() {
+        Err(PayloadError::ManifestInvalid(msg)) => {
+            assert!(msg.contains("conflict_folder_name"), "{msg}");
+        }
+        other => panic!("應該拒絕，結果 {other:?}"),
+    }
+}
+
+#[test]
+fn 清單_路徑錯誤訊息不變() {
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.files.push(FileEntry {
+        path: "a/CON".into(),
+        size: 0,
+        crc32: 0,
+    });
+    match m.validate() {
+        Err(PayloadError::BadPath { reason, .. }) => {
+            assert_eq!(reason, "是 Windows 保留的名稱");
+        }
+        other => panic!("應該回傳 BadPath，結果 {other:?}"),
+    }
+}

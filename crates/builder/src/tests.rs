@@ -542,3 +542,20 @@ fn 版本資訊的長度欄位等於實際長度() {
     });
     assert_eq!(u16::from_le_bytes([v[0], v[1]]) as usize, v.len());
 }
+
+#[test]
+fn 從名稱取資料夾_保留名稱() {
+    assert_eq!(folder_from_name("CONIN$"), None);
+    assert_eq!(folder_from_name("con"), None);
+}
+
+#[test]
+fn 從名稱取資料夾_太長() {
+    assert_eq!(folder_from_name(&"a".repeat(300)), None);
+}
+
+#[test]
+fn 從名稱取資料夾_一般() {
+    assert_eq!(folder_from_name("Haze").as_deref(), Some("Haze"));
+    assert_eq!(folder_from_name("Haze: Pro").as_deref(), Some("Haze Pro"));
+}

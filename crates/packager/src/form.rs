@@ -4,12 +4,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use builder::{
-    BuildConfig, IconSource, IdError, Scan, folder_from_name, normalize_readable_id,
+    BuildConfig, IconSource, IdError, NameError, Scan, folder_from_name, normalize_readable_id,
     suggest_readable_id,
 };
-
-/// 撞名時的名稱長度上限（UTF-16 字元數，跟負載清單一樣算法）。
-const MAX_CONFLICT_NAME_LEN: usize = 255;
 
 /// 撞名時的名稱不合格的原因。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,7 +17,6 @@ pub enum ConflictError {
     Reserved,
     TooLong,
     SameAsFolder(String),
-    Rejected,
 }
 
 impl fmt::Display for ConflictError {
@@ -34,7 +30,6 @@ impl fmt::Display for ConflictError {
             Self::SameAsFolder(name) => {
                 write!(f, "不能與安裝資料夾「{name}」相同。")
             }
-            Self::Rejected => write!(f, "此名稱無法用作資料夾名稱。"),
         }
     }
 }
@@ -195,29 +190,20 @@ impl Form {
         if s.is_empty() {
             return None;
         }
-        if !s.is_ascii() {
-            return Some(ConflictError::NonAscii);
-        }
-        if s.chars()
-            .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c))
-        {
-            return Some(ConflictError::BadChar);
-        }
-        if s == "." || s == ".." || s.ends_with(' ') || s.ends_with('.') {
-            return Some(ConflictError::Trailing);
-        }
-        if is_reserved_name(s) {
-            return Some(ConflictError::Reserved);
-        }
-        if s.encode_utf16().count() > MAX_CONFLICT_NAME_LEN {
-            return Some(ConflictError::TooLong);
+        if let Err(e) = builder::check_folder_name(s) {
+            return Some(match e {
+                NameError::NonAscii => ConflictError::NonAscii,
+                NameError::Control | NameError::BadChar => ConflictError::BadChar,
+                NameError::Empty | NameError::DotOrDotDot | NameError::Trailing => {
+                    ConflictError::Trailing
+                }
+                NameError::Reserved => ConflictError::Reserved,
+                NameError::TooLong => ConflictError::TooLong,
+            });
         }
         let folder = self.folder_name();
         if s.eq_ignore_ascii_case(&folder) {
             return Some(ConflictError::SameAsFolder(folder));
-        }
-        if builder::check_folder_name(s).is_err() {
-            return Some(ConflictError::Rejected);
         }
         None
     }
@@ -261,25 +247,6 @@ impl Form {
 /// 從名稱自動算的安裝資料夾名；取不出來用 `App`。
 fn auto_folder(name: &str) -> String {
     folder_from_name(name).unwrap_or_else(|| "App".to_string())
-}
-
-/// CON、PRN、AUX、NUL、CONIN$、CONOUT$、COM0～9、LPT0～9（不分大小寫、不管副檔名）。
-fn is_reserved_name(c: &str) -> bool {
-    let stem = c.split('.').next().unwrap_or("").trim_end_matches(' ');
-    let stem = stem.to_ascii_uppercase();
-    if matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) {
-        return true;
-    }
-    let (Some(prefix), Some(rest)) = (stem.get(..3), stem.get(3..)) else {
-        return false;
-    };
-    let mut rest = rest.chars();
-    matches!(prefix, "COM" | "LPT")
-        && matches!(rest.next(), Some('0'..='9' | '¹' | '²' | '³'))
-        && rest.next().is_none()
 }
 
 fn guess_name(scan: &Scan, main: &str) -> String {
@@ -655,5 +622,25 @@ mod tests {
                 builder::check_folder_name(name).is_ok() && !name.eq_ignore_ascii_case(&folder);
             assert_eq!(form_ok, payload_ok, "{name:?}");
         }
+    }
+    #[test]
+    fn 撞名時的名稱_del_允許() {
+        let mut f = ready_form();
+        f.set_conflict("Haze\u{7f}");
+        assert_eq!(f.conflict_error(), None);
+    }
+
+    #[test]
+    fn 撞名時的名稱_點點() {
+        let mut f = ready_form();
+        f.set_conflict("..");
+        assert_eq!(f.conflict_error(), Some(ConflictError::Trailing));
+    }
+
+    #[test]
+    fn 撞名時的名稱_太長() {
+        let mut f = ready_form();
+        f.set_conflict(&"a".repeat(256));
+        assert_eq!(f.conflict_error(), Some(ConflictError::TooLong));
     }
 }
