@@ -9,7 +9,18 @@
 
 ## 要做什麼
 
-任務單 070 讓 `Form::version_warning()` 在版本號比不出新舊時回傳提示文字。本張單把這段提示顯示在打包工具的填資料頁上。
+任務單 070 新增了 `builder::version_warning`，它在版本號比不出新舊時回傳提示文字。本張單把這段提示顯示在打包工具的填資料頁上。
+
+本張單也要在 `crates/packager/src/form.rs` 的 `impl Form` 裡、`can_make` 之前新增下列方法，並由畫面呼叫它。這個方法原本屬於任務單 070，但畫面沒有呼叫它時 clippy 會失敗，所以移到本張單：
+
+```rust
+/// 版本號比不出新舊時的提示。不影響「製作安裝檔」能不能按。
+pub fn version_warning(&self) -> Option<&'static str> {
+    builder::version_warning(&self.version)
+}
+```
+
+`can_make` 不改。`form.rs` 的測試模組新增 `版本號比不出新舊_有提示但能製作`：其他欄位都合格、版本填 `"v1.2"` 時，`version_warning()` 是 `Some(_)`，`can_make()` 是 `true`。
 
 ### 還沒決定的事
 

@@ -1,4 +1,4 @@
-//! 版本號比較（ADR-0013 第 8 點）。
+//! 版本號比較（ADR-0013 第 8 點）。安裝檔判斷升級、降版，打包核心檢查版本號，都用這一份。
 
 /// `new` 跟 `installed` 比較的結果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +61,13 @@ pub fn compare(new: &str, installed: &str) -> VersionOrder {
             }
         }
     }
+}
+
+/// 這個版本號能不能拿來比新舊，也就是 [`compare`] 會不會因為它的格式回傳 `Unknown`。
+/// 頭尾的空白不算。
+pub fn is_comparable(version: &str) -> bool {
+    let v = version.trim();
+    split_version(v).is_some_and(|(body, _)| parse_body(body).is_some())
 }
 
 /// 用第一個 `-` 切成主體和後綴。
@@ -168,5 +175,34 @@ mod tests {
         assert_eq!(compare("nightly", "nightly"), VersionOrder::Same);
         assert_eq!(compare("nightly ", " nightly"), VersionOrder::Same);
         assert_eq!(compare("", ""), VersionOrder::Same);
+    }
+
+    #[test]
+    fn 能比較的版本號() {
+        for v in ["1", "1.2.3", " 1.2 ", "1.2.0-beta", "1.2.3.4.5.6.7.8"] {
+            assert!(is_comparable(v), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn 不能比較的版本號() {
+        for v in [
+            "",
+            "v1.2",
+            "2024 Spring",
+            "1..2",
+            "-beta",
+            "1.2.3.4.5.6.7.8.9",
+            "1.x",
+        ] {
+            assert!(!is_comparable(v), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn 能比較就不會因為格式得到_unknown() {
+        for v in ["1", "1.2.3", " 1.2 ", "1.2.0-beta", "1.2.3.4.5.6.7.8"] {
+            assert_ne!(compare(v, "1.0"), VersionOrder::Unknown, "{v:?}");
+        }
     }
 }

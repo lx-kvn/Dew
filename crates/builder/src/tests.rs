@@ -511,6 +511,27 @@ fn 撞名時的名稱帶進清單() {
 }
 
 #[test]
+fn 版本號提示() {
+    for v in ["1.2.0", "1.2.0-beta"] {
+        assert_eq!(version_warning(v), None, "{v:?}");
+    }
+}
+
+#[test]
+fn 版本號提示_比不出新舊() {
+    for v in ["v1.2", "2024 Spring"] {
+        assert_eq!(version_warning(v), Some(VERSION_NOT_COMPARABLE), "{v:?}");
+    }
+}
+
+#[test]
+fn 版本號提示_空的不算() {
+    for v in ["", "  "] {
+        assert_eq!(version_warning(v), None, "{v:?}");
+    }
+}
+
+#[test]
 fn 版本資訊的長度欄位等於實際長度() {
     let v = res::version_info(&res::ExeInfo {
         description: "DewTest 安裝工具".into(),

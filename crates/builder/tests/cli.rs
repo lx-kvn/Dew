@@ -228,6 +228,55 @@ const TINY_PNG: [u8; 70] = [
 ];
 
 #[test]
+fn build_版本號比不出新舊_警告但照樣打包() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+
+    let out = t.0.join("setup.exe");
+    let o = cli(&[
+        &"build",
+        &cfg,
+        &"--version",
+        &"v1.2",
+        &"-o",
+        &out,
+        &"--stub",
+        &stub(),
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(out.is_file());
+    assert!(
+        text(&o.stderr).contains("無法以此版本號比較新舊"),
+        "{}",
+        text(&o.stderr)
+    );
+}
+
+#[test]
+fn build_版本號正常_沒有警告() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+
+    let out = t.0.join("setup.exe");
+    let o = cli(&[
+        &"build",
+        &cfg,
+        &"--version",
+        &"1.2.0",
+        &"-o",
+        &out,
+        &"--stub",
+        &stub(),
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(!text(&o.stderr).contains("警告"), "{}", text(&o.stderr));
+}
+
+#[test]
 fn init_round_icon_打包出_256_的圓角圖示() {
     let t = TempDir::new();
     let src = make_source(&t.0);

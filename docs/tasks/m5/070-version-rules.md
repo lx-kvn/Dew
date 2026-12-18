@@ -1,6 +1,6 @@
 # 070：版本號的比較搬到負載，打包時提示比不出新舊的版本號
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：否
 - 建議模型：DeepSeek
 - 審查：Opus
@@ -82,18 +82,9 @@ if let Some(w) = builder::version_warning(&version) {
 
 不改結束代碼，打包成功仍然回傳 0。`init` 不需要修改，因為它不處理版本號。
 
-### 5. 打包工具：`crates/packager/src/form.rs`
+### 5. 打包工具
 
-在 `impl Form` 裡、`can_make` 之前新增：
-
-```rust
-/// 版本號比不出新舊時的提示。不影響「製作安裝檔」能不能按。
-pub fn version_warning(&self) -> Option<&'static str> {
-    builder::version_warning(&self.version)
-}
-```
-
-`can_make` 不改。
+打包工具的 `Form::version_warning` 移到任務單 071 一起做。原因是畫面還沒有呼叫它時，`cargo clippy -D warnings` 會把它當成沒有使用的程式而失敗（見「結果」一節）。
 
 ## 要改的檔案（不在這裡的不要碰）
 
@@ -105,7 +96,6 @@ pub fn version_warning(&self) -> Option<&'static str> {
 - `crates/builder/src/tests.rs`（新增測試）
 - `crates/builder/src/bin/dew-builder.rs`
 - `crates/builder/tests/cli.rs`（新增測試）
-- `crates/packager/src/form.rs`（含檔案內的測試）
 - `docs/tasks/m5/070-version-rules.md`（這張單，做完填「結果」一節）
 
 ## 做完長什麼樣子
@@ -139,12 +129,6 @@ pub fn version_warning(&self) -> Option<&'static str> {
 |---|---|---|
 | `build_版本號比不出新舊_警告但照樣打包` | `init` 之後以 `build <設定檔> --version v1.2 --stub <stub()>` 打包 | 結束代碼是 0，輸出的 exe 存在，標準錯誤輸出含有 `無法以此版本號比較新舊` |
 | `build_版本號正常_沒有警告` | 同上，但 `--version 1.2.0` | 結束代碼是 0，標準錯誤輸出不含 `警告` |
-
-`crates/packager/src/form.rs` 的測試模組：
-
-| 測試名稱 | 情境 | 預期 |
-|---|---|---|
-| `版本號比不出新舊_有提示但能製作` | 其他欄位都合格，版本填 `"v1.2"` | `version_warning()` 是 `Some(_)`，`can_make()` 是 `true` |
 
 ## 要跑的指令
 
@@ -181,4 +165,20 @@ stub 的測試約需 5 分鐘，不要平行執行。
 
 ## 結果
 
-（實作完成後填寫）
+- 已把 `crates/stub/src/version.rs` 的內容原封不動搬到 `crates/payload/src/version.rs`，模組注釋照單子修改，並在 `compare` 之後新增 `is_comparable`。`crates/payload/src/lib.rs` 加上 `pub mod version;`，`crates/stub/src/lib.rs` 的 `pub mod version;` 改成 `pub use payload::version;`，舊的 `crates/stub/src/version.rs` 已刪除。
+- `crates/builder/src/lib.rs` 新增 `VERSION_NOT_COMPARABLE` 和 `version_warning`。`crates/builder/src/bin/dew-builder.rs` 的 `build` 在決定好 `version` 之後、算出 `out` 之前把警告印到標準錯誤輸出，結束代碼和打包流程都不變。
+- `crates/packager/src/form.rs` 的 `impl Form` 新增 `version_warning`，`can_make` 沒有修改。審查時這部分已撤回，移到任務單 071。
+- 新增的測試如下。`crates/payload/src/version.rs` 新增 `能比較的版本號`、`不能比較的版本號`、`能比較就不會因為格式得到_unknown`。`crates/builder/src/tests.rs` 新增 `版本號提示`、`版本號提示_比不出新舊`、`版本號提示_空的不算`。`crates/builder/tests/cli.rs` 新增 `build_版本號比不出新舊_警告但照樣打包`、`build_版本號正常_沒有警告`。`crates/packager/src/form.rs` 新增 `版本號比不出新舊_有提示但能製作`。
+- `cargo fmt --check` 通過。
+- `cargo clippy --all-targets --locked -- -D warnings` 失敗。`packager` 的 `Dew` 二進位目標回報 `Form::version_warning` 沒有被使用（`dead_code`），因為 `view.rs` 還沒有呼叫它，而 `-D warnings` 把這個警告變成錯誤。任務單禁止加 `#[allow(...)]`，也禁止改 `view.rs` 和 `window.rs`，所以這裡沒有自行處理，留給 Opus 決定。審查時 Opus 撤回 `form.rs` 的修改，移到任務單 071，與畫面的呼叫一起加入。撤回後 clippy 通過。
+- `cargo test --locked --workspace --exclude stub` 通過。builder 的單元測試 66 個通過、1 個既有的需外部資料測試被忽略，builder 的 `cli` 整合測試 12 個通過，packager 70 個通過，payload 56 個通過，ui 7 個通過。
+- `cargo test --locked -p stub -- --test-threads=1` 通過。stub 的 lib 單元測試 299 個通過，`src/main.rs` 的單元測試 28 個通過，`imports` 整合測試 1 個通過，`roundtrip` 整合測試 6 個通過。
+- 沒有 commit。
+
+### 自行判斷的地方
+
+- 新增測試用迴圈逐一檢查多個輸入，沒有把每個輸入拆成獨立的斷言。
+- `crates/builder/tests/cli.rs` 的兩個新測試照檔案裡既有測試的寫法呼叫 `init`，沒有檢查 `init` 的輸出。
+- `crates/packager/src/form.rs` 的新測試重用檔案內既有的 `ready_form` 輔助函式，只把版本改成 `v1.2`。
+- 執行 `cargo fmt` 調整了 `crates/payload/src/lib.rs` 的模組宣告順序和兩個新測試的陣列排版；其他檔案沒有被格式化工具改動。
+

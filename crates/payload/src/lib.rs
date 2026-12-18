@@ -8,6 +8,7 @@ mod format;
 mod manifest;
 mod pe;
 mod read;
+pub mod version;
 mod write;
 
 pub use error::PayloadError;

@@ -222,6 +222,10 @@ fn build(mut a: Vec<String>) -> Result<(), Fail> {
         }
     };
 
+    if let Some(w) = builder::version_warning(&version) {
+        eprintln!("警告：{w}（版本號：{version}）");
+    }
+
     let out = match out_arg {
         Some(o) => absolute(&o)?,
         None => config_path
