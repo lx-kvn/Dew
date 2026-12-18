@@ -13,7 +13,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +104,59 @@ pub enum Op {
 }
 
 impl Op {
+    /// 所有種類在日誌裡的 `op` 名稱，順序與列舉的宣告順序相同。讀日誌時用來判斷一行是不是動作。
+    pub const NAMES: [&'static str; 7] = [
+        "create_dir",
+        "create_file",
+        "reg_create_key",
+        "reg_set_value",
+        "create_shortcut",
+        "replace_file",
+        "remove_file",
+    ];
+
+    /// 這一項之後，日誌認為這個檔案路徑上應該是什麼內容。
+    ///
+    /// - `create_file`、`replace_file`：`Some((path, Some((size, crc32))))`，內容是新寫的檔案。
+    /// - `remove_file`：`Some((path, None))`，檔案已經被搬走。
+    /// - `create_dir`、`create_shortcut`、`reg_create_key`、`reg_set_value`：`None`。
+    ///   捷徑沒有記錄大小和 CRC32，所以不算。
+    pub fn file_content(&self) -> Option<(&Path, Option<(u64, u32)>)> {
+        match self {
+            Op::CreateFile { path, size, crc32 }
+            | Op::ReplaceFile {
+                path, size, crc32, ..
+            } => Some((path.as_path(), Some((*size, *crc32)))),
+            Op::RemoveFile { path, .. } => Some((path.as_path(), None)),
+            Op::CreateDir { .. }
+            | Op::RegCreateKey { .. }
+            | Op::RegSetValue { .. }
+            | Op::CreateShortcut { .. } => None,
+        }
+    }
+
+    /// 這一項寫進去的檔案和它的大小、CRC32：`create_file`、`replace_file` 才有，其他都是 `None`。
+    pub fn written(&self) -> Option<(&Path, u64, u32)> {
+        match self.file_content() {
+            Some((path, Some((size, crc32)))) => Some((path, size, crc32)),
+            Some((_, None)) | None => None,
+        }
+    }
+
+    /// 這一項把原本的檔案搬到哪裡：`replace_file`、`remove_file` 回傳 `Some((path, backup))`，其他都是 `None`。
+    pub fn moved_aside(&self) -> Option<(&Path, &Path)> {
+        match self {
+            Op::ReplaceFile { path, backup, .. } | Op::RemoveFile { path, backup } => {
+                Some((path.as_path(), backup.as_path()))
+            }
+            Op::CreateDir { .. }
+            | Op::CreateFile { .. }
+            | Op::RegCreateKey { .. }
+            | Op::RegSetValue { .. }
+            | Op::CreateShortcut { .. } => None,
+        }
+    }
+
     /// 日誌裡的 `op` 名稱。
     pub fn name(&self) -> &'static str {
         match self {

@@ -1,6 +1,6 @@
 # 074：日誌項目種類共用的問題由 `Op` 回答
 
-- 狀態：待做
+- 狀態：完成
 - 危險區：是
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查，並在本機跑三個自動檢查
@@ -217,4 +217,35 @@ stub 的測試約需 5 到 7 分鐘，不要平行執行。
 
 ## 結果
 
-（實作完成後填寫）
+### 改了哪些地方
+
+- `journal/mod.rs`：新增 `Op::NAMES`、`file_content`、`written`、`moved_aside`。三個方法的 `match` 都窮舉七種項目，沒有使用 `_`。`written` 以 `file_content` 實作，內層的 `match` 也窮舉。匯入改為 `use std::path::{Path, PathBuf}`。
+- `journal/read.rs`：名稱清單改為 `name if Op::NAMES.contains(&name)`。
+- `ops/files.rs`：`Recorded::from_runs` 改用 `op.file_content()`。
+- `uninstall.rs`：`files_to_check` 與整理 `kept_files`、`kept_dirs` 的迴圈改用 `Op::written`。
+- `install/finish.rs`：`finish` 第 1 步與 `should_keep` 改用 `Op::moved_aside`。
+- `journal/tests.rs`：新增 `名稱清單_涵蓋每一種`、`名稱清單_與日誌裡寫的一樣`、`檔案內容_每一種`、`寫入的檔案_每一種`、`搬走的檔案_每一種`。
+
+### 四個指令的結果
+
+- `cargo fmt --check`：通過。
+- `cargo clippy --all-targets --locked -- -D warnings`：通過，沒有警告。
+- `cargo test --locked --workspace --exclude stub`：全部通過，沒有失敗。
+- `cargo test --locked -p stub -- --test-threads=1`：stub 主要測試 320 個通過，0 個失敗。其餘測試目標也都通過。
+
+### 型別調整
+
+- `Job` 的 `path`、`backup` 原本就是 `&Path`，不需要調整。
+- `uninstall` 裡的 `push` 參數由 `&PathBuf` 改為 `&Path`，內部改為 `list.iter().any(|x| x == p)` 與 `list.push(p.to_path_buf())`。`push(&mut kept_dirs, &first.install_dir)` 可以直接編譯。
+- `files_to_check` 改為 `files.iter().any(|f| f == path)` 與 `files.push(path.to_path_buf())`。
+
+### 自己判斷的地方
+
+- 單子允許省略 `名稱清單_讀得回來`。既有測試 `來回_每種_op` 已經把 `every_op` 全部寫入日誌、讀回並比對，所以只在 `tests.rs` 留下一行注釋說明，沒有新增測試。
+- 新測試需要一個絕對路徑給 `every_op`，所以以 `cfg!(windows)` 選擇 `C:\x` 或 `/x`。這些路徑只用來比對，不會碰檔案系統。
+- `file_content` 的回傳型別在 `match` 分支內使用 `path.as_path()`，以符合 `&Path`。
+- 執行 `cargo fmt` 後，格式只套用在本張單改過的檔案。
+
+### 審查
+
+Opus 逐行審查了 diff，並在本機重跑四個指令，全部通過（stub 本體 320 個測試）。`Recorded::from_runs` 仍然把 `remove_file` 記成 `None`、不記捷徑。`finish` 第 1 步處理的項目、順序與 `gate` 的計數不變。`kept_files`、`kept_dirs` 與 `files_to_check` 的內容和順序不變。三個新方法的 `match` 都是窮舉。省略 `名稱清單_讀得回來` 的理由成立，既有的 `來回_每種_op` 已經涵蓋寫入後讀回。

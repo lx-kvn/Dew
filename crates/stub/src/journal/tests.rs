@@ -778,3 +778,92 @@ fn 未完成_全部都回滾完() {
 fn 未完成_空的() {
     assert!(!is_finished(&[]));
 }
+
+#[test]
+fn 名稱清單_涵蓋每一種() {
+    let dir = Path::new(if cfg!(windows) { r"C:\x" } else { "/x" });
+    let mut seen: Vec<&str> = Vec::new();
+    for op in every_op(dir) {
+        assert!(Op::NAMES.contains(&op.name()), "{}", op.name());
+        if !seen.contains(&op.name()) {
+            seen.push(op.name());
+        }
+    }
+    assert_eq!(seen.len(), 7);
+    let mut a = seen.clone();
+    let mut b = Op::NAMES.to_vec();
+    a.sort_unstable();
+    b.sort_unstable();
+    assert_eq!(a, b);
+}
+
+#[test]
+fn 名稱清單_與日誌裡寫的一樣() {
+    let dir = Path::new(if cfg!(windows) { r"C:\x" } else { "/x" });
+    for op in every_op(dir) {
+        let v = serde_json::to_value(&op).unwrap();
+        assert_eq!(v["op"].as_str().unwrap(), op.name());
+    }
+}
+
+// 「名稱清單_讀得回來」：既有的 `來回_每種_op` 已經把 `every_op` 全部寫進日誌再讀回來比對，所以不重複。
+
+#[test]
+fn 檔案內容_每一種() {
+    let dir = Path::new(if cfg!(windows) { r"C:\x" } else { "/x" });
+    for op in every_op(dir) {
+        let got = op.file_content();
+        match &op {
+            Op::CreateFile { path, size, crc32 }
+            | Op::ReplaceFile {
+                path, size, crc32, ..
+            } => {
+                assert_eq!(got, Some((path.as_path(), Some((*size, *crc32)))));
+            }
+            Op::RemoveFile { path, .. } => assert_eq!(got, Some((path.as_path(), None))),
+            Op::CreateDir { .. }
+            | Op::RegCreateKey { .. }
+            | Op::RegSetValue { .. }
+            | Op::CreateShortcut { .. } => assert_eq!(got, None),
+        }
+    }
+}
+
+#[test]
+fn 寫入的檔案_每一種() {
+    let dir = Path::new(if cfg!(windows) { r"C:\x" } else { "/x" });
+    for op in every_op(dir) {
+        let got = op.written();
+        match &op {
+            Op::CreateFile { path, size, crc32 }
+            | Op::ReplaceFile {
+                path, size, crc32, ..
+            } => {
+                assert_eq!(got, Some((path.as_path(), *size, *crc32)));
+            }
+            Op::RemoveFile { .. }
+            | Op::CreateDir { .. }
+            | Op::RegCreateKey { .. }
+            | Op::RegSetValue { .. }
+            | Op::CreateShortcut { .. } => assert_eq!(got, None),
+        }
+    }
+}
+
+#[test]
+fn 搬走的檔案_每一種() {
+    let dir = Path::new(if cfg!(windows) { r"C:\x" } else { "/x" });
+    for op in every_op(dir) {
+        let got = op.moved_aside();
+        match &op {
+            Op::ReplaceFile { path, backup, .. } | Op::RemoveFile { path, backup } => {
+                assert_eq!(got, Some((path.as_path(), backup.as_path())));
+            }
+            Op::CreateDir { .. }
+            | Op::CreateFile { .. }
+            | Op::RegCreateKey { .. }
+            | Op::RegSetValue { .. }
+            | Op::CreateShortcut { .. } => assert_eq!(got, None),
+        }
+    }
+}

@@ -246,18 +246,23 @@ fn uninstall_with(
     let mut kept_files = Vec::new();
     let mut kept_dirs = Vec::new();
     // 好幾段都記了同一個檔案的話（後面的段取代前面的），留下時每一段都會回報一次：只列一次。
-    let push = |list: &mut Vec<PathBuf>, p: &PathBuf| {
-        if !list.contains(p) {
-            list.push(p.clone());
+    let push = |list: &mut Vec<PathBuf>, p: &Path| {
+        if !list.iter().any(|x| x == p) {
+            list.push(p.to_path_buf());
         }
     };
     for item in &report.items {
-        match (&item.op, &item.outcome) {
-            (
-                Op::CreateFile { path, .. } | Op::ReplaceFile { path, .. },
-                Outcome::Kept(Why::Modified),
-            ) => push(&mut kept_files, path),
-            (Op::CreateDir { path }, Outcome::Kept(Why::NotEmpty)) => push(&mut kept_dirs, path),
+        match &item.outcome {
+            Outcome::Kept(Why::Modified) => {
+                if let Some((path, _, _)) = item.op.written() {
+                    push(&mut kept_files, path);
+                }
+            }
+            Outcome::Kept(Why::NotEmpty) => {
+                if let Op::CreateDir { path } = &item.op {
+                    push(&mut kept_dirs, path);
+                }
+            }
             _ => {}
         }
     }
@@ -335,11 +340,11 @@ fn split(runs: &[Run], roots: &AllowedRoots) -> (Vec<Run>, Vec<Run>) {
 fn files_to_check(runs: &[Run]) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = Vec::new();
     for op in runs.iter().flat_map(|r| &r.ops) {
-        if let Op::CreateFile { path, .. } | Op::ReplaceFile { path, .. } = op
-            && !files.contains(path)
+        if let Some((path, _, _)) = op.written()
+            && !files.iter().any(|f| f == path)
             && fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
         {
-            files.push(path.clone());
+            files.push(path.to_path_buf());
         }
     }
     files

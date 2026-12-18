@@ -199,13 +199,8 @@ impl Recorded {
         let mut r = Recorded::default();
         for run in runs {
             for op in &run.ops {
-                match op {
-                    Op::CreateFile { path, size, crc32 }
-                    | Op::ReplaceFile {
-                        path, size, crc32, ..
-                    } => r.set(path, Some((*size, *crc32))),
-                    Op::RemoveFile { path, .. } => r.set(path, None),
-                    _ => {}
+                if let Some((path, content)) = op.file_content() {
+                    r.set(path, content);
                 }
             }
         }

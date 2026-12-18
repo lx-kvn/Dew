@@ -200,8 +200,7 @@ fn interpret(value: Value, line_no: usize) -> Result<Line, JournalError> {
         }
         "run_commit" => Body::Commit,
         "abort" => Body::Abort,
-        "create_dir" | "create_file" | "reg_create_key" | "reg_set_value" | "create_shortcut"
-        | "replace_file" | "remove_file" => {
+        name if Op::NAMES.contains(&name) => {
             let o: Op = serde_json::from_value(Value::Object(map)).map_err(bad_fields)?;
             o.check().map_err(|r| corrupt(r.into()))?;
             Body::Action(o)

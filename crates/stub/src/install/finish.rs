@@ -103,8 +103,7 @@ pub(super) fn finish(
             .checked_sub(1)
             .map(|i| valid[i].begin.app_version.as_str());
         for op in &run.ops {
-            let (Op::ReplaceFile { path, backup, .. } | Op::RemoveFile { path, backup }) = op
-            else {
+            let Some((path, backup)) = op.moved_aside() else {
                 continue;
             };
             let job = Job {
@@ -221,7 +220,7 @@ pub(super) fn should_keep(
     before: &Recorded,
     roots: &AllowedRoots,
 ) -> io::Result<bool> {
-    let (Op::ReplaceFile { path, .. } | Op::RemoveFile { path, .. }) = op else {
+    let Some((path, _)) = op.moved_aside() else {
         return Err(io::Error::other("不是備份的項目"));
     };
     if roots.check_in_uninstall_dir(path).is_ok() {
