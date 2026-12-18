@@ -63,6 +63,8 @@ const GRACE_BAR: f32 = 0.25;
 const UNDO_LABEL: &str = "復原";
 /// 「復原」按鈕的位置：進度條（y 328～332）下方
 const UNDO_TOP: f32 = 352.0;
+/// 完成頁最多有三個按鈕，另外兩個加間距約 270，視窗寬 600、左右各留 32 後剩 536，所以主要按鈕最多約 240。
+const OPEN_BTN_MAX_W: f32 = 240.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
@@ -391,6 +393,17 @@ impl App {
         self.focus = None;
     }
 
+    /// 完成頁主要按鈕的文字。程式名稱放得下時寫「開啟「名稱」」，否則寫「開啟應用程式」。
+    fn open_label(&self) -> String {
+        let label = format!("開啟「{}」", self.s.name);
+        let w = measure(&self.dw, &label, &self.fonts.button, 300.0).0 + 48.0;
+        if w <= OPEN_BTN_MAX_W {
+            label
+        } else {
+            "開啟應用程式".to_string()
+        }
+    }
+
     fn info_for(&self, outcome: &Outcome) -> Info {
         let n = &self.s.name;
         // 文字原則：標題只講結果，內文只放能幫上忙的資訊；按鈕用動詞；
@@ -420,7 +433,7 @@ impl App {
                     buttons.push(btn("在檔案總管中顯示", Act::OpenFolder, false));
                 }
                 buttons.push(btn("關閉", Act::Done, false));
-                buttons.push(btn("開啟", Act::OpenApp, true));
+                buttons.push(btn(&self.open_label(), Act::OpenApp, true));
                 Info::new(Glyph::Check, title, msg, kept.clone(), buttons)
             }
             Outcome::InstallRolledBack(cause) => Info::new(
@@ -2529,7 +2542,10 @@ mod grace_tests {
                 .collect();
             assert_eq!(
                 buttons,
-                vec![("關閉", Act::Done, false), ("開啟", Act::OpenApp, true),]
+                vec![
+                    ("關閉", Act::Done, false),
+                    ("開啟「Haze」", Act::OpenApp, true),
+                ]
             );
         }
     }
@@ -2554,7 +2570,7 @@ mod grace_tests {
         assert!(i.lines.is_empty());
         assert_eq!(i.buttons.len(), 2);
         assert_eq!(i.buttons[0].label, "關閉");
-        assert_eq!(i.buttons[1].label, "開啟");
+        assert_eq!(i.buttons[1].label, "開啟「Haze」");
         assert!(i.buttons[1].primary);
     }
 
@@ -2584,9 +2600,45 @@ mod grace_tests {
             vec![
                 ("在檔案總管中顯示", Act::OpenFolder, false),
                 ("關閉", Act::Done, false),
-                ("開啟", Act::OpenApp, true),
+                ("開啟「Haze」", Act::OpenApp, true),
             ]
         );
+    }
+
+    #[test]
+    fn 開啟按鈕_名稱短時寫出名稱() {
+        let a = app_with(InstallKind::Fresh, "0.2.0", None);
+        assert_eq!(a.open_label(), "開啟「Haze」");
+    }
+
+    #[test]
+    fn 開啟按鈕_名稱太長時用固定文字() {
+        let mut a = app_with(InstallKind::Fresh, "0.2.0", None);
+        a.s.name = "Haze Professional Edition for Workgroups".into();
+        assert_eq!(a.open_label(), "開啟應用程式");
+    }
+
+    #[test]
+    fn 開啟按鈕_三個按鈕都在視窗內() {
+        let mut a = app_with(
+            InstallKind::Upgrade {
+                from: "0.2.0".into(),
+            },
+            "0.3.0",
+            None,
+        );
+        a.s.name = "DewTest Upgrade".into();
+        let i = a.info_for(&Outcome::Installed {
+            kept: vec!["a.txt".to_string()],
+            left_behind: false,
+        });
+        assert_eq!(i.buttons.len(), 3);
+        let l = a.info_layout(&i);
+        assert_eq!(l.buttons.len(), 3);
+        let left = l.buttons.iter().map(|r| r.left).fold(f32::MAX, f32::min);
+        let right = l.buttons.iter().map(|r| r.right).fold(f32::MIN, f32::max);
+        assert!(left >= 32.0, "left = {left}");
+        assert!(right <= W - 32.0, "right = {right}");
     }
 
     #[test]
@@ -2611,7 +2663,7 @@ mod grace_tests {
         assert_eq!(i.buttons.len(), 3);
         assert_eq!(i.buttons[0].label, "在檔案總管中顯示");
         assert_eq!(i.buttons[1].label, "關閉");
-        assert_eq!(i.buttons[2].label, "開啟");
+        assert_eq!(i.buttons[2].label, "開啟「Haze」");
         assert!(i.buttons[2].primary);
     }
 

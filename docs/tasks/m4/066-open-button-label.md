@@ -2,7 +2,7 @@
 
 - 狀態：待做
 - 危險區：否（只改按鈕文字）
-- 建議模型：DeepSeek V4.1 Flash（OpenCode 的 `build`）
+- 建議模型：DeepSeek V4.1 Flash（OpenCode 的 `build`）。DeepSeek 執行 24 分鐘沒有任何進展，所以改由 Sonnet 實作。
 - 審查：Opus 審查 diff 和截圖
 - 依賴：065
 - 相關：任務單 062、063
@@ -79,3 +79,13 @@ cargo run --release --example ui_shots -p stub -- ../實驗/066-輸出/stub
 - 不要加 `#[allow(...)]`。
 - 不要 commit。
 - 單子沒有寫到、需要自行判斷的地方，在回報中逐項列出，不可以默默決定。
+
+## 結果
+
+程式由 Sonnet 實作，Opus 審查 diff 與截圖 30（深色）。五個指令全部通過，截圖輸出到 `../實驗/066-輸出/stub`。
+
+實作的模型回報了下列自行判斷的地方，Opus 都同意：
+
+1. 原有的測試中斷言「開啟」的地方共有四處，單子只寫了三處。`完成頁_兩者都有` 也一併修改。
+2. 第三個新測試使用 `InstallKind::Upgrade`，保留的檔案清單只有一個檔案，`left_behind` 是 `false`，所以完成頁有三個按鈕。
+3. 第三個新測試呼叫的排版函式是 `App::info_layout`。

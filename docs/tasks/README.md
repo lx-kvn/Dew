@@ -139,7 +139,7 @@
 | [062](m4/062-upgrade-screens.md) | 畫面：升級、重新安裝、降版警告、撞名 | 否 | DeepSeek | Opus＋使用者看實際視窗 | 完成 |
 | [064](m4/064-upgrade-shortcut.md) | 升級時更新開始功能表捷徑 | 是 | Sonnet | Opus | 完成 |
 | [065](m4/065-color-tokens.md) | 顏色改為依用途分組，並符合對比標準 | 否 | DeepSeek | Opus＋使用者看截圖 | 完成 |
-| [066](m4/066-open-button-label.md) | 完成頁的「開啟」按鈕寫出程式名稱 | 否 | DeepSeek | Opus＋使用者看截圖 | 待做 |
+| [066](m4/066-open-button-label.md) | 完成頁的「開啟」按鈕寫出程式名稱 | 否 | Sonnet | Opus＋使用者看截圖 | 完成 |
 | [063](m4/063-m4-acceptance.md) | M4 驗收 | 否 | Opus | 使用者手動裝拆 | 待做 |
 
 M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet 的單改給 OpenCode 的 `build`（DeepSeek V4.1 Flash，免費）跑，做完由 Opus 看 diff、跑三個檢查再 commit（2026-12-15 使用者決定）。2026-12-16 起 Opus 只審查不寫程式，危險區的單由 Claude Code 的 Sonnet 小幫手實作，Opus 逐行審查；換到 OpenCode 時要 `review` 審。
