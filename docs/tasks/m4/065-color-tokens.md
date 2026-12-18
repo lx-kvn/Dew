@@ -1,6 +1,6 @@
 # 065：顏色改為依用途分組，並符合對比標準
 
-- 狀態：完成（commit 見 `docs/tasks/README.md`）
+- 狀態：完成（a9549f1）
 - 危險區：否（只改顏色）
 - 建議模型：DeepSeek V4.1 Flash（OpenCode 的 `build`）
 - 審查：Opus 審查 diff 和截圖
