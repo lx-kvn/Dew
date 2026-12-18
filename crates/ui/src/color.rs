@@ -71,7 +71,7 @@ pub const LIGHT: Theme = Theme {
     success: hex(0x2e9e4a, 1.0),
     success_text: hex(0x1e7f37, 1.0),
     warning: hex(0xdd6e00, 1.0),
-    warning_text: hex(0xb25000, 1.0),
+    warning_text: hex(0x9e6400, 1.0),
     danger: hex(0xd70015, 1.0),
     danger_text: hex(0xd70015, 1.0),
     neutral: hex(0x6e6e73, 1.0),
