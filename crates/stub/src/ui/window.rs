@@ -649,6 +649,7 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
                     Action::Cancel => work.cancel(),
                     Action::OpenApp => work.open_app(),
                     Action::ShowFolder => work.show_folder(),
+                    Action::UseProposed => work.use_proposed(),
                 }
             }
             if quit {

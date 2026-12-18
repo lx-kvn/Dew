@@ -36,7 +36,10 @@ use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW, 
 use windows::core::{HSTRING, PCWSTR, w};
 
 use stub::env::Env;
-use stub::install::{self, Check, InstallError, InstallReport, Progress, TEST_REG_PREFIX};
+use stub::install::{
+    self, Check, Conflict, InstallError, InstallReport, Kind as CheckKind, Progress,
+    TEST_REG_PREFIX,
+};
 use stub::journal::{self, Op};
 use stub::ops::registry;
 use stub::product::PRODUCT_NAME;
@@ -44,10 +47,12 @@ use stub::role::{self, Role};
 use stub::roots::AllowedRoots;
 use stub::self_delete::{self, ARG_FROM, ARG_PARENT};
 use stub::ui::{
-    self, AppIcon, Cause, Mode as UiMode, Notifier, Outcome as UiOutcome, Screen, Worker,
+    self, AppIcon, Cause, ConflictPrompt, InstallKind, Mode as UiMode, Notifier,
+    Outcome as UiOutcome, Screen, Worker,
 };
 use stub::undo::{Outcome, Report};
 use stub::uninstall::{self, UninstallError, UninstallReport};
+use stub::version::VersionOrder;
 
 /// 暫存那份的最後一行，整合測試靠這行知道它做完了。
 const COPY_DONE: &str = "暫存那份結束";
@@ -380,20 +385,59 @@ fn check_error_text(e: &InstallError) -> String {
     format!("{lead}\n\n{e}")
 }
 
-/// 畫面上要顯示的資料：已經裝過就直接顯示「已安裝」頁。
+/// 核心的安裝種類對到畫面的種類。第二個值是 `true` 時要顯示「已安裝」頁並擋下來
+/// （只有 `CheckKind::Unrecognized`）。`Reinstall` 沒有帶版本，所以另外收已安裝的版本。
+fn ui_kind(
+    kind: &CheckKind,
+    order: Option<VersionOrder>,
+    installed_version: &str,
+) -> (InstallKind, bool) {
+    match kind {
+        CheckKind::Fresh => (InstallKind::Fresh, false),
+        CheckKind::Upgrade { from } if order == Some(VersionOrder::Unknown) => {
+            (InstallKind::Unordered { from: from.clone() }, false)
+        }
+        CheckKind::Upgrade { from } => (InstallKind::Upgrade { from: from.clone() }, false),
+        CheckKind::Reinstall => (
+            InstallKind::Reinstall {
+                from: installed_version.to_string(),
+            },
+            false,
+        ),
+        CheckKind::Downgrade { from } => (InstallKind::Downgrade { from: from.clone() }, false),
+        CheckKind::Unrecognized => (InstallKind::Fresh, true),
+    }
+}
+
+/// 撞名的資訊轉成畫面要顯示的字。資料夾名稱取路徑的最後一段（`file_name`）。
+fn conflict_prompt(c: &Conflict) -> ConflictPrompt {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    ConflictPrompt {
+        existing: name(&c.existing).unwrap_or_default(),
+        proposed: c.proposed.as_deref().and_then(name),
+        proposed_path: c.proposed.as_ref().map(|p| p.display().to_string()),
+    }
+}
+
+/// 畫面上要顯示的資料：認不得的安裝才直接顯示「已安裝」頁。
 fn screen_for(check: &Check) -> Screen {
     let m = &check.manifest;
+    let version = check
+        .installed
+        .as_ref()
+        .and_then(|i| i.version.clone())
+        .unwrap_or_else(|| m.app_version.clone());
+    let (kind, already_installed) = ui_kind(&check.kind, check.version_order, &version);
     Screen {
         mode: UiMode::Install,
         name: m.app_name.clone(),
-        version: check
-            .installed
-            .as_ref()
-            .and_then(|i| i.version.clone())
-            .unwrap_or_else(|| m.app_version.clone()),
+        version,
         install_path: check.install_dir.display().to_string(),
         icon: m.icon_png.clone().map_or(AppIcon::Stock, AppIcon::Png),
-        already_installed: check.installed.is_some(),
+        already_installed,
+        kind,
+        new_version: m.app_version.clone(),
+        conflict: check.conflict.as_ref().map(conflict_prompt),
     }
 }
 
@@ -421,11 +465,12 @@ fn run_install_ui(env: &Env, exe: &Path, say: &mut dyn FnMut(&str)) -> u8 {
         env: env.clone(),
         exe: exe.to_path_buf(),
         install_dir: check.install_dir.clone(),
+        proposed: check.conflict.as_ref().and_then(|c| c.proposed.clone()),
         cancel: Arc::new(AtomicBool::new(false)),
         main_exe: Arc::new(Mutex::new(None)),
     };
     match ui::run(screen_for(&check), worker) {
-        Ok(Some(UiOutcome::Installed)) => {
+        Ok(Some(UiOutcome::Installed { .. })) => {
             say("成功");
             0
         }
@@ -446,6 +491,8 @@ struct InstallWorker {
     env: Env,
     exe: PathBuf,
     install_dir: PathBuf,
+    /// 撞名時可以改裝的位置（`check.conflict` 的 `proposed`）。
+    proposed: Option<PathBuf>,
     /// 畫面按關閉時設起來，核心會停下來並還原。
     cancel: Arc<AtomicBool>,
     /// 裝好後主程式的位置，給「開啟」用。
@@ -486,6 +533,12 @@ impl Worker for InstallWorker {
         self.cancel.store(true, Ordering::Release);
     }
 
+    fn use_proposed(&mut self) {
+        if let Some(p) = &self.proposed {
+            self.install_dir = p.clone();
+        }
+    }
+
     fn open_app(&mut self) {
         let Some(path) = self.main_exe.lock().ok().and_then(|p| p.clone()) else {
             return;
@@ -502,6 +555,20 @@ impl Worker for InstallWorker {
             );
         }
     }
+
+    fn show_folder(&mut self) {
+        // SAFETY: 字串在呼叫期間都活著；沒有擁有者視窗。
+        unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &HSTRING::from(self.install_dir.as_os_str()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
 }
 
 /// 安裝核心的結果對到畫面的結果。第二個是裝好後的主程式位置。
@@ -510,7 +577,15 @@ fn outcome_of(
     install_dir: &Path,
 ) -> (UiOutcome, Option<PathBuf>) {
     let report = match result {
-        Ok(r) => return (UiOutcome::Installed, Some(r.main_exe)),
+        Ok(r) => {
+            let kept = r
+                .kept_beside
+                .iter()
+                .map(|p| shown(p, &r.install_dir))
+                .collect();
+            let left_behind = !r.left_behind.is_empty();
+            return (UiOutcome::Installed { kept, left_behind }, Some(r.main_exe));
+        }
         Err(e) => e,
     };
     let outcome = match report {
@@ -792,6 +867,9 @@ fn uninstall_screen(env: &Env, journal_path: &Path) -> Result<Screen, String> {
         install_path: dir.display().to_string(),
         icon,
         already_installed: false,
+        kind: InstallKind::Fresh,
+        new_version: run.begin.app_version.clone(),
+        conflict: None,
     })
 }
 
@@ -1294,8 +1372,127 @@ mod tests {
             warnings: vec![],
         };
         let (o, exe) = outcome_of(Ok(report), Path::new(r"C:\t\Foo"));
-        assert_eq!(o, UiOutcome::Installed);
+        assert_eq!(
+            o,
+            UiOutcome::Installed {
+                kept: vec![],
+                left_behind: false
+            }
+        );
         assert_eq!(exe, Some(PathBuf::from(r"C:\t\Foo\a.exe")));
+    }
+
+    #[test]
+    fn 成功回報保留的檔案和暫存檔() {
+        let report = InstallReport {
+            install_dir: PathBuf::from(r"C:\t\Foo"),
+            main_exe: PathBuf::from(r"C:\t\Foo\a.exe"),
+            shortcut: PathBuf::from(r"C:\t\s.lnk"),
+            files: 1,
+            bytes: 1,
+            previous_cleanup: None,
+            kept_beside: vec![PathBuf::from(r"C:\t\Foo\sub\a (1.0).txt")],
+            left_behind: vec![PathBuf::from(r"C:\t\Foo\backup\x")],
+            warnings: vec![],
+        };
+        let (o, exe) = outcome_of(Ok(report), Path::new(r"C:\t\Foo"));
+        assert_eq!(
+            o,
+            UiOutcome::Installed {
+                kept: vec![r"sub\a (1.0).txt".into()],
+                left_behind: true
+            }
+        );
+        assert_eq!(exe, Some(PathBuf::from(r"C:\t\Foo\a.exe")));
+    }
+
+    #[test]
+    fn 種類對應_第一次安裝() {
+        assert_eq!(
+            ui_kind(&CheckKind::Fresh, None, "0.2.0"),
+            (InstallKind::Fresh, false)
+        );
+    }
+
+    #[test]
+    fn 種類對應_升級() {
+        assert_eq!(
+            ui_kind(
+                &CheckKind::Upgrade { from: "1.0".into() },
+                Some(VersionOrder::Newer),
+                "0.2.0"
+            ),
+            (InstallKind::Upgrade { from: "1.0".into() }, false)
+        );
+    }
+
+    #[test]
+    fn 種類對應_比不出新舊() {
+        assert_eq!(
+            ui_kind(
+                &CheckKind::Upgrade { from: "1.0".into() },
+                Some(VersionOrder::Unknown),
+                "1.0"
+            ),
+            (InstallKind::Unordered { from: "1.0".into() }, false)
+        );
+    }
+
+    #[test]
+    fn 種類對應_重新安裝() {
+        assert_eq!(
+            ui_kind(&CheckKind::Reinstall, None, "0.2.0"),
+            (
+                InstallKind::Reinstall {
+                    from: "0.2.0".into()
+                },
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn 種類對應_降版() {
+        assert_eq!(
+            ui_kind(
+                &CheckKind::Downgrade { from: "1.1".into() },
+                Some(VersionOrder::Older),
+                "1.1"
+            ),
+            (InstallKind::Downgrade { from: "1.1".into() }, false)
+        );
+    }
+
+    #[test]
+    fn 種類對應_認不得的擋下來() {
+        assert_eq!(
+            ui_kind(&CheckKind::Unrecognized, None, "0.2.0"),
+            (InstallKind::Fresh, true)
+        );
+    }
+
+    #[test]
+    fn 撞名資訊取資料夾名稱() {
+        let c = Conflict {
+            existing: PathBuf::from(r"C:\t\Programs\Haze"),
+            proposed: Some(PathBuf::from(r"C:\t\Programs\Haze 2")),
+        };
+        let p = conflict_prompt(&c);
+        assert_eq!(p.existing, "Haze");
+        assert_eq!(p.proposed.as_deref(), Some("Haze 2"));
+        assert_eq!(p.proposed_path.as_deref(), Some(r"C:\t\Programs\Haze 2"));
+    }
+
+    #[test]
+    fn 撞名資訊_沒有名稱可用() {
+        let c = Conflict {
+            existing: PathBuf::from(r"C:\t\Programs\Haze"),
+            proposed: None,
+        };
+        let p = conflict_prompt(&c);
+        assert_eq!(p.existing, "Haze");
+        assert_eq!(p.proposed, None);
+        assert_eq!(p.proposed_path, None);
     }
 
     #[test]

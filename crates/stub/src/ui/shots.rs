@@ -31,6 +31,8 @@ pub enum Scene {
     Result(Outcome),
     /// 結果頁，用鍵盤把焦點移到第一個按鈕
     ResultKeyboard(Outcome),
+    /// 撞名時的頁面（詢問頁，或找不到可用名稱時無法安裝的頁面）
+    Conflict,
 }
 
 /// 畫截圖用的工具組。建好之後可以拍很多張。
@@ -98,6 +100,7 @@ impl Shooter {
                 app.show_result(o);
                 app.shot_focus();
             }
+            Scene::Conflict => app.shot_conflict(),
         }
         let icons = IconSources::load(&self.wic, &screen.icon);
         let g = Gfx::new(

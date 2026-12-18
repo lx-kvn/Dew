@@ -10,7 +10,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use stub::ui::{AppIcon, Cause, Mode, Outcome, Scene, Screen, Shooter};
+use stub::ui::{
+    AppIcon, Cause, ConflictPrompt, InstallKind, Mode, Outcome, Scene, Screen, Shooter,
+};
 
 fn screen(mode: Mode, icon: &Option<Vec<u8>>, already_installed: bool) -> Screen {
     Screen {
@@ -20,6 +22,9 @@ fn screen(mode: Mode, icon: &Option<Vec<u8>>, already_installed: bool) -> Screen
         install_path: "C:\\Users\\x\\AppData\\Local\\Programs\\Haze".into(),
         icon: icon.clone().map_or(AppIcon::Stock, AppIcon::Png),
         already_installed,
+        kind: InstallKind::Fresh,
+        new_version: "0.2.0".into(),
+        conflict: None,
     }
 }
 
@@ -56,6 +61,38 @@ fn main() -> ExitCode {
     let install = screen(Mode::Install, &icon, false);
     let blocked = screen(Mode::Install, &icon, true);
     let uninstall = screen(Mode::Uninstall, &icon, false);
+    let mut upgrade = screen(Mode::Install, &icon, false);
+    upgrade.kind = InstallKind::Upgrade {
+        from: "0.2.0".into(),
+    };
+    upgrade.new_version = "0.3.0".into();
+    let mut unordered = screen(Mode::Install, &icon, false);
+    unordered.kind = InstallKind::Unordered {
+        from: "0.2.0".into(),
+    };
+    unordered.new_version = "build 7".into();
+    let mut reinstall = screen(Mode::Install, &icon, false);
+    reinstall.kind = InstallKind::Reinstall {
+        from: "0.2.0".into(),
+    };
+    reinstall.new_version = "0.2.0".into();
+    let mut downgrade = screen(Mode::Install, &icon, false);
+    downgrade.kind = InstallKind::Downgrade {
+        from: "0.2.0".into(),
+    };
+    downgrade.new_version = "0.1.0".into();
+    let mut conflict = screen(Mode::Install, &icon, false);
+    conflict.conflict = Some(ConflictPrompt {
+        existing: "Haze".into(),
+        proposed: Some("Haze 2".into()),
+        proposed_path: Some("C:\\Users\\x\\AppData\\Local\\Programs\\Haze 2".into()),
+    });
+    let mut conflict_full = screen(Mode::Install, &icon, false);
+    conflict_full.conflict = Some(ConflictPrompt {
+        existing: "Haze".into(),
+        proposed: None,
+        proposed_path: None,
+    });
     let kept = list(&[
         "config\\settings.json",
         "config\\keymap.json",
@@ -72,7 +109,10 @@ fn main() -> ExitCode {
         (
             "04-install-done",
             &install,
-            Scene::Result(Outcome::Installed),
+            Scene::Result(Outcome::Installed {
+                kept: vec![],
+                left_behind: false,
+            }),
         ),
         (
             "05-install-failed",
@@ -82,7 +122,10 @@ fn main() -> ExitCode {
         (
             "06-install-done-keyboard",
             &install,
-            Scene::ResultKeyboard(Outcome::Installed),
+            Scene::ResultKeyboard(Outcome::Installed {
+                kept: vec![],
+                left_behind: false,
+            }),
         ),
         (
             "07-install-incomplete",
@@ -136,6 +179,53 @@ fn main() -> ExitCode {
             "20-uninstall-in-use-many",
             &uninstall,
             Scene::Result(Outcome::UninstallInUse(list(&["Haze", "記事本"]))),
+        ),
+        ("21-upgrade", &upgrade, Scene::Initial),
+        ("22-upgrade-dragging", &upgrade, Scene::Dragging),
+        ("23-upgrade-progress", &upgrade, Scene::Working),
+        ("24-unordered", &unordered, Scene::Initial),
+        ("25-reinstall", &reinstall, Scene::Initial),
+        ("26-downgrade", &downgrade, Scene::Initial),
+        ("27-conflict", &conflict, Scene::Conflict),
+        ("28-conflict-full", &conflict_full, Scene::Conflict),
+        (
+            "29-upgrade-done",
+            &upgrade,
+            Scene::Result(Outcome::Installed {
+                kept: vec![],
+                left_behind: false,
+            }),
+        ),
+        (
+            "30-upgrade-done-kept",
+            &upgrade,
+            Scene::Result(Outcome::Installed {
+                kept: list(&["settings (0.2.0).json", "themes\\dark (0.2.0).css"]),
+                left_behind: true,
+            }),
+        ),
+        (
+            "31-upgrade-done-left",
+            &upgrade,
+            Scene::Result(Outcome::Installed {
+                kept: vec![],
+                left_behind: true,
+            }),
+        ),
+        (
+            "32-upgrade-cancelled",
+            &upgrade,
+            Scene::Result(Outcome::Cancelled),
+        ),
+        (
+            "33-upgrade-failed",
+            &upgrade,
+            Scene::Result(Outcome::InstallRolledBack(Cause::Other)),
+        ),
+        (
+            "34-install-in-use",
+            &upgrade,
+            Scene::Result(Outcome::InstallInUse(list(&["Haze"]))),
         ),
     ];
 

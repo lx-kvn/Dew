@@ -10,7 +10,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::gfx::*;
-use super::{Cause, Mode, Outcome, Screen};
+use super::{Cause, InstallKind, Mode, Outcome, Screen};
 use ui::color::*;
 use ui::geom::*;
 use ui::shadow::*;
@@ -106,6 +106,8 @@ pub struct Drag {
     hovering: bool,
     absorbed: bool,
     absorb_d0: f32,
+    /// 收下的動畫結束後要換到撞名的頁面
+    ask: bool,
     /// 解除安裝收下之後的倒數：已經過了幾秒。`None` ＝ 沒在倒數（還沒收下，或已經開始做）
     grace: Option<f32>,
     /// 「復原」按鈕的透明度
@@ -137,6 +139,7 @@ impl Drag {
             hovering: false,
             absorbed: false,
             absorb_d0: 1.0,
+            ask: false,
             grace: None,
             undo: Spring::new(0.0, 0.2, 1.0),
             revive: Spring::new(1.0, 0.3, 1.0),
@@ -181,6 +184,10 @@ enum Act {
     Done,
     OpenApp,
     OpenFolder,
+    /// 撞名的詢問頁按了「取消」：回到拖曳頁
+    Back,
+    /// 撞名的詢問頁按了「安裝到…」：改用改裝的位置開始
+    UseProposed,
 }
 
 struct Btn {
@@ -288,6 +295,8 @@ pub enum Action {
     OpenApp,
     /// 按了「在檔案總管中顯示」
     ShowFolder,
+    /// 撞名時按了「安裝到…」：請改用改裝的位置，之後緊接著 `Start`
+    UseProposed,
 }
 
 pub struct App {
@@ -387,19 +396,36 @@ impl App {
         // 文字原則：標題只講結果，內文只放能幫上忙的資訊；按鈕用動詞；
         // 用詞跟 Windows 繁中一致（開啟、關閉、解除安裝、檔案總管），程式名稱用「」。
         match outcome {
-            Outcome::Installed => Info::new(
-                Glyph::Check,
-                format!("已安裝「{n}」"),
-                String::new(),
-                vec![],
-                vec![
-                    btn("關閉", Act::Done, false),
-                    btn("開啟", Act::OpenApp, true),
-                ],
-            ),
+            Outcome::Installed { kept, left_behind } => {
+                let title = match &self.s.kind {
+                    InstallKind::Fresh => format!("已安裝「{n}」"),
+                    InstallKind::Upgrade { .. } => format!("已更新「{n}」"),
+                    InstallKind::Reinstall { .. } => format!("已重新安裝「{n}」"),
+                    InstallKind::Downgrade { .. } | InstallKind::Unordered { .. } => {
+                        format!("已安裝「{n}」{}", self.s.new_version)
+                    }
+                };
+                let msg = match (*left_behind, kept.is_empty()) {
+                    (false, true) => String::new(),
+                    (true, true) => {
+                        "部分暫存檔案無法刪除，下次執行安裝程式時會再試一次。".into()
+                    }
+                    (false, false) => "下列檔案在安裝後有變更，已改名保留：".into(),
+                    (true, false) => {
+                        "部分暫存檔案無法刪除，下次執行安裝程式時會再試一次。下列檔案在安裝後有變更，已改名保留：".into()
+                    }
+                };
+                let mut buttons = Vec::new();
+                if !kept.is_empty() {
+                    buttons.push(btn("在檔案總管中顯示", Act::OpenFolder, false));
+                }
+                buttons.push(btn("關閉", Act::Done, false));
+                buttons.push(btn("開啟", Act::OpenApp, true));
+                Info::new(Glyph::Check, title, msg, kept.clone(), buttons)
+            }
             Outcome::InstallRolledBack(cause) => Info::new(
                 Glyph::Cross,
-                format!("無法安裝「{n}」"),
+                format!("無法{}「{n}」", self.verb()),
                 match cause {
                     Cause::DiskFull => "磁碟空間不足。所有變更都已還原。".into(),
                     Cause::Blocked => {
@@ -412,7 +438,7 @@ impl App {
             ),
             Outcome::InstallIncomplete(left) => Info::new(
                 Glyph::Bang,
-                format!("無法安裝「{n}」"),
+                format!("無法{}「{n}」", self.verb()),
                 "下列項目無法移除，下次執行安裝程式時會再試一次。".into(),
                 left.clone(),
                 vec![btn("關閉", Act::Done, true)],
@@ -422,8 +448,12 @@ impl App {
             // 使用者可能以為已經裝好了（2026-12-13 使用者決定）。
             Outcome::Cancelled => Info::new(
                 Glyph::Stopped,
-                format!("已取消安裝「{n}」"),
-                "沒有安裝任何東西。".into(),
+                format!("已取消{}「{n}」", self.verb()),
+                if matches!(self.s.kind, InstallKind::Fresh) {
+                    "沒有安裝任何東西。".into()
+                } else {
+                    "沒有變更任何東西。".into()
+                },
                 vec![],
                 vec![btn("關閉", Act::Done, true)],
             ),
@@ -518,6 +548,92 @@ impl App {
         )
     }
 
+    /// 畫面上的動詞：「安裝」「更新」「重新安裝」。
+    fn verb(&self) -> &'static str {
+        match &self.s.kind {
+            InstallKind::Fresh | InstallKind::Unordered { .. } | InstallKind::Downgrade { .. } => {
+                "安裝"
+            }
+            InstallKind::Upgrade { .. } => "更新",
+            InstallKind::Reinstall { .. } => "重新安裝",
+        }
+    }
+
+    /// 拖曳頁兩欄名稱下方的版本：（左欄, 右欄）。第一次安裝和解除安裝是 `None`。
+    fn version_labels(&self) -> Option<(String, String)> {
+        match &self.s.kind {
+            InstallKind::Fresh => None,
+            InstallKind::Upgrade { from }
+            | InstallKind::Unordered { from }
+            | InstallKind::Reinstall { from }
+            | InstallKind::Downgrade { from } => {
+                Some((self.s.new_version.clone(), format!("已安裝 {from}")))
+            }
+        }
+    }
+
+    /// 降版警告。不是降版時是 `None`。
+    fn downgrade_warning(&self) -> Option<String> {
+        match &self.s.kind {
+            InstallKind::Downgrade { from } => Some(format!(
+                "安裝後會以 {} 取代較新的 {from}。",
+                self.s.new_version
+            )),
+            _ => None,
+        }
+    }
+
+    /// 進度文字（含取消中、解除安裝）。
+    fn progress_text(&self) -> String {
+        let n = &self.s.name;
+        if self.cancelling {
+            "正在取消…".to_string()
+        } else if self.mode == Mode::Uninstall {
+            format!("正在解除安裝「{n}」…")
+        } else {
+            format!("正在{}「{n}」…", self.verb())
+        }
+    }
+
+    /// 撞名時的頁面：詢問頁，或找不到可用名稱時無法安裝的頁面。
+    /// 只會在 `self.s.conflict` 是 `Some` 時呼叫；是 `None` 時回傳無法安裝的頁面。
+    fn conflict_info(&self) -> Info {
+        let n = &self.s.name;
+        let (existing, proposed) = match &self.s.conflict {
+            Some(c) => (c.existing.clone(), c.proposed.clone()),
+            None => (
+                self.s
+                    .install_path
+                    .rsplit(['\\', '/'])
+                    .next()
+                    .unwrap_or("")
+                    .to_string(),
+                None,
+            ),
+        };
+        match proposed {
+            Some(p) => Info::new(
+                Glyph::Info,
+                format!("已有名為「{existing}」的資料夾"),
+                format!("此資料夾不是由「{n}」安裝的，其中的檔案不會變更。"),
+                vec![],
+                vec![
+                    btn("取消", Act::Back, false),
+                    btn(&format!("安裝到「{p}」"), Act::UseProposed, true),
+                ],
+            ),
+            None => Info::new(
+                Glyph::Info,
+                format!("無法安裝「{n}」"),
+                format!(
+                    "安裝位置已有名為「{existing}」的資料夾，可改用的名稱也都已使用。沒有安裝任何東西。"
+                ),
+                vec![],
+                vec![btn("關閉", Act::Done, true)],
+            ),
+        }
+    }
+
     /// 截圖用：直接顯示某個結果頁（不彈出、不淡入）。
     pub fn show_result(&mut self, outcome: &Outcome) {
         self.prev = None;
@@ -526,6 +642,16 @@ impl App {
         self.hover = Hit::None;
         self.pressed = None;
         self.page = Page::Info(self.info_for(outcome));
+    }
+
+    /// 截圖用：撞名的頁面（不彈出、不淡入）。
+    pub fn shot_conflict(&mut self) {
+        self.prev = None;
+        self.focus = None;
+        self.fade.settle();
+        self.hover = Hit::None;
+        self.pressed = None;
+        self.page = Page::Info(self.conflict_info());
     }
 
     /// 截圖用：拖曳到一半、已經在目的地上面。
@@ -633,6 +759,7 @@ impl App {
 
         let mut finish: Option<Outcome> = None;
         let mut start = false;
+        let mut ask = false;
         match &mut self.page {
             Page::Info(i) => {
                 i.box_h.run(dt, 0.3, instant);
@@ -698,7 +825,11 @@ impl App {
                         }
                         if !a && !b {
                             d.phase = Phase::Working;
-                            if d.done.is_none() {
+                            if d.ask {
+                                // 撞名：收下的動畫演完才問，先不顯示進度條
+                                d.ask = false;
+                                ask = true;
+                            } else if d.done.is_none() {
                                 d.bar_vis.target = 1.0;
                             }
                         }
@@ -706,7 +837,10 @@ impl App {
                     Phase::Working => {
                         if let Some(f) = &d.done {
                             // 只有成功才把進度條補滿再換頁；取消、失敗補滿會像是裝好了，直接換頁
-                            let ok = matches!(f, Outcome::Installed | Outcome::Uninstalled { .. });
+                            let ok = matches!(
+                                f,
+                                Outcome::Installed { .. } | Outcome::Uninstalled { .. }
+                            );
                             if d.bar_vis.target == 0.0 || !ok {
                                 // 動畫做完之前就裝好了：不閃進度條
                                 finish = Some(f.clone());
@@ -737,6 +871,9 @@ impl App {
                 info.pop.x = POP_FROM;
             }
             self.go_to(Page::Info(info));
+        }
+        if ask {
+            self.go_to(Page::Info(self.conflict_info()));
         }
     }
 
@@ -835,6 +972,9 @@ impl App {
             // 倒數的同時先查有沒有程式開著：開著就馬上講，不要讓人白等 4 秒（2026-12-14 使用者回報）
             self.check_gen = self.check_gen.wrapping_add(1);
             self.actions.push(Action::Check(self.check_gen));
+        } else if self.s.conflict.is_some() {
+            // 第一次安裝撞名：照常收下，但不開始，收下的動畫結束後再問
+            d.ask = true;
         } else {
             self.working = true;
             self.actions.push(Action::Start);
@@ -1091,6 +1231,30 @@ impl App {
                         self.quit = true;
                     }
                     Some(Act::OpenFolder) => self.actions.push(Action::ShowFolder),
+                    // 撞名的詢問頁按了取消：回到新的拖曳頁，可以再拖一次，什麼都不送
+                    Some(Act::Back) => self.go_to(Page::Drag(Drag::new(self.mode))),
+                    // 撞名的詢問頁按了「安裝到…」：換成改裝的位置再開始
+                    Some(Act::UseProposed) => {
+                        let Some(path) = self
+                            .s
+                            .conflict
+                            .as_ref()
+                            .and_then(|c| c.proposed_path.clone())
+                        else {
+                            return;
+                        };
+                        self.s.install_path = path;
+                        self.actions.push(Action::UseProposed);
+                        self.actions.push(Action::Start);
+                        self.working = true;
+                        let mut d = Drag::new(self.mode);
+                        d.phase = Phase::Working;
+                        d.absorbed = true;
+                        d.ghost.x = 0.16;
+                        d.ghost.target = 0.16;
+                        d.bar_vis.target = 1.0;
+                        self.go_to(Page::Drag(d));
+                    }
                     None => {}
                 }
             }
@@ -1415,19 +1579,58 @@ impl App {
             "資源回收筒"
         };
         self.text(g, tl, &self.fonts.label, col(TARGET.0, ly, 20.0), t.text, a);
+        // 升級、重新安裝、降版、比不出新舊：兩欄名稱下方各寫版本
+        let labels = self.version_labels();
+        if let Some((left, right)) = &labels {
+            self.text(
+                g,
+                left,
+                &self.fonts.sub,
+                col(HOME.0, ly + 22.0, 16.0),
+                t.sub,
+                a,
+            );
+            self.text(
+                g,
+                right,
+                &self.fonts.sub,
+                col(TARGET.0, ly + 22.0, 16.0),
+                t.sub,
+                a,
+            );
+        }
         // 路徑平常收起來（畫面保持乾淨），滑到資料夾上或拖曳中才出現
         let pa = d.path.x.clamp(0.0, 1.0) * a;
         if install && pa > 0.002 {
             // 置中在資料夾下面，但不能貼到視窗右緣（圖示拉開到 450 之後，±150 會頂到 600）
             let half = 150.0_f32.min(W - 16.0 - TARGET.0);
+            let py = if labels.is_some() {
+                ly + 40.0
+            } else {
+                ly + 22.0
+            };
             self.text(
                 g,
                 &self.s.install_path,
                 &self.fonts.sub,
-                rect(TARGET.0 - half, ly + 22.0, TARGET.0 + half, ly + 38.0),
+                rect(TARGET.0 - half, py, TARGET.0 + half, py + 16.0),
                 t.sub,
                 pa,
             );
+        }
+        // 降版警告：進度條出現後淡出
+        if let Some(w) = self.downgrade_warning() {
+            let wa = a * (1.0 - d.bar_vis.x.clamp(0.0, 1.0));
+            if wa > 0.002 {
+                self.text(
+                    g,
+                    &w,
+                    &self.fonts.sub,
+                    rect(90.0, 340.0, 510.0, 358.0),
+                    t.orange,
+                    wa,
+                );
+            }
         }
 
         // 箭頭
@@ -1452,13 +1655,7 @@ impl App {
         let bv = d.bar_vis.x.clamp(0.0, 1.0) * a;
         if bv > 0.002 {
             let y = 306.0;
-            let s = if self.cancelling {
-                "正在取消…".to_string()
-            } else if install {
-                format!("正在安裝「{n}」…")
-            } else {
-                format!("正在解除安裝「{n}」…")
-            };
+            let s = self.progress_text();
             self.text(
                 g,
                 &s,
@@ -1833,7 +2030,7 @@ mod shadow_tests {
 #[cfg(test)]
 mod grace_tests {
     use super::*;
-    use crate::ui::AppIcon;
+    use crate::ui::{AppIcon, ConflictPrompt};
 
     fn app(mode: Mode, reduced: bool) -> App {
         // SAFETY: 一般 COM 呼叫；DirectWrite 的共用工廠不用先初始化 COM
@@ -1847,8 +2044,30 @@ mod grace_tests {
             install_path: "C:\\Users\\x\\Haze".into(),
             icon: AppIcon::Stock,
             already_installed: false,
+            kind: InstallKind::Fresh,
+            new_version: "0.2.0".into(),
+            conflict: None,
         };
         App::new(96.0, dw, fonts, screen, false, reduced)
+    }
+
+    fn app_with(kind: InstallKind, new_version: &str, conflict: Option<ConflictPrompt>) -> App {
+        // SAFETY: 一般 COM 呼叫；DirectWrite 的共用工廠不用先初始化 COM
+        let dw: IDWriteFactory =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.expect("DirectWrite");
+        let fonts = Fonts::new(&dw).expect("字型");
+        let screen = Screen {
+            mode: Mode::Install,
+            name: "Haze".into(),
+            version: "0.2.0".into(),
+            install_path: "C:\\Users\\x\\Haze".into(),
+            icon: AppIcon::Stock,
+            already_installed: false,
+            kind,
+            new_version: new_version.into(),
+            conflict,
+        };
+        App::new(96.0, dw, fonts, screen, false, false)
     }
 
     #[test]
@@ -2111,5 +2330,454 @@ mod grace_tests {
         assert!(mid > 0.05 && mid < 0.25, "倒數中途在 0 和 25% 之間：{mid}");
         run(&mut a, 2.3);
         assert!((drag(&a).bar.target - 0.25).abs() < 1e-6);
+    }
+
+    // ---------- 062：升級、重新安裝、降版警告、撞名 ----------
+
+    fn conflict(existing: &str, proposed: Option<&str>) -> Option<ConflictPrompt> {
+        Some(ConflictPrompt {
+            existing: existing.into(),
+            proposed: proposed.map(str::to_string),
+            proposed_path: proposed.map(|p| format!(r"C:\t\Programs\{p}")),
+        })
+    }
+
+    fn click_button(a: &mut App, n: usize) {
+        let r = {
+            let Page::Info(i) = &a.page else {
+                panic!("不是結果頁");
+            };
+            let l = a.info_layout(i);
+            *l.buttons.get(n).expect("沒有這顆按鈕")
+        };
+        let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        assert_eq!(a.hit(x, y), Hit::Button(n), "按鈕應該點得到");
+        a.mouse_down(x, y);
+        a.mouse_up(x, y, false);
+    }
+
+    #[test]
+    fn 第一次安裝_沒有版本標籤也沒有警告() {
+        let a = app_with(InstallKind::Fresh, "0.2.0", None);
+        assert_eq!(a.version_labels(), None);
+        assert_eq!(a.downgrade_warning(), None);
+    }
+
+    #[test]
+    fn 升級_兩欄寫版本() {
+        let a = app_with(
+            InstallKind::Upgrade {
+                from: "0.2.0".into(),
+            },
+            "0.3.0",
+            None,
+        );
+        assert_eq!(
+            a.version_labels(),
+            Some(("0.3.0".to_string(), "已安裝 0.2.0".to_string()))
+        );
+        assert_eq!(a.downgrade_warning(), None);
+    }
+
+    #[test]
+    fn 比不出新舊_兩欄寫版本不警告() {
+        let a = app_with(
+            InstallKind::Unordered {
+                from: "0.2.0".into(),
+            },
+            "build 7",
+            None,
+        );
+        assert_eq!(
+            a.version_labels(),
+            Some(("build 7".to_string(), "已安裝 0.2.0".to_string()))
+        );
+        assert_eq!(a.downgrade_warning(), None);
+    }
+
+    #[test]
+    fn 重新安裝_兩欄同一版() {
+        let a = app_with(
+            InstallKind::Reinstall {
+                from: "0.2.0".into(),
+            },
+            "0.2.0",
+            None,
+        );
+        assert_eq!(
+            a.version_labels(),
+            Some(("0.2.0".to_string(), "已安裝 0.2.0".to_string()))
+        );
+        assert_eq!(a.downgrade_warning(), None);
+    }
+
+    #[test]
+    fn 降版_有警告() {
+        let a = app_with(
+            InstallKind::Downgrade {
+                from: "0.2.0".into(),
+            },
+            "0.1.0",
+            None,
+        );
+        assert_eq!(
+            a.downgrade_warning(),
+            Some("安裝後會以 0.1.0 取代較新的 0.2.0。".to_string())
+        );
+    }
+
+    #[test]
+    fn 進度文字照種類換動詞() {
+        let fresh = app_with(InstallKind::Fresh, "0.2.0", None);
+        assert_eq!(fresh.progress_text(), "正在安裝「Haze」…");
+        let up = app_with(
+            InstallKind::Upgrade {
+                from: "0.2.0".into(),
+            },
+            "0.3.0",
+            None,
+        );
+        assert_eq!(up.progress_text(), "正在更新「Haze」…");
+        let unordered = app_with(
+            InstallKind::Unordered {
+                from: "0.2.0".into(),
+            },
+            "build 7",
+            None,
+        );
+        assert_eq!(unordered.progress_text(), "正在安裝「Haze」…");
+        let reinstall = app_with(
+            InstallKind::Reinstall {
+                from: "0.2.0".into(),
+            },
+            "0.2.0",
+            None,
+        );
+        assert_eq!(reinstall.progress_text(), "正在重新安裝「Haze」…");
+        let downgrade = app_with(
+            InstallKind::Downgrade {
+                from: "0.2.0".into(),
+            },
+            "0.1.0",
+            None,
+        );
+        assert_eq!(downgrade.progress_text(), "正在安裝「Haze」…");
+        let uninstall = app(Mode::Uninstall, false);
+        assert_eq!(uninstall.progress_text(), "正在解除安裝「Haze」…");
+    }
+
+    #[test]
+    fn 取消中的進度文字() {
+        let mut a = app_with(
+            InstallKind::Upgrade {
+                from: "0.2.0".into(),
+            },
+            "0.3.0",
+            None,
+        );
+        drop_in(&mut a);
+        a.request_close();
+        assert_eq!(a.progress_text(), "正在取消…");
+    }
+
+    #[test]
+    fn 完成頁標題照種類() {
+        let cases = [
+            (InstallKind::Fresh, "0.2.0", "已安裝「Haze」"),
+            (
+                InstallKind::Upgrade {
+                    from: "0.2.0".into(),
+                },
+                "0.3.0",
+                "已更新「Haze」",
+            ),
+            (
+                InstallKind::Unordered {
+                    from: "0.2.0".into(),
+                },
+                "build 7",
+                "已安裝「Haze」build 7",
+            ),
+            (
+                InstallKind::Reinstall {
+                    from: "0.2.0".into(),
+                },
+                "0.2.0",
+                "已重新安裝「Haze」",
+            ),
+            (
+                InstallKind::Downgrade {
+                    from: "0.2.0".into(),
+                },
+                "0.1.0",
+                "已安裝「Haze」0.1.0",
+            ),
+        ];
+        for (kind, new_version, title) in cases {
+            let a = app_with(kind, new_version, None);
+            let i = a.info_for(&Outcome::Installed {
+                kept: vec![],
+                left_behind: false,
+            });
+            assert_eq!(i.title, title);
+            assert_eq!(i.msg, "");
+            assert!(i.lines.is_empty());
+            let buttons: Vec<(&str, Act, bool)> = i
+                .buttons
+                .iter()
+                .map(|b| (b.label.as_str(), b.act, b.primary))
+                .collect();
+            assert_eq!(
+                buttons,
+                vec![("關閉", Act::Done, false), ("開啟", Act::OpenApp, true),]
+            );
+        }
+    }
+
+    #[test]
+    fn 完成頁_只有暫存檔刪不掉() {
+        let a = app_with(
+            InstallKind::Upgrade {
+                from: "0.2.0".into(),
+            },
+            "0.3.0",
+            None,
+        );
+        let i = a.info_for(&Outcome::Installed {
+            kept: vec![],
+            left_behind: true,
+        });
+        assert_eq!(
+            i.msg,
+            "部分暫存檔案無法刪除，下次執行安裝程式時會再試一次。"
+        );
+        assert!(i.lines.is_empty());
+        assert_eq!(i.buttons.len(), 2);
+        assert_eq!(i.buttons[0].label, "關閉");
+        assert_eq!(i.buttons[1].label, "開啟");
+        assert!(i.buttons[1].primary);
+    }
+
+    #[test]
+    fn 完成頁_有保留的檔案() {
+        let a = app_with(
+            InstallKind::Upgrade {
+                from: "0.2.0".into(),
+            },
+            "0.3.0",
+            None,
+        );
+        let kept = vec!["a.txt".to_string(), r"sub\b.txt".to_string()];
+        let i = a.info_for(&Outcome::Installed {
+            kept: kept.clone(),
+            left_behind: false,
+        });
+        assert_eq!(i.msg, "下列檔案在安裝後有變更，已改名保留：");
+        assert_eq!(i.lines, kept);
+        let buttons: Vec<(&str, Act, bool)> = i
+            .buttons
+            .iter()
+            .map(|b| (b.label.as_str(), b.act, b.primary))
+            .collect();
+        assert_eq!(
+            buttons,
+            vec![
+                ("在檔案總管中顯示", Act::OpenFolder, false),
+                ("關閉", Act::Done, false),
+                ("開啟", Act::OpenApp, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn 完成頁_兩者都有() {
+        let a = app_with(
+            InstallKind::Upgrade {
+                from: "0.2.0".into(),
+            },
+            "0.3.0",
+            None,
+        );
+        let kept = vec!["a.txt".to_string()];
+        let i = a.info_for(&Outcome::Installed {
+            kept: kept.clone(),
+            left_behind: true,
+        });
+        assert_eq!(
+            i.msg,
+            "部分暫存檔案無法刪除，下次執行安裝程式時會再試一次。下列檔案在安裝後有變更，已改名保留："
+        );
+        assert_eq!(i.lines, kept);
+        assert_eq!(i.buttons.len(), 3);
+        assert_eq!(i.buttons[0].label, "在檔案總管中顯示");
+        assert_eq!(i.buttons[1].label, "關閉");
+        assert_eq!(i.buttons[2].label, "開啟");
+        assert!(i.buttons[2].primary);
+    }
+
+    #[test]
+    fn 失敗和取消的標題照種類換動詞() {
+        let cases = [
+            (
+                InstallKind::Upgrade {
+                    from: "0.2.0".into(),
+                },
+                "0.3.0",
+                "更新",
+            ),
+            (
+                InstallKind::Reinstall {
+                    from: "0.2.0".into(),
+                },
+                "0.2.0",
+                "重新安裝",
+            ),
+        ];
+        for (kind, new_version, verb) in cases {
+            let a = app_with(kind, new_version, None);
+            let i = a.info_for(&Outcome::InstallRolledBack(Cause::Other));
+            assert_eq!(i.title, format!("無法{verb}「Haze」"));
+            assert_eq!(i.msg, "所有變更都已還原。");
+            let i = a.info_for(&Outcome::InstallIncomplete(vec!["x".into()]));
+            assert_eq!(i.title, format!("無法{verb}「Haze」"));
+            assert_eq!(i.msg, "下列項目無法移除，下次執行安裝程式時會再試一次。");
+            let i = a.info_for(&Outcome::Cancelled);
+            assert_eq!(i.title, format!("已取消{verb}「Haze」"));
+            assert_eq!(i.msg, "沒有變更任何東西。");
+        }
+    }
+
+    #[test]
+    fn 第一次安裝取消_說沒有安裝任何東西() {
+        let a = app_with(InstallKind::Fresh, "0.2.0", None);
+        let i = a.info_for(&Outcome::Cancelled);
+        assert_eq!(i.title, "已取消安裝「Haze」");
+        assert_eq!(i.msg, "沒有安裝任何東西。");
+    }
+
+    #[test]
+    fn 撞名_放開後先問不開始() {
+        let mut a = app_with(
+            InstallKind::Fresh,
+            "0.2.0",
+            conflict("Haze", Some("Haze 2")),
+        );
+        drop_in(&mut a);
+        run(&mut a, 1.0);
+        let Page::Info(i) = &a.page else {
+            panic!("應該換到詢問頁");
+        };
+        assert_eq!(i.title, "已有名為「Haze」的資料夾");
+        assert_eq!(i.msg, "此資料夾不是由「Haze」安裝的，其中的檔案不會變更。");
+        let buttons: Vec<(&str, bool)> = i
+            .buttons
+            .iter()
+            .map(|b| (b.label.as_str(), b.primary))
+            .collect();
+        assert_eq!(buttons, vec![("取消", false), ("安裝到「Haze 2」", true)]);
+        assert_eq!(starts(&a), 0);
+        assert!(!a.working);
+    }
+
+    #[test]
+    fn 撞名_按安裝到_先換位置再開始() {
+        let mut a = app_with(
+            InstallKind::Fresh,
+            "0.2.0",
+            conflict("Haze", Some("Haze 2")),
+        );
+        drop_in(&mut a);
+        run(&mut a, 1.0);
+        click_button(&mut a, 1);
+        let up = a
+            .actions
+            .iter()
+            .position(|x| *x == Action::UseProposed)
+            .expect("要先送 UseProposed");
+        let start = a
+            .actions
+            .iter()
+            .position(|x| *x == Action::Start)
+            .expect("要送 Start");
+        assert!(up < start, "UseProposed 要在 Start 前面");
+        assert_eq!(a.actions.iter().filter(|x| **x == Action::Start).count(), 1);
+        assert_eq!(a.s.install_path, r"C:\t\Programs\Haze 2");
+        assert!(a.working);
+        let d = drag(&a);
+        assert_eq!(d.phase, Phase::Working);
+        assert!(d.absorbed);
+        assert_eq!(d.ghost.x, 0.16);
+        assert_eq!(d.ghost.target, 0.16);
+        assert!((d.bar_vis.target - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn 撞名_按取消_回到拖曳頁再拖會再問() {
+        let mut a = app_with(
+            InstallKind::Fresh,
+            "0.2.0",
+            conflict("Haze", Some("Haze 2")),
+        );
+        drop_in(&mut a);
+        run(&mut a, 1.0);
+        click_button(&mut a, 0);
+        assert_eq!(starts(&a), 0);
+        assert!(!a.working);
+        assert_eq!(drag(&a).phase, Phase::Idle);
+        // 換頁淡完才能再拖
+        run(&mut a, 1.0);
+        drop_in(&mut a);
+        run(&mut a, 1.0);
+        let Page::Info(i) = &a.page else {
+            panic!("應該再問一次");
+        };
+        assert_eq!(i.title, "已有名為「Haze」的資料夾");
+        assert_eq!(starts(&a), 0);
+    }
+
+    #[test]
+    fn 撞名_找不到名稱_說無法安裝() {
+        let mut a = app_with(InstallKind::Fresh, "0.2.0", conflict("Haze", None));
+        drop_in(&mut a);
+        run(&mut a, 1.0);
+        let Page::Info(i) = &a.page else {
+            panic!("應該換到無法安裝的頁面");
+        };
+        assert_eq!(i.title, "無法安裝「Haze」");
+        assert_eq!(
+            i.msg,
+            "安裝位置已有名為「Haze」的資料夾，可改用的名稱也都已使用。沒有安裝任何東西。"
+        );
+        assert_eq!(i.buttons.len(), 1);
+        assert_eq!(i.buttons[0].label, "關閉");
+        assert!(i.buttons[0].primary);
+        assert_eq!(starts(&a), 0);
+    }
+
+    #[test]
+    fn 撞名_詢問頁按關閉鈕直接關() {
+        let mut a = app_with(
+            InstallKind::Fresh,
+            "0.2.0",
+            conflict("Haze", Some("Haze 2")),
+        );
+        drop_in(&mut a);
+        run(&mut a, 1.0);
+        a.request_close();
+        assert!(a.quit);
+        assert!(!a.actions.contains(&Action::Cancel));
+    }
+
+    #[test]
+    fn 升級不問撞名_放開馬上開始() {
+        let mut a = app_with(
+            InstallKind::Upgrade {
+                from: "0.2.0".into(),
+            },
+            "0.3.0",
+            None,
+        );
+        drop_in(&mut a);
+        assert_eq!(starts(&a), 1);
     }
 }

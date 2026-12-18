@@ -38,6 +38,38 @@ pub struct Screen {
     pub icon: AppIcon,
     /// 一開始就顯示「已安裝」頁（只對安裝畫面有意義）
     pub already_installed: bool,
+    /// 安裝的種類。解除安裝畫面一律是 `InstallKind::Fresh`。
+    pub kind: InstallKind,
+    /// 這支安裝檔的版本。解除安裝畫面填已經安裝的版本。
+    pub new_version: String,
+    /// 第一次安裝、預設位置被別的資料夾使用時是 `Some`。其他情況都是 `None`。
+    pub conflict: Option<ConflictPrompt>,
+}
+
+/// 這次安裝是哪一種（ADR-0013 第 1 點）。只影響畫面上的字。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum InstallKind {
+    /// 第一次安裝。解除安裝畫面也用這個值。
+    Fresh,
+    /// 新版比已經安裝的版本新。
+    Upgrade { from: String },
+    /// 版本比不出新舊，流程與升級相同，畫面不說哪一版比較新。
+    Unordered { from: String },
+    /// 同一版。
+    Reinstall { from: String },
+    /// 新版比已經安裝的版本舊。
+    Downgrade { from: String },
+}
+
+/// 撞名時要問的內容（顯示用）。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ConflictPrompt {
+    /// 預設位置上已經存在的資料夾名稱，例如「Haze」。
+    pub existing: String,
+    /// 改裝的資料夾名稱，例如「Haze 2」。找不到可用的名稱時是 `None`。
+    pub proposed: Option<String>,
+    /// 改裝位置的完整路徑（顯示用）。`proposed` 是 `None` 時也是 `None`。
+    pub proposed_path: Option<String>,
 }
 
 /// App 圖示從哪裡來。
@@ -65,8 +97,12 @@ pub enum Cause {
 /// `Worker` 做完的結果。清單裡的字串是顯示用的（例如相對安裝目錄的路徑），文字的其他部分由畫面組。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Outcome {
-    /// 安裝完成
-    Installed,
+    /// 安裝完成。`kept` 是升級時改名保留的檔案（相對安裝資料夾的路徑），
+    /// `left_behind` 表示有刪不掉、留到下次處理的暫存檔。
+    Installed {
+        kept: Vec<String>,
+        left_behind: bool,
+    },
     /// 安裝失敗，已全部還原
     InstallRolledBack(Cause),
     /// 安裝失敗，還有沒拆掉的東西
@@ -102,6 +138,8 @@ pub trait Worker {
     fn cancel(&mut self) {}
     /// 按了「開啟」。呼叫完畫面會關閉。
     fn open_app(&mut self) {}
+    /// 撞名時使用者選了改裝的位置。之後一定緊接著呼叫 `start`。
+    fn use_proposed(&mut self) {}
     /// 按了「在檔案總管中顯示」。
     fn show_folder(&mut self) {}
 }

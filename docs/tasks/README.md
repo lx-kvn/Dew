@@ -136,7 +136,7 @@
 | [059](m4/059-upgrade-finish.md) | 升級的收尾：刪備份、改過的留在旁邊、可以重跑 | 是 | Sonnet | Opus | 完成 |
 | [060](m4/060-upgrade-in-use.md) | 升級前先查程式有沒有開著 | 是 | Sonnet | Opus | 完成 |
 | [061](m4/061-conflict-folder-install.md) | 預設位置有別人的同名資料夾時，找出撞名時的名稱 | 是 | Sonnet | Opus | 完成 |
-| [062](m4/062-upgrade-screens.md) | 畫面：升級、重新安裝、降版警告、撞名 | 否 | DeepSeek | Opus＋使用者看實際視窗 | 待做（先給使用者看文字） |
+| [062](m4/062-upgrade-screens.md) | 畫面：升級、重新安裝、降版警告、撞名 | 否 | DeepSeek | Opus＋使用者看實際視窗 | 完成 |
 | [064](m4/064-upgrade-shortcut.md) | 升級時更新開始功能表捷徑 | 是 | Sonnet | Opus | 完成 |
 | [063](m4/063-m4-acceptance.md) | M4 驗收 | 否 | Opus | 使用者手動裝拆 | 待做 |
 
