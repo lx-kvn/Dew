@@ -203,6 +203,8 @@ mod tests {
             main_exe: "App.exe".into(),
             icon: IconSource::None,
             round_icon: false,
+            scope_default: payload::InstallScope::User,
+            scope_locked: false,
             source: source.to_path_buf(),
         }
     }

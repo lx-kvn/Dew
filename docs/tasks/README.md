@@ -181,7 +181,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 |---|---|---|---|---|---|
 | [089](m6/089-exp13-elevation-flow.md) | 實驗 13，比較三種提升權限的流程 | 否 | Sonnet | Opus＋使用者手測 | 完成 |
 | [090](m6/090-scope-in-env-journal-registry.md) | 環境、日誌和登錄表操作認得整台電腦的範圍 | 是 | Sonnet | Opus | 完成 |
-| [091](m6/091-scope-in-manifest-and-cli.md) | 負載清單新增預設範圍和鎖定範圍兩個欄位，命令列的打包工具可以設定 | 否 | DeepSeek | Opus | 待做 |
+| [091](m6/091-scope-in-manifest-and-cli.md) | 負載清單新增預設範圍和鎖定範圍兩個欄位，命令列的打包工具可以設定 | 否 | DeepSeek | Opus | 完成 |
 | 092 | 打包工具畫面新增範圍的選項 | 否 | DeepSeek | Opus＋使用者看實際視窗 | 待寫細 |
 | 093 | 判斷是否已經安裝時檢查兩種範圍，並決定這次安裝的範圍 | 是 | Sonnet | Opus | 待寫細 |
 | 094 | 寫檔程式與管道上的訊息格式 | 是 | Sonnet | Opus | 待寫細 |

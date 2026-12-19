@@ -17,7 +17,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use payload::{FileEntry, Manifest};
+use payload::{FileEntry, InstallScope, Manifest};
 
 pub use config::{BuildConfig, ConfigError};
 pub use error::BuildError;
@@ -60,6 +60,10 @@ pub struct Plan {
     pub icon: IconSource,
     /// 圖示要不要切成 Apple 範本的 G3 圓角（任務單 035）。沒有圖示時不管它。
     pub round_icon: bool,
+    /// 預設的安裝範圍（ADR-0015）。
+    pub scope_default: InstallScope,
+    /// 是否鎖定範圍。
+    pub scope_locked: bool,
 }
 
 /// 程式圖示從哪來。
@@ -162,6 +166,8 @@ pub fn build(
         main_exe: plan.main_exe.clone(),
         files: entries,
         icon_png,
+        scope_default: plan.scope_default,
+        scope_locked: plan.scope_locked,
     };
     // 先檢查清單（含圖示），不合格就不建任何檔案。
     manifest.validate().map_err(BuildError::Manifest)?;

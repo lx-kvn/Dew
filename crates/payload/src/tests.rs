@@ -51,6 +51,8 @@ fn manifest_for(files: &[(&str, &[u8])]) -> Manifest {
             })
             .collect(),
         icon_png: None,
+        scope_default: InstallScope::User,
+        scope_locked: false,
     }
 }
 
@@ -1090,4 +1092,87 @@ fn 清單_路徑錯誤訊息不變() {
         }
         other => panic!("應該回傳 BadPath，結果 {other:?}"),
     }
+}
+
+// ---------- 安裝範圍（任務單 091） ----------
+
+#[test]
+fn 沒有範圍欄位的清單讀成目前使用者而且不鎖定() {
+    let mut v = serde_json::to_value(manifest_for(&[("app.exe", b"")])).unwrap();
+    let obj = v.as_object_mut().unwrap();
+    obj.remove("scope_default");
+    obj.remove("scope_locked");
+    let parsed: Manifest = serde_json::from_value(v).unwrap();
+    assert_eq!(parsed.scope_default, InstallScope::User);
+    assert!(!parsed.scope_locked);
+}
+
+#[test]
+fn 預設值不寫進清單() {
+    let m = manifest_for(&[("app.exe", b"")]);
+    assert_eq!(m.scope_default, InstallScope::User);
+    assert!(!m.scope_locked);
+    let json = serde_json::to_string(&m).unwrap();
+    assert!(!json.contains("scope_default"), "{json}");
+    assert!(!json.contains("scope_locked"), "{json}");
+}
+
+#[test]
+fn 整台電腦和鎖定寫得出也讀得回() {
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.scope_default = InstallScope::Machine;
+    m.scope_locked = true;
+    let json = serde_json::to_string(&m).unwrap();
+    assert!(json.contains(r#""scope_default":"machine""#), "{json}");
+    assert!(json.contains(r#""scope_locked":true"#), "{json}");
+    let parsed: Manifest = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, m);
+
+    let mut v = serde_json::to_value(&m).unwrap();
+    v["scope_default"] = serde_json::json!("user");
+    let parsed: Manifest = serde_json::from_value(v).unwrap();
+    assert_eq!(parsed.scope_default, InstallScope::User);
+}
+
+#[test]
+fn 範圍寫錯是讀取錯誤() {
+    let base = serde_json::to_value(manifest_for(&[("app.exe", b"")])).unwrap();
+    for bad in [
+        serde_json::json!("Machine"),
+        serde_json::json!("everyone"),
+        serde_json::json!(1),
+        serde_json::Value::Null,
+    ] {
+        let mut v = base.clone();
+        v["scope_default"] = bad.clone();
+        let r = serde_json::from_value::<Manifest>(v);
+        assert!(r.is_err(), "scope_default = {bad}：{r:?}");
+    }
+    for bad in [
+        serde_json::json!("true"),
+        serde_json::json!(1),
+        serde_json::Value::Null,
+    ] {
+        let mut v = base.clone();
+        v["scope_locked"] = bad.clone();
+        let r = serde_json::from_value::<Manifest>(v);
+        assert!(r.is_err(), "scope_locked = {bad}：{r:?}");
+    }
+}
+
+#[test]
+fn 帶範圍的負載寫得出也讀得回() {
+    let files = sample_files();
+    let mut m = manifest_for(&files);
+    m.scope_default = InstallScope::Machine;
+    m.scope_locked = true;
+    let bytes = build_manifest(&m, &files, &xz_fast());
+    let dir = std::env::temp_dir().join(format!("DewPayloadScopeTest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("with-scope.exe");
+    std::fs::write(&exe, &bytes).unwrap();
+    let p = open(&exe).unwrap().unwrap();
+    assert_eq!(p.manifest(), &m);
+    drop(p);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -164,6 +164,8 @@ mod tests {
                     crc32: 0,
                 }],
                 icon_png: None,
+                scope_default: payload::InstallScope::User,
+                scope_locked: false,
             };
             m.validate().unwrap();
         }

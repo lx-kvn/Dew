@@ -15,6 +15,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
+use payload::InstallScope;
 use serde::{Deserialize, Serialize};
 
 use crate::name::check_folder_name;
@@ -85,6 +86,10 @@ pub struct BuildConfig {
     pub icon: IconSource,
     /// 圖示要不要套 G3 圓角（任務單 035）。
     pub round_icon: bool,
+    /// 預設的安裝範圍（ADR-0015）。
+    pub scope_default: InstallScope,
+    /// 是否鎖定範圍。
+    pub scope_locked: bool,
     pub source: PathBuf,
 }
 
@@ -119,7 +124,19 @@ struct FileRepr {
     icon: IconRepr,
     #[serde(default)]
     round_icon: bool,
+    #[serde(default, skip_serializing_if = "is_user")]
+    scope_default: InstallScope,
+    #[serde(default, skip_serializing_if = "is_false")]
+    scope_locked: bool,
     source: String,
+}
+
+fn is_user(s: &InstallScope) -> bool {
+    *s == InstallScope::User
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl BuildConfig {
@@ -160,6 +177,8 @@ impl BuildConfig {
             main_exe: repr.main_exe,
             icon,
             round_icon: repr.round_icon,
+            scope_default: repr.scope_default,
+            scope_locked: repr.scope_locked,
             source: resolve(&dir, &repr.source)?,
         };
         config.check_folder_names()?;
@@ -205,6 +224,8 @@ impl BuildConfig {
             main_exe: self.main_exe.clone(),
             icon,
             round_icon: self.round_icon,
+            scope_default: self.scope_default,
+            scope_locked: self.scope_locked,
             source: store_path(&dir, &self.source)?,
         };
         let mut text = serde_json::to_string_pretty(&repr).expect("固定結構一定能轉成 JSON");
@@ -244,6 +265,8 @@ impl BuildConfig {
             main_exe: self.main_exe.clone(),
             icon: self.icon.clone(),
             round_icon: self.round_icon,
+            scope_default: self.scope_default,
+            scope_locked: self.scope_locked,
         })
     }
 }

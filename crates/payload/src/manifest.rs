@@ -17,6 +17,16 @@ pub const MAX_ICON_LEN: usize = 1 << 20;
 /// PNG 檔開頭一定是這 8 bytes。
 pub const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
+/// 安裝範圍：裝給目前使用者或整台電腦（ADR-0006、ADR-0015）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InstallScope {
+    #[default]
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "machine")]
+    Machine,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     /// 同一個程式所有版本共用的識別碼，32 個小寫十六進位字元。
@@ -40,6 +50,20 @@ pub struct Manifest {
     /// （2026-12-13，任務單 018）。舊的安裝檔沒有這個欄位，照樣讀得懂。
     #[serde(default, skip_serializing_if = "Option::is_none", with = "icon_b64")]
     pub icon_png: Option<Vec<u8>>,
+    /// 預設的安裝範圍。省略時是目前使用者，舊的安裝檔沒有這個欄位（ADR-0015）。
+    #[serde(default, skip_serializing_if = "is_user")]
+    pub scope_default: InstallScope,
+    /// 是否鎖定範圍。鎖定時安裝的人不能切換。省略時是不鎖定（ADR-0015）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub scope_locked: bool,
+}
+
+fn is_user(s: &InstallScope) -> bool {
+    *s == InstallScope::User
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// `icon_png` 的 base64。有寫就一定要是字串（`null` 也算壞資料），長度先擋再解，不白配記憶體。

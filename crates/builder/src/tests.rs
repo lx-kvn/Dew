@@ -54,6 +54,8 @@ fn plan(src: &Path) -> Plan {
         main_exe: "app.exe".into(),
         icon: IconSource::None,
         round_icon: false,
+        scope_default: InstallScope::User,
+        scope_locked: false,
     }
 }
 
@@ -633,4 +635,18 @@ fn 來源裡有指向上層的交接點也會停止() {
     }
     // 移除連結本身，不動目標。
     fs::remove_dir(&link).unwrap();
+}
+
+#[test]
+fn 打包時範圍寫進清單() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let out = t.0.join("setup.exe");
+    let mut p = plan(&src);
+    p.scope_default = InstallScope::Machine;
+    p.scope_locked = true;
+    build(&p, &stub(), &out, &mut no_progress()).unwrap();
+    let opened = payload::open(&out).unwrap().unwrap();
+    assert_eq!(opened.manifest().scope_default, InstallScope::Machine);
+    assert!(opened.manifest().scope_locked);
 }

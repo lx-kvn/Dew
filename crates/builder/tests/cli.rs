@@ -345,3 +345,128 @@ fn init_round_icon_打包出_256_的圓角圖示() {
     // PNG 檔頭後面的 IHDR：寬、高在第 16～23 位元組
     assert_eq!(&png[16..24], &[0, 0, 1, 0, 0, 0, 1, 0], "切完是 256×256");
 }
+
+#[test]
+fn init_沒有給_scope_是目前使用者且不鎖定() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stdout).contains("範圍       ：目前使用者"),
+        "{}",
+        text(&o.stdout)
+    );
+    let loaded = builder::BuildConfig::load(&cfg).unwrap();
+    assert_eq!(loaded.scope_default, payload::InstallScope::User);
+    assert!(!loaded.scope_locked);
+    let body = fs::read_to_string(&cfg).unwrap();
+    assert!(!body.contains("scope_default"), "{body}");
+    assert!(!body.contains("scope_locked"), "{body}");
+}
+
+#[test]
+fn init_scope_machine_和_lock_scope_寫進設定檔() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[
+        &"init",
+        &src,
+        &"-o",
+        &cfg,
+        &"--id",
+        &"com.dewtest.myapp",
+        &"--scope",
+        &"machine",
+        &"--lock-scope",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stdout).contains("範圍       ：整台電腦（鎖定）"),
+        "{}",
+        text(&o.stdout)
+    );
+    let loaded = builder::BuildConfig::load(&cfg).unwrap();
+    assert_eq!(loaded.scope_default, payload::InstallScope::Machine);
+    assert!(loaded.scope_locked);
+}
+
+#[test]
+fn init_scope_user_寫成目前使用者() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[
+        &"init",
+        &src,
+        &"-o",
+        &cfg,
+        &"--id",
+        &"com.dewtest.myapp",
+        &"--scope",
+        &"user",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let loaded = builder::BuildConfig::load(&cfg).unwrap();
+    assert_eq!(loaded.scope_default, payload::InstallScope::User);
+    assert!(!loaded.scope_locked);
+}
+
+#[test]
+fn init_scope_寫錯是使用錯誤() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    for (i, bad) in ["Machine", "all", ""].into_iter().enumerate() {
+        let cfg = t.0.join(format!("bad-{i}.dew.json"));
+        let o = cli(&[
+            &"init",
+            &src,
+            &"-o",
+            &cfg,
+            &"--id",
+            &"com.dewtest.myapp",
+            &"--scope",
+            &bad,
+        ]);
+        assert_eq!(o.status.code(), Some(2), "{bad:?}：{}", text(&o.stderr));
+        assert!(
+            text(&o.stderr).contains("--scope 只能是 user 或 machine"),
+            "{bad:?}：{}",
+            text(&o.stderr)
+        );
+        assert!(!cfg.exists(), "{bad:?}");
+    }
+}
+
+#[test]
+fn init_scope_重複給是使用錯誤() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[
+        &"init",
+        &src,
+        &"-o",
+        &cfg,
+        &"--id",
+        &"com.dewtest.myapp",
+        &"--scope",
+        &"user",
+        &"--scope",
+        &"machine",
+    ]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o.stderr));
+    assert!(!cfg.exists());
+}
+
+#[test]
+fn build_不接受範圍的選項() {
+    let t = TempDir::new();
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[&"build", &cfg, &"--scope", &"user"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o.stderr));
+    let o = cli(&[&"build", &cfg, &"--lock-scope"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o.stderr));
+}

@@ -7,6 +7,7 @@ use builder::{
     BuildConfig, IconSource, IdError, NameError, Scan, default_folder_name, normalize_readable_id,
     suggest_readable_id,
 };
+use payload::InstallScope;
 
 /// 撞名時的名稱不合格的原因。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +75,10 @@ pub struct Form {
     pub main_ok: bool,
     pub icon: IconSource,
     pub round_icon: bool,
+    /// 預設的安裝範圍（ADR-0015）。
+    scope_default: InstallScope,
+    /// 是否鎖定範圍。
+    scope_locked: bool,
     source: PathBuf,
     /// 設定檔裡的著作權，畫面上不能改，存設定檔時原樣寫回；空的就是自動
     copyright: String,
@@ -117,6 +122,8 @@ impl Form {
             main_ok,
             icon: config.map_or(IconSource::FromMainExe, |c| c.icon.clone()),
             round_icon: config.is_some_and(|c| c.round_icon),
+            scope_default: config.map_or(InstallScope::User, |c| c.scope_default),
+            scope_locked: config.is_some_and(|c| c.scope_locked),
             source: scan.source.clone(),
             copyright: config.map(|c| c.copyright.clone()).unwrap_or_default(),
             conflict_folder_name: config
@@ -243,6 +250,8 @@ impl Form {
             main_exe: self.main.clone(),
             icon: self.icon.clone(),
             round_icon: self.round_icon,
+            scope_default: self.scope_default,
+            scope_locked: self.scope_locked,
             source: self.source.clone(),
         };
         Some((config, self.version.trim().to_string()))
@@ -305,6 +314,8 @@ mod tests {
             main_exe: "Haze.exe".into(),
             icon: IconSource::None,
             round_icon: true,
+            scope_default: InstallScope::User,
+            scope_locked: false,
             source: PathBuf::from("Nope"),
         }
     }
@@ -684,5 +695,17 @@ mod tests {
         let mut f = ready_form();
         f.set_conflict(&"a".repeat(256));
         assert_eq!(f.conflict_error(), Some(ConflictError::TooLong));
+    }
+
+    #[test]
+    fn 讀設定檔再存回保留範圍() {
+        let mut cfg = config("com.lai.haze");
+        cfg.scope_default = InstallScope::Machine;
+        cfg.scope_locked = true;
+        let mut f = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+        f.version = "1.0".into();
+        let (out, _) = f.build_config().unwrap();
+        assert_eq!(out.scope_default, InstallScope::Machine);
+        assert!(out.scope_locked);
     }
 }

@@ -35,6 +35,8 @@ fn sample(root: &Path) -> BuildConfig {
         main_exe: "Haze.exe".into(),
         icon: IconSource::Png(root.join("assets").join("icon.png")),
         round_icon: true,
+        scope_default: InstallScope::User,
+        scope_locked: false,
         source: root.join("dist").join("haze-0.2.0"),
     }
 }
@@ -433,4 +435,61 @@ fn 安裝資料夾名稱不合格_to_plan_失敗() {
     c.folder_name = "a:b".into();
     let e = c.to_plan("1.0").unwrap_err();
     assert!(matches!(e, ConfigError::BadFolderName(_)), "{e}");
+}
+
+#[test]
+fn 範圍存檔再讀回不變() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let mut c = sample(&root);
+    c.scope_default = InstallScope::Machine;
+    c.scope_locked = true;
+    let file = root.join("Haze.dew.json");
+    c.save(&file).unwrap();
+    let loaded = BuildConfig::load(&file).unwrap();
+    assert_eq!(loaded.scope_default, InstallScope::Machine);
+    assert!(loaded.scope_locked);
+    assert_eq!(loaded, c);
+}
+
+#[test]
+fn 沒有設定範圍的設定檔存出來不含範圍欄位() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    sample(&root).save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("scope_default"), "{text}");
+    assert!(!text.contains("scope_locked"), "{text}");
+}
+
+#[test]
+fn 舊的設定檔讀成目前使用者而且不鎖定() {
+    let t = TempDir::new();
+    let file = t.0.join("Haze.dew.json");
+    fs::write(
+        &file,
+        "{\"format\":1,\"readable_id\":\"com.lai.haze\",\"name\":\"Haze\",\
+         \"folder_name\":\"Haze\",\"main_exe\":\"Haze.exe\",\
+         \"icon\":{\"kind\":\"none\"},\"source\":\"dist/haze-0.2.0\"}",
+    )
+    .unwrap();
+    let c = BuildConfig::load(&file).unwrap();
+    assert_eq!(c.scope_default, InstallScope::User);
+    assert!(!c.scope_locked);
+}
+
+#[test]
+fn 設定檔的範圍寫錯是讀取錯誤() {
+    let t = TempDir::new();
+    let file = t.0.join("Haze.dew.json");
+    fs::write(
+        &file,
+        "{\"format\":1,\"readable_id\":\"com.lai.haze\",\"name\":\"Haze\",\
+         \"folder_name\":\"Haze\",\"main_exe\":\"Haze.exe\",\
+         \"icon\":{\"kind\":\"none\"},\"scope_default\":\"all\",\"source\":\"s\"}",
+    )
+    .unwrap();
+    let e = BuildConfig::load(&file).unwrap_err();
+    assert!(matches!(e, ConfigError::Parse { .. }), "{e}");
 }

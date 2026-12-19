@@ -3,7 +3,7 @@
 //! ```text
 //! dew-builder init  <來源資料夾> -o <設定檔> [--id <可讀 ID>] [--name …] [--publisher …]
 //!                   [--main …] [--icon <PNG>] [--round-icon] [--folder <安裝資料夾名>]
-//!                   [--conflict-folder-name <名稱>]
+//!                   [--conflict-folder-name <名稱>] [--scope <user|machine>] [--lock-scope]
 //! dew-builder build <設定檔> [--source <來源資料夾>] [--version <版本>] [-o <輸出 exe>] [--stub <空殼 exe>]
 //! ```
 //!
@@ -14,16 +14,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use builder::{BuildConfig, IconSource, Progress};
+use payload::InstallScope;
 
 const USAGE: &str = "\
 用法：
   dew-builder init  <來源資料夾> -o <設定檔> [--id <可讀 ID>] [--name <名稱>] [--publisher <發行者>]
                     [--main <主程式相對路徑>] [--icon <PNG>] [--round-icon]
                     [--folder <安裝資料夾名>] [--conflict-folder-name <名稱>]
+                    [--scope <user|machine>] [--lock-scope]
   dew-builder build <設定檔> [--source <來源資料夾>] [--version <版本>] [-o <輸出 exe>] [--stub <空殼 exe>]
 
 init   掃描來源資料夾、猜好值，寫出設定檔（已經存在就不覆蓋）。
        --round-icon 把圖示切成 Apple 的圓角方形（預設不切）。
+       --scope 設定安裝檔預設的範圍，machine 是裝給整台電腦。--lock-scope 讓安裝的人不能切換範圍。
 build  讀設定檔，把來源資料夾打包成安裝檔。
 
 結束代碼：成功 0、打包失敗 1、使用錯誤 2。";
@@ -65,6 +68,15 @@ fn take_flag(a: &mut Vec<String>, flag: &str) -> bool {
     a.len() != before
 }
 
+/// `--scope` 的值：只接受小寫的 `user` 和 `machine`。
+fn parse_scope(v: &str) -> Result<InstallScope, Fail> {
+    match v {
+        "user" => Ok(InstallScope::User),
+        "machine" => Ok(InstallScope::Machine),
+        _ => usage("--scope 只能是 user 或 machine"),
+    }
+}
+
 /// 剩下的引數必須剛好是 `n` 個位置引數，而且不能還有 `-` 開頭的（不認得的選項）。
 fn positionals(a: Vec<String>, n: usize, what: &str) -> Result<Vec<String>, Fail> {
     if let Some(x) = a.iter().find(|x| x.starts_with('-')) {
@@ -89,7 +101,9 @@ fn init(mut a: Vec<String>) -> Result<(), Fail> {
     let icon_arg = take_opt(&mut a, &["--icon"])?;
     let folder_arg = take_opt(&mut a, &["--folder"])?;
     let conflict_folder_arg = take_opt(&mut a, &["--conflict-folder-name"])?;
+    let scope_arg = take_opt(&mut a, &["--scope"])?;
     let round_icon = take_flag(&mut a, "--round-icon");
+    let lock_scope = take_flag(&mut a, "--lock-scope");
     let pos = positionals(a, 1, "來源資料夾")?;
     let Some(out) = out else {
         return usage("init 要用 -o 指定設定檔");
@@ -154,6 +168,10 @@ fn init(mut a: Vec<String>) -> Result<(), Fail> {
         Some(p) => IconSource::Png(absolute(&p)?),
         None => IconSource::FromMainExe,
     };
+    let scope_default = match scope_arg {
+        Some(v) => parse_scope(&v)?,
+        None => InstallScope::User,
+    };
     let config = BuildConfig {
         readable_id,
         name,
@@ -164,6 +182,8 @@ fn init(mut a: Vec<String>) -> Result<(), Fail> {
         main_exe: main,
         icon,
         round_icon,
+        scope_default,
+        scope_locked: lock_scope,
         source,
     };
     config
@@ -181,6 +201,13 @@ fn init(mut a: Vec<String>) -> Result<(), Fail> {
         println!("  撞名時的名稱：{name}");
     }
     println!("  主程式     ：{}", config.main_exe);
+    let scope_text = match (config.scope_default, config.scope_locked) {
+        (InstallScope::User, false) => "目前使用者",
+        (InstallScope::User, true) => "目前使用者（鎖定）",
+        (InstallScope::Machine, false) => "整台電腦",
+        (InstallScope::Machine, true) => "整台電腦（鎖定）",
+    };
+    println!("  範圍       ：{scope_text}");
     match &config.icon {
         IconSource::None => println!("  圖示       ：不放"),
         IconSource::Png(p) => println!("  圖示       ：{}", p.display()),

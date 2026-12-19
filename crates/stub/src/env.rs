@@ -292,6 +292,8 @@ pub mod testing {
                 })
                 .collect(),
             icon_png: None,
+            scope_default: payload::InstallScope::User,
+            scope_locked: false,
         }
     }
 
