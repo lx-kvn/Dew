@@ -168,6 +168,24 @@ Windows 會對檔名含有 `setup`、`install` 等字的程式自動要求系統
 - `fg` 是新的管道訊息，UI 收到其他不認得的行時照舊忽略。
 - README 的結果表格新增一列「流程 b 修正後，按「是」之後安裝畫面是否回到最前面」，分「交還」「代拉」兩欄，留空給使用者填。
 
+### 12. 補充：流程 b 暫時置頂（2026-12-19 手測後追加）
+
+第 11 節的兩種做法都讓安裝畫面回到最前面，但紀錄顯示 `shellexecute-return` 到 `set-fg` 之間有 30～45 ms，使用者看得出安裝畫面先被其他視窗蓋住再回來。本節加入「暫時置頂」，讓使用者比較閃動是否消失。
+
+- 新增 `T` 鍵，切換「暫時置頂」開或關，預設為開。狀態以「置頂：開」或「置頂：關」附在左下角小字的最後面。等待權限期間按 `T` 不生效。
+- 只用在流程 b，而且只在範圍是整台電腦、要呼叫 `runas` 時生效。
+- 開啟時，UI 在背景執行緒呼叫 `ShellExecuteExW` 之前，先在 UI 執行緒呼叫 `SetWindowPos(主視窗, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)`，記 `topmost-on <成功或失敗>`。
+- 取消置頂的時機與方式：`SetWindowPos(主視窗, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)`，記 `topmost-off <原因>`。原因是下列其中一個，先發生的那一個觸發，之後不再重複：
+  - `fg`：交還模式下，UI 執行緒處理完 `WM_E_FG` 的 `SetForegroundWindow` 之後。
+  - `progress`：代拉模式下，UI 執行緒收到第一個進度之後。
+  - `denied`：使用者按「否」。
+  - `fail`：任何失敗，包含管道在收到 `ok` 或 `err` 之前關閉。
+  - `done`：收到 `ok`。這是保險，正常情況下前面已經取消。
+  - `timeout`：`SetWindowPos(HWND_TOPMOST)` 之後 10 秒仍然沒有取消時，由計時器取消。
+- 不論哪一條路徑，視窗關閉前一定已經取消置頂。
+- README 的「建議的手測指令」新增一個對照組，請使用者在 PowerShell 執行 `Start-Process notepad -Verb RunAs`，按「是」，觀察權限確認視窗結束時螢幕閃動的樣子，與流程 b 比較。執行後請使用者自己關掉記事本。
+- README 的結果表格新增一列「流程 b 暫時置頂時，按「是」之後安裝畫面是否閃動」，分「置頂：開」「置頂：關」「記事本對照」三欄，留空。
+
 ## 要改的檔案（不在這裡的不要碰）
 
 - 新增 `experiments/13-elevation/` 底下的所有檔案。
