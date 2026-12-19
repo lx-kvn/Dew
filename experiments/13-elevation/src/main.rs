@@ -467,11 +467,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_PROGRESS => {
+            // 代拉：第一個進度表示寫檔程式已經拉過前景，可以取消暫時置頂
+            if with_app(|a| a.fg == FgMode::Pull).unwrap_or(false) {
+                elev::topmost_off(hwnd, "progress");
+            }
             with_app(|a| a.work_progress(wp.0 as f32 / 1000.0));
             invalidate(hwnd);
             LRESULT(0)
         }
         WM_DONE => {
+            elev::topmost_off(hwnd, "done");
             let f = match wp.0 {
                 1 => Fail::RolledBack,
                 2 => Fail::Incomplete,
@@ -482,17 +487,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         elev::WM_E_DENIED => {
+            elev::topmost_off(hwnd, "denied");
             with_app(|a| a.elev_denied());
             invalidate(hwnd);
             LRESULT(0)
         }
         elev::WM_E_FAIL => {
+            elev::topmost_off(hwnd, "fail");
             with_app(|a| a.elev_fail(wp.0 as u32, lp.0 as u32));
             invalidate(hwnd);
             LRESULT(0)
         }
         elev::WM_E_FG => {
             elev::set_foreground_self(hwnd);
+            elev::topmost_off(hwnd, "fg");
             LRESULT(0)
         }
         elev::WM_E_STARTED => {
@@ -540,7 +548,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             with_res(|r| r.gfx = None);
             LRESULT(0)
         }
+        // 置頂之後 10 秒仍未取消時，由保險計時器取消
+        WM_TIMER if wp.0 == elev::TOPMOST_TIMER => {
+            elev::topmost_off(hwnd, "timeout");
+            LRESULT(0)
+        }
         WM_DESTROY => {
+            // 視窗關閉前一定要取消置頂（已取消時不做事，也不記錄）
+            elev::topmost_off(hwnd, "close");
             // SAFETY: 結束訊息迴圈
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
@@ -616,6 +631,10 @@ fn start_install(hwnd: HWND, mode: Mode, fail: Fail, ms: u32) {
             }
             Flow::B => {
                 with_app(|a| a.waiting = true);
+                // 在背景執行緒呼叫 runas 之前先置頂，避免權限確認視窗結束時安裝畫面被其他視窗蓋住
+                if with_app(|a| a.topmost).unwrap_or(false) {
+                    elev::topmost_on(hwnd);
+                }
                 elev::start_worker(hwnd, scope, ms, fg);
                 return;
             }

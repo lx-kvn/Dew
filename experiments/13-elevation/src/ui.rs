@@ -294,6 +294,8 @@ pub struct App {
     pub launch: Launch,
     /// 流程 b 按「是」之後拉回前景的做法（`G` 鍵）
     pub fg: FgMode,
+    /// 流程 b 呼叫 runas 之前暫時置頂主視窗（`T` 鍵）
+    pub topmost: bool,
     /// 流程 c：剛勾選了整台電腦，要由 main 以 runas 重新啟動
     pub request_relaunch: bool,
     /// 完成頁按了「開啟」，要由 main 啟動 `--show-token`
@@ -342,6 +344,7 @@ impl App {
             waiting: false,
             launch: Launch::Auto,
             fg: FgMode::Handover,
+            topmost: true,
             request_relaunch: false,
             request_open: false,
         }
@@ -1456,7 +1459,7 @@ impl App {
     /// 視窗左下角的小字：目前的流程、是否已提升、「開啟」的啟動方式。
     fn draw_status(&self, g: &Gfx, t: &Theme) {
         let s = format!(
-            "流程 {} · {} · 開啟方式：{} · 前景：{}",
+            "流程 {} · {} · 開啟方式：{} · 前景：{} · 置頂：{}",
             self.flow.letter().to_uppercase(),
             if self.elevated {
                 "已提升"
@@ -1464,7 +1467,8 @@ impl App {
                 "未提升"
             },
             self.launch.name(),
-            self.fg.name()
+            self.fg.name(),
+            if self.topmost { "開" } else { "關" }
         );
         self.text(
             g,
@@ -1811,6 +1815,18 @@ impl App {
                 }
                 self.fg = self.fg.next();
                 self.show_toast(&format!("前景：{}", self.fg.name()));
+            }
+            'T' => {
+                // 等待權限期間不生效，因為置頂在呼叫 runas 之前就已經決定了
+                if self.waiting {
+                    return;
+                }
+                self.topmost = !self.topmost;
+                self.show_toast(if self.topmost {
+                    "置頂：開"
+                } else {
+                    "置頂：關"
+                });
             }
             'S' => {
                 self.slow = !self.slow;

@@ -117,6 +117,70 @@ impl FgMode {
     }
 }
 
+// ---------- 流程 b 暫時置頂 ----------
+
+/// 計時器代號：置頂之後 10 秒仍未取消時，由 `WM_TIMER` 取消。
+pub const TOPMOST_TIMER: usize = 0xD013;
+
+/// 目前主視窗是不是被本實驗暫時置頂。只在 UI 執行緒讀寫。
+static TOPMOST_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// 在呼叫 `runas` 之前把主視窗暫時置頂，並啟動 10 秒的保險計時器。
+/// 必須在 UI 執行緒呼叫。已經置頂時不重複處理。
+pub fn topmost_on(hwnd: HWND) {
+    if TOPMOST_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: hwnd 是本程式的視窗
+    let r = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    };
+    match r {
+        Ok(()) => {
+            TOPMOST_ACTIVE.store(true, Ordering::Relaxed);
+            ev("topmost-on", "成功");
+            // SAFETY: 計時器掛在本視窗上，視窗銷毀時由系統清掉
+            unsafe {
+                SetTimer(Some(hwnd), TOPMOST_TIMER, 10_000, None);
+            }
+        }
+        Err(e) => ev("topmost-on", &format!("失敗 {}", win32(&e))),
+    }
+}
+
+/// 取消暫時置頂。只有目前是置頂狀態才會動作，所以先發生的原因會被記錄，之後的呼叫都不做事。
+/// 必須在 UI 執行緒呼叫。
+pub fn topmost_off(hwnd: HWND, reason: &str) {
+    if !TOPMOST_ACTIVE.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: hwnd 是本程式的視窗；視窗已經銷毀時 KillTimer 與 SetWindowPos 只會失敗
+    let r = unsafe {
+        let _ = KillTimer(Some(hwnd), TOPMOST_TIMER);
+        SetWindowPos(
+            hwnd,
+            Some(HWND_NOTOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    };
+    match r {
+        Ok(()) => ev("topmost-off", &format!("{reason} 成功")),
+        Err(e) => ev("topmost-off", &format!("{reason} 失敗 {}", win32(&e))),
+    }
+}
+
 // ---------- 背景執行緒傳給視窗的訊息 ----------
 
 /// 使用者在權限確認視窗按了「否」。

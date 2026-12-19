@@ -59,8 +59,9 @@ exe 在 `../編譯產物/cargo-target-exp/release/elev13.exe`（相對 repo 根�
 | `U` | 切換範圍，等於按一下勾選框 |
 | `L` | 「開啟」的啟動方式在「自動」「直接」「透過檔案總管」之間循環 |
 | `G` | 流程 b 按「是」之後拉回前景的做法，在「交還」「代拉」之間切換。要在拖曳之前按，等待權限期間按了不生效 |
+| `T` | 流程 b 的「暫時置頂」開或關，預設為開。要在拖曳之前按，等待權限期間按了不生效 |
 
-視窗左下角的小字會顯示目前的流程、這個程序是否已提升、「開啟」的啟動方式，以及前景的做法，例如「前景：交還」。
+視窗左下角的小字會顯示目前的流程、這個程序是否已提升、「開啟」的啟動方式、前景的做法和暫時置頂的設定，例如「前景：交還 · 置頂：開」。
 
 ### 流程 b 的前景修正
 
@@ -71,9 +72,26 @@ exe 在 `../編譯產物/cargo-target-exp/release/elev13.exe`（相對 repo 根�
 
 事件紀錄新增 `allow-fg`、`set-fg-remote`（寫檔程式）和 `set-fg`（UI），細節為「成功」或「失敗 <GetLastError>」。UI 收到 `fg`（交還）或第一個 `p`（代拉）的 500 ms 後，會再記一次 `foreground`，細節為 `(after-fix)`，可以和 `(shellexecute-return)` 那一次比較。
 
+### 流程 b 的暫時置頂
+
+前景修正的紀錄顯示，`shellexecute-return` 到 `set-fg` 之間有 30～45 ms，使用者看得出安裝畫面先被其他視窗蓋住再回來。暫時置頂的目的是讓安裝畫面在這段時間內一直留在最上層，使用者就看不到被蓋住的瞬間。這個功能只用在流程 b，而且只在範圍是整台電腦、要呼叫 `runas` 時生效。
+
+- UI 在背景執行緒呼叫 `ShellExecuteExW` 之前，先在 UI 執行緒把主視窗設為 `HWND_TOPMOST`（不移動、不改大小、不啟用），並記 `topmost-on`。同時啟動一個 10 秒的計時器作為保險。
+- 取消置頂時改設為 `HWND_NOTOPMOST`，並記 `topmost-off <原因>`。先發生的原因生效，之後不再重複。原因有下列幾種：
+
+| 原因 | 時機 |
+|---|---|
+| `fg` | 交還模式：UI 執行緒處理完 `fg` 訊息的 `SetForegroundWindow` 之後 |
+| `progress` | 代拉模式：收到第一個進度之後 |
+| `denied` | 使用者在權限確認視窗按了「否」 |
+| `fail` | 任何失敗，包含管道在收到 `ok` 或 `err` 之前關閉 |
+| `done` | 收到 `ok`。這是保險，正常情況下前面已經取消 |
+| `timeout` | 置頂之後 10 秒仍未取消，由計時器取消 |
+| `close` | 視窗銷毀時仍在置頂（單子沒有列出，見下面「跟正式程式不一樣的地方」） |
+
 ### 事件紀錄
 
-有 `--log` 時，每個事件一行：`<系統毫秒> <自程式啟動起的毫秒> <pid> <角色> <事件> <細節>`。系統毫秒是自 1970 年起算，用來把不同程序的事件排序。角色是 `ui`、`ui-elevated`、`worker`、`show-token`、`cleanup`。事件有 `start`、`drop`、`shellexecute-call`、`shellexecute-return`、`ready-set`、`ready-wait-done`、`pipe-connected`、`pid-match`、`first-progress`、`done`、`foreground`、`marker`、`launch`、`exit`，以及流程 b 前景修正用的 `allow-fg`、`set-fg-remote`、`set-fg`。`foreground` 的細節會標示是哪一個時間點量的。
+有 `--log` 時，每個事件一行：`<系統毫秒> <自程式啟動起的毫秒> <pid> <角色> <事件> <細節>`。系統毫秒是自 1970 年起算，用來把不同程序的事件排序。角色是 `ui`、`ui-elevated`、`worker`、`show-token`、`cleanup`。事件有 `start`、`drop`、`shellexecute-call`、`shellexecute-return`、`ready-set`、`ready-wait-done`、`pipe-connected`、`pid-match`、`first-progress`、`done`、`foreground`、`marker`、`launch`、`exit`，以及流程 b 前景修正用的 `allow-fg`、`set-fg-remote`、`set-fg`，以及暫時置頂用的 `topmost-on`、`topmost-off`。`foreground` 的細節會標示是哪一個時間點量的。
 
 ## 建議的手測指令
 
@@ -101,6 +119,14 @@ New-Item -ItemType Directory -Force ../實驗/13-輸出 | Out-Null
 
 # 看權限資訊
 & $e --show-token
+
+# 流程 b 暫時置頂：比較「置頂：開」（預設）與「置頂：關」（先按 T）
+# 兩種都要各試「交還」（預設）和「代拉」（先按 G）
+& $e --flow b --scope machine --log ../實驗/13-輸出/machine-b-topmost-on.log
+& $e --flow b --scope machine --log ../實驗/13-輸出/machine-b-topmost-off.log
+
+# 對照組：記事本按「是」之後，權限確認視窗結束時螢幕閃動的樣子，與流程 b 比較。看完請自己關掉記事本
+Start-Process notepad -Verb RunAs
 ```
 
 每種流程都要試：按「是」、按「否」，以及完成後按「開啟」。按 `L` 切換三種啟動方式，各按一次「開啟」。
@@ -137,6 +163,7 @@ Windows 會對檔名含有 `setup`、`install` 等字的程式自動要求系統
 | a、b、c | 「開啟」三種設定下，`--show-token` 顯示的是否已提升 | 透過檔案總管：否 | 直接：否 | | a 的 UI 已提升，透過檔案總管啟動的程式回到 Medium 完整性。b 的 UI 沒有提升，直接啟動即可 |
 | 全部 | 切換範圍的選項的位置、文字和外觀 | | | | |
 | b | 流程 b 修正後，按「是」之後安裝畫面是否回到最前面（交還填在 a 欄、代拉填在 b 欄，紀錄裡的 `foreground ... (after-fix)`） | 交還：是 | 代拉：是 | 不適用 | 2026-12-19 使用者手測，兩種做法的安裝畫面都留在最前面。紀錄中 `allow-fg`、`set-fg`、`set-fg-remote` 都成功，`foreground` 兩次都是「是」 |
+| b | 流程 b 暫時置頂時，按「是」之後安裝畫面是否閃動（「置頂：開」填在 a 欄、「置頂：關」填在 b 欄、記事本對照填在 c 欄） | | | | |
 | 第 9 節 | 改名成 `Haze-1.0-setup.exe` 後是否跳出權限確認視窗 | | | | |
 
 ## 跟正式程式不一樣的地方
@@ -144,7 +171,8 @@ Windows 會對檔名含有 `setup`、`install` 等字的程式自動要求系統
 - 安裝是假的，只寫上面兩個記號，不寫日誌、不能還原。
 - 「開啟」不是開啟 App，而是啟動自己並加上 `--show-token`，用來觀察被啟動的程序有沒有提升。
 - 流程 b 的寫檔程式不支援 `F` 鍵（模擬失敗）。它只會回報成功，或寫記號失敗時回報 `err`。
-- 視窗左下角的流程、提升狀態和啟動方式的小字，以及 `U` `L` 兩個鍵，只有實驗有。
+- 視窗左下角的流程、提升狀態、啟動方式、前景做法和置頂設定的小字，以及 `U` `L` `G` `T` 四個鍵，只有實驗有。
+- 暫時置頂在視窗銷毀時若仍在置頂，會多記一次原因為 `close` 的 `topmost-off`，確保視窗關閉前一定已經取消。
 - 以 `runas` 啟動時加了 `SEE_MASK_NOASYNC` 和 `SEE_MASK_FLAG_NO_UI`，讓失敗時由本程式自己畫失敗頁，不由系統跳出錯誤對話框。權限確認視窗本身不受 `SEE_MASK_FLAG_NO_UI` 影響。
 
 ## 發現
@@ -154,6 +182,7 @@ Windows 會對檔名含有 `setup`、`install` 等字的程式自動要求系統
 ## 沒驗證到的部分
 
 - 整台電腦的範圍，三種流程都還沒有實際按過權限確認視窗，需要使用者在旁邊操作。
+- 暫時置頂只用目前使用者範圍、`open` 動詞的測試副本驗證過紀錄的順序（`fg`、`progress`、`done`、`timeout`、`fail` 各出現一次）。`denied` 需要按權限確認視窗的「否」，視覺上是否減少閃動也要由使用者親眼比較。
 - 流程 b 的核對 `GetProcessId(hProcess)` 是否一定等於寫檔程式自己的 pid，只用 `open` 動詞驗證過，`runas` 動詞下的結果要看手測紀錄裡的 `pid-match`。
 - 從已提升的程式用「透過檔案總管」啟動，是否真的降回未提升，要看 `--show-token` 的結果。
 - 提升時使用另一個系統管理員帳號（標準使用者輸入管理員密碼）的情況沒有考慮。這時提升後的程序屬於另一個使用者，`HKCU`、`%LOCALAPPDATA%` 和管道的存取權限都可能不同。
