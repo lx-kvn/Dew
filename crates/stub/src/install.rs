@@ -56,7 +56,10 @@ use crate::version::{self, VersionOrder};
 
 mod finish;
 mod rewind;
+mod scope;
 mod state;
+
+pub use scope::{BlockedWhy, FixedWhy, ScopeCheck, ScopeDecision, check_scopes};
 
 #[cfg(test)]
 pub(crate) mod tests;

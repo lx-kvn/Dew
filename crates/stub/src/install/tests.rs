@@ -44,6 +44,8 @@ pub(crate) struct Setup {
     pub(crate) version: String,
     /// 清單裡的程式名稱（`None` 沿用 `manifest_for` 的「測試程式」）。
     pub(crate) app_name: Option<String>,
+    /// `true` 時 `Setup` 改用 `t.env_all_users`（整台電腦範圍的測試環境）。
+    pub(crate) all_users: bool,
 }
 
 /// 測試用的圖示：PNG 開頭加一點內容就好，安裝只檢查開頭和大小，不解碼。
@@ -55,7 +57,11 @@ pub(crate) fn test_icon() -> Vec<u8> {
 
 impl Setup {
     pub(crate) fn new() -> Setup {
-        let files: Vec<(String, Vec<u8>)> = [
+        Setup::with_files(Setup::default_files())
+    }
+
+    fn default_files() -> Vec<(String, Vec<u8>)> {
+        [
             ("app.exe", "MZ-fake-main"),
             ("a.txt", "第一個檔案"),
             ("sub/b.txt", "bbb bbb bbb"),
@@ -64,8 +70,7 @@ impl Setup {
         ]
         .iter()
         .map(|(p, d)| (p.to_string(), d.as_bytes().to_vec()))
-        .collect();
-        Setup::with_files(files)
+        .collect()
     }
 
     /// 打包時沒放圖示。
@@ -76,24 +81,44 @@ impl Setup {
         s
     }
 
+    /// 與 `new` 相同，但安裝到 `t.env_all_users`（整台電腦範圍的測試環境）。
+    pub(crate) fn all_users() -> Setup {
+        Setup::build(Setup::default_files(), true)
+    }
+
     pub(crate) fn with_files(files: Vec<(String, Vec<u8>)>) -> Setup {
+        Setup::build(files, false)
+    }
+
+    fn build(files: Vec<(String, Vec<u8>)>, all_users: bool) -> Setup {
         let t = TestEnv::new();
+        let env = if all_users { &t.env_all_users } else { &t.env };
         // 開始功能表資料夾正式環境裡一定在。程式資料夾不一定（新電腦可能還沒有），
         // 這裡先建好；沒有的情況另外測（`程式資料夾還不存在也裝得起來`）。
-        fs::create_dir_all(&t.env.start_menu_dir).unwrap();
-        fs::create_dir_all(&t.env.programs_dir).unwrap();
+        fs::create_dir_all(&env.start_menu_dir).unwrap();
+        fs::create_dir_all(&env.programs_dir).unwrap();
         let exe = t.root.join("setup.exe");
         let s = Setup {
-            dir: t.env.programs_dir.join("Foo"),
+            dir: env.programs_dir.join("Foo"),
             exe,
             t,
             files,
             icon: Some(test_icon()),
             version: "1.2.3".into(),
             app_name: None,
+            all_users,
         };
         s.rebuild();
         s
+    }
+
+    /// 這個 `Setup` 安裝時用的環境。
+    pub(crate) fn env(&self) -> &Env {
+        if self.all_users {
+            &self.t.env_all_users
+        } else {
+            &self.t.env
+        }
     }
 
     /// 照 `files`、`icon` 重寫安裝檔。
@@ -131,7 +156,7 @@ impl Setup {
         cancel: &AtomicBool,
     ) -> Result<InstallReport, InstallError> {
         install_with(
-            &self.t.env,
+            self.env(),
             &self.exe,
             &self.dir,
             hooks,
@@ -142,20 +167,20 @@ impl Setup {
     }
 
     pub(crate) fn plain(&self) -> Result<InstallReport, InstallError> {
-        install(&self.t.env, &self.exe, &self.dir)
+        install(self.env(), &self.exe, &self.dir)
     }
 
     pub(crate) fn marker(&self) -> bool {
-        pending::exists(&self.t.env, APP_ID)
+        pending::exists(self.env(), APP_ID)
     }
 
     /// 解除安裝資料夾（ADR-0009）。
     pub(crate) fn udir(&self) -> PathBuf {
-        uninstall_dir(&self.t.env, APP_ID)
+        uninstall_dir(self.env(), APP_ID)
     }
 
     pub(crate) fn key(&self) -> String {
-        format!(r"{}\{APP_ID}", self.t.env.uninstall_key_parent)
+        format!(r"{}\{APP_ID}", self.env().uninstall_key_parent)
     }
 }
 
@@ -3403,4 +3428,67 @@ fn prior_shortcuts_建立後搬走就不算() {
         prior_shortcuts(&runs),
         vec![PathBuf::from(r"C:\SM\B.lnk"), PathBuf::from(r"C:\SM\c.lnk")]
     );
+}
+
+#[test]
+fn 整台電腦的測試環境裝得起來也拆得掉() {
+    let s = Setup::all_users();
+    let report = s.plain().unwrap();
+    let machine = &s.t.env_all_users;
+    let user = &s.t.env;
+
+    // 日誌的開始紀錄是整台電腦範圍，所有登錄表項目都在 HKCU（測試不寫 HKLM）。
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].begin.scope, RunScope::Machine);
+    let mut reg_ops = 0;
+    for op in &runs[0].ops {
+        match op {
+            Op::RegCreateKey { root, .. } | Op::RegSetValue { root, .. } => {
+                assert_eq!(*root, RegRoot::Hkcu, "{op:?}");
+                reg_ops += 1;
+            }
+            _ => {}
+        }
+    }
+    assert!(reg_ops > 0, "日誌裡沒有登錄表項目");
+
+    // 解除安裝資訊機碼只在整台電腦的位置。
+    let key_of = |e: &Env| format!(r"{}\{APP_ID}", e.uninstall_key_parent);
+    assert!(registry::key_exists(RegRoot::Hkcu, &key_of(machine)).unwrap());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &key_of(user)).unwrap());
+
+    // 捷徑只在整台電腦的開始功能表。
+    assert!(report.shortcut.is_file());
+    assert!(report.shortcut.starts_with(&machine.start_menu_dir));
+    let lnks = |dir: &Path| -> usize {
+        if !dir.exists() {
+            return 0;
+        }
+        fs::read_dir(dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "lnk")
+            })
+            .count()
+    };
+    assert_eq!(lnks(&machine.start_menu_dir), 1);
+    assert_eq!(lnks(&user.start_menu_dir), 0);
+
+    // 目前使用者範圍的位置完全沒有被碰到。
+    assert!(!user.programs_dir.exists());
+    assert!(!user.data_dir.exists());
+
+    let done = uninstall::uninstall(machine, &journal_path(&s)).unwrap();
+    assert!(done.report.is_clean(), "{:?}", done.report);
+    assert!(!s.dir.exists());
+    assert!(!report.shortcut.exists());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &key_of(machine)).unwrap());
+    assert!(!s.udir().exists());
+    assert!(!user.programs_dir.exists());
+    assert!(!user.data_dir.exists());
 }
