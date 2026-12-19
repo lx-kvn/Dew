@@ -184,7 +184,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [091](m6/091-scope-in-manifest-and-cli.md) | 負載清單新增預設範圍和鎖定範圍兩個欄位，命令列的打包工具可以設定 | 否 | DeepSeek | Opus | 完成 |
 | [092](m6/092-packager-scope-switches.md) | 打包工具的「進階」新增範圍的兩個開關 | 否 | DeepSeek | Opus＋使用者看實際視窗 | 待做 |
 | [093](m6/093-decide-scope.md) | 判斷是否已經安裝時檢查兩種範圍，並決定這次安裝的範圍 | 是 | Sonnet | Opus | 完成 |
-| [094](m6/094-pipe-and-messages.md) | 安裝畫面與寫檔程式之間的具名管道和訊息格式 | 是 | Sonnet | Opus | 待做 |
+| [094](m6/094-pipe-and-messages.md) | 安裝畫面與寫檔程式之間的具名管道和訊息格式 | 是 | Sonnet | Opus | 完成 |
 | 095 | 寫檔程式的執行模式，以及安裝畫面接收進度與結果 | 是 | Sonnet | Opus | 待寫細 |
 | 096 | 安裝畫面新增範圍的勾選框，整台電腦範圍以權限確認視窗啟動寫檔程式 | 是 | Sonnet | Opus＋使用者手測 | 待寫細 |
 | 097 | 整台電腦範圍的解除安裝與自我刪除 | 是 | Sonnet | Opus＋使用者手測 | 待設計 |

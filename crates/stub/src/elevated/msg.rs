@@ -1,0 +1,173 @@
+//! 管道上的訊息格式。一則訊息是一行 UTF-8 的 JSON，以 `\n` 結尾。
+
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// 一行訊息的長度上限，單位是 bytes，不含結尾的 `\n`。
+pub const MAX_LINE: usize = 64 * 1024;
+
+/// 寫檔程式送給安裝畫面的訊息。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "msg", rename_all = "snake_case")]
+pub enum ToUi {
+    /// 寫檔程式已經呼叫 AllowSetForegroundWindow，安裝畫面可以把自己移到前景（ADR-0015 第 2 節）。
+    Foreground,
+    /// 進度。`done` 不大於 `total`。
+    Progress { done: u64, total: u64 },
+    /// 安裝結束。這是寫檔程式送出的最後一則訊息。
+    Finished { result: Finished },
+}
+
+/// 安裝的結果，內容對應安裝畫面的結果頁。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Finished {
+    /// 安裝完成。`kept` 是升級時改名保留的檔案（相對安裝資料夾的路徑），
+    /// `left_behind` 表示有刪不掉、留到下次處理的暫存檔，`main_exe` 是主程式的絕對路徑。
+    Installed {
+        kept: Vec<String>,
+        left_behind: bool,
+        main_exe: PathBuf,
+    },
+    /// 安裝失敗，已全部還原。
+    RolledBack { cause: WireCause },
+    /// 安裝失敗，還有沒拆掉的東西。`left` 是顯示用的項目。
+    Incomplete { left: Vec<String> },
+    /// 已經裝過，而且無法升級。
+    AlreadyInstalled,
+    /// 使用者取消，已全部還原。
+    Cancelled,
+    /// 有程式開著升級要取代或搬走的檔案，什麼都沒動。`apps` 是程式名稱。
+    InUse { apps: Vec<String> },
+}
+
+/// 安裝失敗的原因，對應畫面的 `Cause`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireCause {
+    DiskFull,
+    Blocked,
+    Other,
+}
+
+/// 安裝畫面送給寫檔程式的訊息。
+///
+/// 規則：寫檔程式不從管道接收任何會改變安裝內容的資訊，例如安裝目錄或檔案（ADR-0015 第 2 節）。
+/// 因此這個型別目前只有 `Cancel`，而且不帶任何資料。之後若要新增種類，
+/// 必須先確認它不會改變要安裝什麼、裝到哪裡。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "msg", rename_all = "snake_case")]
+pub enum ToWorker {
+    /// 使用者按了關閉。寫檔程式盡快停下來並還原。
+    Cancel,
+}
+
+/// 把一則訊息轉成一行，含結尾的 `\n`。超過 [`MAX_LINE`] 時回傳錯誤。
+pub fn encode<T: Serialize>(msg: &T) -> io::Result<Vec<u8>> {
+    // serde_json::to_string 的輸出不含換行。
+    let mut line = serde_json::to_string(msg)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+        .into_bytes();
+    if line.len() > MAX_LINE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("訊息長度 {} bytes，超過上限 {MAX_LINE} bytes", line.len()),
+        ));
+    }
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// 讀取訊息時發生的錯誤。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MsgError {
+    /// 一行超過 [`MAX_LINE`]，或還沒成行的資料已經超過 [`MAX_LINE`]。
+    TooLong,
+    /// 不是 UTF-8，或不是這個型別認得的 JSON（包含不認得的 `msg` 或 `kind`）。
+    Bad(String),
+}
+
+impl fmt::Display for MsgError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MsgError::TooLong => write!(f, "訊息長度超過上限"),
+            MsgError::Bad(why) => write!(f, "訊息格式不正確：{why}"),
+        }
+    }
+}
+
+impl std::error::Error for MsgError {}
+
+/// 從位元組流切出一行一行的訊息。
+///
+/// 還沒成行的資料最多保留 [`MAX_LINE`] bytes，所以對方一直送不換行的資料時，記憶體用量有上限。
+/// 回傳錯誤之後，這個物件會一直回傳同樣的錯誤。呼叫者收到錯誤就要中斷連線。
+#[derive(Debug, Default)]
+pub struct LineReader {
+    /// 已經讀到但還沒成行的資料。
+    buf: Vec<u8>,
+    /// 曾經發生的錯誤。有值之後不再處理新的資料。
+    failed: Option<MsgError>,
+}
+
+impl LineReader {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 是否還有不成行的資料。對方關閉連線時，用來判斷最後一行是否被截斷。
+    pub fn has_pending(&self) -> bool {
+        !self.buf.is_empty()
+    }
+
+    /// 放入新讀到的資料，回傳這次湊成的每一則訊息。
+    pub fn push<T: DeserializeOwned>(&mut self, data: &[u8]) -> Result<Vec<T>, MsgError> {
+        if let Some(e) = &self.failed {
+            return Err(e.clone());
+        }
+        match self.split(data) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                self.buf = Vec::new();
+                self.failed = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    fn split<T: DeserializeOwned>(&mut self, data: &[u8]) -> Result<Vec<T>, MsgError> {
+        let mut out = Vec::new();
+        let mut rest = data;
+        while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
+            let (head, tail) = rest.split_at(pos);
+            // 先檢查長度再複製，避免對方送來很大的資料時多用記憶體。
+            if self.buf.len() + head.len() > MAX_LINE {
+                return Err(MsgError::TooLong);
+            }
+            self.buf.extend_from_slice(head);
+            let line = std::mem::take(&mut self.buf);
+            out.push(parse_line(&line)?);
+            rest = &tail[1..];
+        }
+        if self.buf.len() + rest.len() > MAX_LINE {
+            return Err(MsgError::TooLong);
+        }
+        self.buf.extend_from_slice(rest);
+        Ok(out)
+    }
+}
+
+fn parse_line<T: DeserializeOwned>(line: &[u8]) -> Result<T, MsgError> {
+    // serde_json 會略過前後的空白（包含 `\r`），但格式規定一行就是一個 JSON，所以這裡不容忍。
+    if line.first().is_some_and(u8::is_ascii_whitespace)
+        || line.last().is_some_and(u8::is_ascii_whitespace)
+    {
+        return Err(MsgError::Bad("訊息前後不可有空白".to_string()));
+    }
+    let text = std::str::from_utf8(line).map_err(|e| MsgError::Bad(e.to_string()))?;
+    serde_json::from_str(text).map_err(|e| MsgError::Bad(e.to_string()))
+}

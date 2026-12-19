@@ -1,5 +1,6 @@
 //! 安裝檔空殼本體的邏輯。
 
+pub mod elevated;
 pub mod env;
 pub mod install;
 pub mod journal;
