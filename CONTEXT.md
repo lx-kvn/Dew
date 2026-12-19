@@ -63,6 +63,7 @@
 | **顏色的用途** | `crates/ui/src/color.rs` 的 `Theme` 依用途命名顏色，例如 `warning` 是警告符號的底色，`warning_text` 是警告的文字。畫文字一律用 `*_text` 的欄位，畫圖形用不帶 `_text` 的欄位。文字對背景至少 4.5:1，圖形至少 3:1（WCAG 2.1 AA），`color.rs` 的測試會檢查。見 ADR-0014 | 已定案 |
 | **用 CPU 畫** | Direct2D 不用顯示卡、自己用 CPU 畫（software render target），有動畫時用 DwmFlush 對齊螢幕更新。省掉準備顯示卡的約 245 ms | 已定案 |
 | **安裝範圍 (Scope)** | 裝給「目前使用者」（`%LOCALAPPDATA%\Programs`、`HKCU`、不用管理員）或「整台電腦」（`Program Files`、`HKLM`、要管理員）。M1 只做目前使用者，最終兩種都要。見 ADR-0006 | 已定案 |
+| **寫檔程式 (Worker)** | 範圍是整台電腦時，安裝畫面以 `runas` 啟動的另一個自己。它以系統管理員權限執行，負責所有寫入和刪除，進度透過具名管道傳回安裝畫面。安裝畫面本身一直以一般權限執行。見 ADR-0015 | 提議中 |
 | **MSIX 引擎** | 交給 Windows 的套件系統安裝。放在待辦，M1 不做 | 待辦 |
 | **舊專案** | `mac-style-windows-installer`（Python 版）。跟本專案完全切開，不相容，只當參考書。見 ADR-0003 | 已定案 |
 
