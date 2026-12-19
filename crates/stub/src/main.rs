@@ -11,6 +11,8 @@
 //! 解除安裝，沒有畫面（測試）：uninstall.exe --test-env <暫存根目錄> <測試機碼> [--log <檔案>] --no-ui
 //! ```
 //!
+//! 寫檔程式（任務單 095）：      stub.exe --worker <管道名稱> <畫面 pid> --install-to <資料夾> [--test-env <暫存根目錄> <測試機碼>] [--log <檔案>]
+//!
 //! 解除安裝的原檔不開畫面：把自己複製到暫存資料夾、從那裡啟動並結束（任務單 015）。
 //! 暫存那份收到 `--uninstall-from <日誌> --parent <handle>`（只有 stub 自己會傳）才真的動手拆，
 //! 原檔收到的測試參數原樣跟在後面（正式環境就只有這兩個）。暫存那份開「拖到資源回收筒」的
@@ -32,9 +34,12 @@ use windows::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWNORMAL,
+};
 use windows::core::{HSTRING, PCWSTR, w};
 
+use stub::elevated::{self, Finished, Sender, ToUi, ToWorker, WireCause};
 use stub::env::Env;
 use stub::install::{
     self, Check, Conflict, InstallError, InstallReport, Kind as CheckKind, Progress,
@@ -114,24 +119,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let (test_root, reg_root) =
         test_env.ok_or("要加 --test-env <暫存根目錄> <測試機碼>（沒有任何參數才是正式環境）")?;
 
-    if !(reg_root.starts_with(TEST_REG_PREFIX)
-        && reg_root.len() > TEST_REG_PREFIX.len()
-        && !reg_root.contains(".."))
-    {
-        return Err(format!(
-            "測試機碼一定要在 {TEST_REG_PREFIX} 底下：{reg_root}"
-        ));
-    }
-    if !plain(&test_root) {
-        return Err("暫存根目錄要是絕對路徑，而且不能有 ..".into());
-    }
+    check_test_env(&test_root, &reg_root)?;
     if let Some(install_to) = &install_to {
-        if !plain(install_to) {
-            return Err("暫存根目錄和安裝資料夾都要是絕對路徑，而且不能有 ..".into());
-        }
-        if !install_to.starts_with(&test_root) || *install_to == test_root {
-            return Err("安裝資料夾一定要在暫存根目錄底下".into());
-        }
+        check_install_in_root(install_to, &test_root)?;
     }
     if let Some(from) = &from
         && !plain(from)
@@ -147,6 +137,33 @@ fn parse(args: &[String]) -> Result<Args, String> {
         parent,
         no_ui,
     })
+}
+
+/// 測試機碼一定要在測試前綴底下，暫存根目錄要是乾淨的絕對路徑。`parse` 和 `parse_worker` 共用。
+fn check_test_env(test_root: &Path, reg_root: &str) -> Result<(), String> {
+    if !(reg_root.starts_with(TEST_REG_PREFIX)
+        && reg_root.len() > TEST_REG_PREFIX.len()
+        && !reg_root.contains(".."))
+    {
+        return Err(format!(
+            "測試機碼一定要在 {TEST_REG_PREFIX} 底下：{reg_root}"
+        ));
+    }
+    if !plain(test_root) {
+        return Err("暫存根目錄要是絕對路徑，而且不能有 ..".into());
+    }
+    Ok(())
+}
+
+/// 安裝資料夾要是乾淨的絕對路徑，而且在暫存根目錄底下、不等於它。`parse` 和 `parse_worker` 共用。
+fn check_install_in_root(install_to: &Path, test_root: &Path) -> Result<(), String> {
+    if !plain(install_to) {
+        return Err("暫存根目錄和安裝資料夾都要是絕對路徑，而且不能有 ..".into());
+    }
+    if !install_to.starts_with(test_root) || *install_to == *test_root {
+        return Err("安裝資料夾一定要在暫存根目錄底下".into());
+    }
+    Ok(())
 }
 
 /// 絕對路徑、而且沒有 `..`。
@@ -165,11 +182,87 @@ enum Launch {
     TestUi(Args),
     /// 有 `--install-to` 或 `--no-ui`：測試環境，沒有畫面（照舊）。
     Headless(Args),
+    /// `--worker`：以系統管理員權限執行的寫檔程式（任務單 095）。
+    Worker(WorkerArgs),
+}
+
+/// 寫檔程式的參數。
+#[derive(Debug, PartialEq, Eq)]
+struct WorkerArgs {
+    /// 管道的完整名稱。格式由 `elevated::connect` 檢查，這裡不檢查。
+    pipe: String,
+    /// 安裝畫面的 pid。
+    ui_pid: u32,
+    install_to: PathBuf,
+    /// `--test-env` 的兩個值。沒有時是正式環境。
+    test: Option<(PathBuf, String)>,
+    log: Option<PathBuf>,
+}
+
+/// 解析 `--worker` 後面的參數（不含 `--worker` 本身）。
+fn parse_worker(args: &[String]) -> Result<WorkerArgs, String> {
+    let (Some(pipe), Some(pid)) = (args.first(), args.get(1)) else {
+        return Err("--worker 後面要接管道名稱和畫面的 pid".into());
+    };
+    let ui_pid = match pid.parse::<u32>() {
+        Ok(n) if n != 0 => n,
+        _ => return Err("畫面的 pid 不正確".into()),
+    };
+    let mut install_to: Option<PathBuf> = None;
+    let mut test: Option<(PathBuf, String)> = None;
+    let mut log: Option<PathBuf> = None;
+    let mut it = args[2..].iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--install-to" => {
+                if install_to.is_some() {
+                    return Err("--install-to 只能出現一次".into());
+                }
+                install_to = Some(PathBuf::from(
+                    it.next().ok_or("--install-to 後面要接資料夾")?,
+                ));
+            }
+            "--test-env" => {
+                if test.is_some() {
+                    return Err("--test-env 只能出現一次".into());
+                }
+                let root = it.next().ok_or("--test-env 後面要接暫存根目錄和測試機碼")?;
+                let reg = it.next().ok_or("--test-env 後面要接暫存根目錄和測試機碼")?;
+                test = Some((PathBuf::from(root), reg.clone()));
+            }
+            "--log" => {
+                if log.is_some() {
+                    return Err("--log 只能出現一次".into());
+                }
+                log = Some(PathBuf::from(it.next().ok_or("--log 後面要接檔案")?));
+            }
+            other => return Err(format!("不認得的參數：{other}")),
+        }
+    }
+    let install_to = install_to.ok_or("缺 --install-to <資料夾>")?;
+    if !plain(&install_to) {
+        return Err("安裝資料夾要是絕對路徑，而且不能有 ..".into());
+    }
+    if let Some((root, reg)) = &test {
+        check_test_env(root, reg)?;
+        check_install_in_root(&install_to, root)?;
+    }
+    Ok(WorkerArgs {
+        pipe: pipe.clone(),
+        ui_pid,
+        install_to,
+        test,
+        log,
+    })
 }
 
 fn launch(argv: &[String]) -> Result<Launch, String> {
     if argv.is_empty() {
         return Ok(Launch::Production);
+    }
+    // 寫檔程式：`--worker` 一定是第一個參數。
+    if argv[0] == "--worker" {
+        return parse_worker(&argv[1..]).map(Launch::Worker);
     }
     // 正式環境的暫存那份：hand_off 傳的順序就是這樣，後面沒有別的參數。
     if let [f, from, p, parent] = argv
@@ -286,6 +379,8 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
                 return 2;
             }
         },
+        // 寫檔程式不清殘留、不開視窗，也不建立一般的環境。
+        Launch::Worker(args) => return run_worker(args, say),
         Launch::TestUi(args) | Launch::Headless(args) => {
             let env = Env::for_test(&args.test_root, &args.reg_root);
             if let Err(e) = install::prepare_test_env(&env, &args.reg_root) {
@@ -312,7 +407,8 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
 
     // 暫存那份是從暫存資料夾啟動的，旁邊沒有日誌，不能用 detect 判斷。
     let test_args = match &launch {
-        Launch::Production => None,
+        // 寫檔程式在上面已經回傳，不會走到這裡。
+        Launch::Production | Launch::Worker(_) => None,
         Launch::ProductionCopy { from, parent } => {
             return run_copy(&env, from, parent, true, &exe, say);
         }
@@ -576,6 +672,11 @@ fn outcome_of(
     result: Result<InstallReport, InstallError>,
     install_dir: &Path,
 ) -> (UiOutcome, Option<PathBuf>) {
+    ui_outcome(finished_of(result, install_dir))
+}
+
+/// 安裝核心的結果轉成管道上的結果。
+fn finished_of(result: Result<InstallReport, InstallError>, install_dir: &Path) -> Finished {
     let report = match result {
         Ok(r) => {
             let kept = r
@@ -584,25 +685,64 @@ fn outcome_of(
                 .map(|p| shown(p, &r.install_dir))
                 .collect();
             let left_behind = !r.left_behind.is_empty();
-            return (UiOutcome::Installed { kept, left_behind }, Some(r.main_exe));
+            return Finished::Installed {
+                kept,
+                left_behind,
+                main_exe: r.main_exe,
+            };
         }
         Err(e) => e,
     };
-    let outcome = match report {
-        InstallError::Cancelled => UiOutcome::Cancelled,
-        InstallError::AlreadyInstalled { .. } => UiOutcome::AlreadyInstalled,
-        InstallError::RolledBack { cause, .. } if cause.is_cancelled() => UiOutcome::Cancelled,
-        InstallError::RolledBack { cause, .. } => UiOutcome::InstallRolledBack(cause_of(&*cause)),
-        InstallError::RollbackIncomplete { report, note, .. } => {
-            UiOutcome::InstallIncomplete(left_over(&report, note.as_deref(), install_dir))
-        }
-        InstallError::PreviousCleanupIncomplete { report } => {
-            UiOutcome::InstallIncomplete(left_over(&report, None, install_dir))
-        }
-        InstallError::InUse { apps } => UiOutcome::InstallInUse(apps),
-        other => UiOutcome::InstallRolledBack(cause_of(&other)),
-    };
-    (outcome, None)
+    match report {
+        InstallError::Cancelled => Finished::Cancelled,
+        InstallError::AlreadyInstalled { .. } => Finished::AlreadyInstalled,
+        InstallError::RolledBack { cause, .. } if cause.is_cancelled() => Finished::Cancelled,
+        InstallError::RolledBack { cause, .. } => Finished::RolledBack {
+            cause: wire_cause(cause_of(&*cause)),
+        },
+        InstallError::RollbackIncomplete { report, note, .. } => Finished::Incomplete {
+            left: left_over(&report, note.as_deref(), install_dir),
+        },
+        InstallError::PreviousCleanupIncomplete { report } => Finished::Incomplete {
+            left: left_over(&report, None, install_dir),
+        },
+        InstallError::InUse { apps } => Finished::InUse { apps },
+        other => Finished::RolledBack {
+            cause: wire_cause(cause_of(&other)),
+        },
+    }
+}
+
+/// 管道上的結果轉成畫面的結果。第二個值是主程式的位置，只有安裝完成時有值。
+fn ui_outcome(f: Finished) -> (UiOutcome, Option<PathBuf>) {
+    match f {
+        Finished::Installed {
+            kept,
+            left_behind,
+            main_exe,
+        } => (UiOutcome::Installed { kept, left_behind }, Some(main_exe)),
+        Finished::RolledBack { cause } => (UiOutcome::InstallRolledBack(ui_cause(cause)), None),
+        Finished::Incomplete { left } => (UiOutcome::InstallIncomplete(left), None),
+        Finished::AlreadyInstalled => (UiOutcome::AlreadyInstalled, None),
+        Finished::Cancelled => (UiOutcome::Cancelled, None),
+        Finished::InUse { apps } => (UiOutcome::InstallInUse(apps), None),
+    }
+}
+
+fn wire_cause(c: Cause) -> WireCause {
+    match c {
+        Cause::DiskFull => WireCause::DiskFull,
+        Cause::Blocked => WireCause::Blocked,
+        Cause::Other => WireCause::Other,
+    }
+}
+
+fn ui_cause(c: WireCause) -> Cause {
+    match c {
+        WireCause::DiskFull => Cause::DiskFull,
+        WireCause::Blocked => Cause::Blocked,
+        WireCause::Other => Cause::Other,
+    }
 }
 
 /// 沿著錯誤鏈找出系統層的原因：磁碟滿了、檔案被擋住，其他都用通用說法。
@@ -651,6 +791,145 @@ fn left_over(report: &Report, note: Option<&str>, install_dir: &Path) -> Vec<Str
         left.push(note.map_or_else(|| "部分已安裝的項目".to_string(), str::to_string));
     }
     left
+}
+
+/// 送出最後的結果。送出失敗只寫 log，因為這時沒有別的管道可以回報。
+fn send_finished(sender: &Sender, finished: Finished, say: &mut dyn FnMut(&str)) {
+    if let Err(e) = sender.send(&ToUi::Finished { result: finished }) {
+        say(&format!("送不出結果：{e}"));
+    }
+}
+
+/// 寫檔程式還沒動手就停下來：寫 log，並告訴安裝畫面已經還原（什麼都沒有寫入）。
+fn worker_refuse(sender: &Sender, why: &str, say: &mut dyn FnMut(&str)) -> u8 {
+    say(why);
+    let finished = Finished::RolledBack {
+        cause: WireCause::Other,
+    };
+    send_finished(sender, finished, say);
+    1
+}
+
+/// 寫檔程式（任務單 095，ADR-0015 第 2 節）。結束碼：0 安裝完成、1 沒有裝好、
+/// 3 連不上安裝畫面（這時什麼都沒有寫入）。
+fn run_worker(args: &WorkerArgs, say: &mut dyn FnMut(&str)) -> u8 {
+    // 1. 連上管道。在這之前不讀寫任何安裝相關的東西。
+    let conn = match elevated::connect(&args.pipe, args.ui_pid) {
+        Ok(c) => c,
+        Err(e) => {
+            say(&format!("連不上安裝畫面：{e}"));
+            return 3;
+        }
+    };
+    // 2. 允許安裝畫面移到前景。失敗也不影響安裝，所以忽略。
+    // SAFETY: 沒有指標參數，只是允許指定的行程呼叫 SetForegroundWindow。
+    let _ = unsafe { AllowSetForegroundWindow(args.ui_pid) };
+    if let Err(e) = conn.send(&ToUi::Foreground) {
+        say(&format!("送不出訊息：{e}"));
+        return 3;
+    }
+    // 3. 開始接收取消。接收的執行緒拿走 conn，主執行緒之後只用 sender 送訊息。
+    let sender = match conn.sender() {
+        Ok(s) => s,
+        Err(e) => {
+            say(&format!("無法複製管道：{e}"));
+            return 3;
+        }
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let spawned = thread::Builder::new()
+        .name("worker-recv".into())
+        .spawn(move || {
+            let mut conn = conn;
+            loop {
+                // 收到取消、安裝畫面關閉了管道，或讀取失敗，都要停下來還原。
+                let stop = match conn.recv::<ToWorker>() {
+                    Ok(msgs) => {
+                        msgs.is_empty() || msgs.iter().any(|m| matches!(m, ToWorker::Cancel))
+                    }
+                    Err(_) => true,
+                };
+                if stop {
+                    flag.store(true, Ordering::Release);
+                    break;
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        say(&format!("無法開啟接收訊息的執行緒：{e}"));
+        return 3;
+    }
+    // 4. 建立環境。
+    let env = match &args.test {
+        Some((root, reg)) => {
+            let env = Env::for_test_all_users(root, reg);
+            if let Err(e) = install::prepare_test_env(&env, reg) {
+                return worker_refuse(&sender, &format!("準備測試環境失敗：{e}"), say);
+            }
+            env
+        }
+        None => match Env::all_users() {
+            Ok(env) => env,
+            Err(e) => {
+                return worker_refuse(&sender, &format!("取得系統資料夾失敗：{e}"), say);
+            }
+        },
+    };
+    // 5. 取得自己的位置。
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            return worker_refuse(&sender, &format!("找不到自己的位置：{e}"), say);
+        }
+    };
+    // 6. 核對身分和安裝資料夾。以下任何一項不成立，都還沒有寫入任何東西。
+    match role::detect(&exe) {
+        Ok(Role::Install) => {}
+        Ok(_) => return worker_refuse(&sender, "身分不對：這支程式不是安裝檔", say),
+        Err(e) => return worker_refuse(&sender, &format!("判斷不出身分：{e}"), say),
+    }
+    let check = match install::check(&env, &exe) {
+        Ok(c) => c,
+        Err(e) => return worker_refuse(&sender, &format!("安裝前檢查失敗：{e}"), say),
+    };
+    if check.manifest.scope_locked && check.manifest.scope_default == payload::InstallScope::User {
+        return worker_refuse(&sender, "這個安裝檔鎖定只安裝給目前使用者，不動手", say);
+    }
+    let proposed = check.conflict.as_ref().and_then(|c| c.proposed.as_ref());
+    if args.install_to != check.install_dir && Some(&args.install_to) != proposed {
+        return worker_refuse(
+            &sender,
+            &format!(
+                "安裝資料夾不是安裝核心算出來的位置，不動手：{}",
+                args.install_to.display()
+            ),
+            say,
+        );
+    }
+    say(&format!("安裝到：{}", args.install_to.display()));
+    // 7. 安裝。進度送不出去就算了，結果才重要。
+    let mut progress = |p: Progress| {
+        let _ = sender.send(&ToUi::Progress {
+            done: p.done_bytes,
+            total: p.total_bytes,
+        });
+    };
+    let result = install::install_watched(&env, &exe, &args.install_to, &mut progress, &cancel);
+    // 8. 送出結果。
+    if let Err(e) = &result {
+        say(&format!("失敗：{e}"));
+    }
+    let finished = finished_of(result, &args.install_to);
+    say(&format!("結果：{finished:?}"));
+    let code = if matches!(finished, Finished::Installed { .. }) {
+        0
+    } else {
+        1
+    };
+    send_finished(&sender, finished, say);
+    // 9. 不等接收執行緒。行程結束時管道自動關閉，已經寫入的資料仍然讀得到。
+    code
 }
 
 fn run_install(env: &Env, args: &Args, exe: &Path, say: &mut dyn FnMut(&str)) -> u8 {
@@ -1329,6 +1608,211 @@ mod tests {
         // 只有 --log、沒有 --test-env：不當成正式環境
         assert!(launch(&v(&["--log", r"C:\t\l.txt"])).is_err());
         assert!(launch(&v(&["--bogus"])).is_err());
+    }
+
+    // ---------- 095：寫檔程式的參數 ----------
+
+    const PIPE: &str = r"\\.\pipe\Dew-0123456789abcdef0123456789abcdef";
+
+    fn worker_ok() -> Vec<String> {
+        v(&[
+            "--worker",
+            PIPE,
+            "1234",
+            "--install-to",
+            r"C:\t\Machine\Programs\Foo",
+            "--test-env",
+            r"C:\t",
+            r"Software\DewTest\abc",
+            "--log",
+            r"C:\t\l.txt",
+        ])
+    }
+
+    #[test]
+    fn parse_worker_正確的參數() {
+        let Ok(Launch::Worker(a)) = launch(&worker_ok()) else {
+            panic!("應該是 Worker");
+        };
+        assert_eq!(
+            a,
+            WorkerArgs {
+                pipe: PIPE.into(),
+                ui_pid: 1234,
+                install_to: PathBuf::from(r"C:\t\Machine\Programs\Foo"),
+                test: Some((PathBuf::from(r"C:\t"), r"Software\DewTest\abc".into())),
+                log: Some(PathBuf::from(r"C:\t\l.txt")),
+            }
+        );
+        // 正式環境：沒有 --test-env，也沒有 --log。
+        let a = parse_worker(&v(&[PIPE, "7", "--install-to", r"C:\Program Files\Foo"])).unwrap();
+        assert_eq!(a.test, None);
+        assert_eq!(a.log, None);
+        assert_eq!(a.install_to, PathBuf::from(r"C:\Program Files\Foo"));
+    }
+
+    #[test]
+    fn parse_worker_每一種錯誤() {
+        let err = |a: &[&str]| parse_worker(&v(a)).unwrap_err();
+        let missing = "--worker 後面要接管道名稱和畫面的 pid";
+        assert_eq!(err(&[]), missing);
+        assert_eq!(err(&[PIPE]), missing);
+        for pid in ["0", "abc", "-1", "4294967296", ""] {
+            assert_eq!(err(&[PIPE, pid]), "畫面的 pid 不正確", "{pid}");
+        }
+        assert_eq!(err(&[PIPE, "1"]), "缺 --install-to <資料夾>");
+        let base = [PIPE, "1", "--install-to", r"C:\t\Foo"];
+        let with = |extra: &[&str]| {
+            let mut a: Vec<&str> = base.to_vec();
+            a.extend(extra);
+            err(&a)
+        };
+        for bad in ["--no-ui", "--uninstall-from", "--parent", "--worker", "x"] {
+            assert_eq!(with(&[bad]), format!("不認得的參數：{bad}"));
+        }
+        assert_eq!(
+            with(&["--install-to", r"C:\t\Bar"]),
+            "--install-to 只能出現一次"
+        );
+        let test = ["--test-env", r"C:\t", r"Software\DewTest\abc"];
+        assert_eq!(
+            with(&[test[0], test[1], test[2], test[0], test[1], test[2]]),
+            "--test-env 只能出現一次"
+        );
+        assert_eq!(with(&["--log", "a", "--log", "b"]), "--log 只能出現一次");
+        assert_eq!(with(&["--log"]), "--log 後面要接檔案");
+        assert_eq!(
+            with(&["--test-env", r"C:\t"]),
+            "--test-env 後面要接暫存根目錄和測試機碼"
+        );
+        assert_eq!(
+            err(&[PIPE, "1", "--install-to"]),
+            "--install-to 後面要接資料夾"
+        );
+        // 安裝資料夾要是乾淨的絕對路徑。
+        for bad in ["Foo", r"C:\t\..\x"] {
+            assert_eq!(
+                err(&[PIPE, "1", "--install-to", bad]),
+                "安裝資料夾要是絕對路徑，而且不能有 .."
+            );
+        }
+        // 測試環境：機碼、根目錄、安裝資料夾的位置。
+        let with_test = |reg: &str, root: &str, to: &str| {
+            err(&[PIPE, "1", "--install-to", to, "--test-env", root, reg])
+        };
+        assert!(with_test(r"Software\Other", r"C:\t", r"C:\t\Foo").starts_with("測試機碼一定要在"));
+        assert_eq!(
+            with_test(r"Software\DewTest\abc", "t", r"C:\t\Foo"),
+            "暫存根目錄要是絕對路徑，而且不能有 .."
+        );
+        assert_eq!(
+            with_test(r"Software\DewTest\abc", r"C:\t", r"D:\x\Foo"),
+            "安裝資料夾一定要在暫存根目錄底下"
+        );
+        assert_eq!(
+            with_test(r"Software\DewTest\abc", r"C:\t", r"C:\t"),
+            "安裝資料夾一定要在暫存根目錄底下"
+        );
+        // 只有 --worker 沒有任何值，也走同一條路。
+        assert!(launch(&v(&["--worker"])).is_err());
+        // --worker 不是第一個參數時，不當成寫檔程式。
+        assert!(launch(&v(&["--no-ui", "--worker", PIPE, "1"])).is_err());
+    }
+
+    #[test]
+    fn parse_的行為不變() {
+        let err = |a: &[&str]| parse(&v(a)).unwrap_err();
+        assert_eq!(
+            err(&["--install-to", r"C:\t\Foo"]),
+            "要加 --test-env <暫存根目錄> <測試機碼>（沒有任何參數才是正式環境）"
+        );
+        assert_eq!(
+            err(&["--test-env", r"C:\t", r"Software\Other"]),
+            r"測試機碼一定要在 Software\DewTest\ 底下：Software\Other"
+        );
+        assert_eq!(
+            err(&["--test-env", "t", r"Software\DewTest\abc"]),
+            "暫存根目錄要是絕對路徑，而且不能有 .."
+        );
+        let ok = ["--test-env", r"C:\t", r"Software\DewTest\abc"];
+        let with = |to: &str| {
+            let mut a = vec!["--install-to", to];
+            a.extend(ok);
+            err(&a)
+        };
+        assert_eq!(
+            with("Foo"),
+            "暫存根目錄和安裝資料夾都要是絕對路徑，而且不能有 .."
+        );
+        assert_eq!(with(r"D:\x"), "安裝資料夾一定要在暫存根目錄底下");
+        assert_eq!(with(r"C:\t"), "安裝資料夾一定要在暫存根目錄底下");
+        assert_eq!(err(&["--bogus"]), "不認得的參數：--bogus");
+    }
+
+    #[test]
+    fn finished_與畫面結果一一對應() {
+        let exe = PathBuf::from(r"C:\t\Foo\a.exe");
+        let cases = [
+            (
+                Finished::Installed {
+                    kept: vec!["a.dll".into()],
+                    left_behind: true,
+                    main_exe: exe.clone(),
+                },
+                UiOutcome::Installed {
+                    kept: vec!["a.dll".into()],
+                    left_behind: true,
+                },
+                Some(exe),
+            ),
+            (
+                Finished::RolledBack {
+                    cause: WireCause::DiskFull,
+                },
+                UiOutcome::InstallRolledBack(Cause::DiskFull),
+                None,
+            ),
+            (
+                Finished::RolledBack {
+                    cause: WireCause::Blocked,
+                },
+                UiOutcome::InstallRolledBack(Cause::Blocked),
+                None,
+            ),
+            (
+                Finished::RolledBack {
+                    cause: WireCause::Other,
+                },
+                UiOutcome::InstallRolledBack(Cause::Other),
+                None,
+            ),
+            (
+                Finished::Incomplete {
+                    left: vec!["x".into()],
+                },
+                UiOutcome::InstallIncomplete(vec!["x".into()]),
+                None,
+            ),
+            (
+                Finished::AlreadyInstalled,
+                UiOutcome::AlreadyInstalled,
+                None,
+            ),
+            (Finished::Cancelled, UiOutcome::Cancelled, None),
+            (
+                Finished::InUse {
+                    apps: vec!["Foo".into()],
+                },
+                UiOutcome::InstallInUse(vec!["Foo".into()]),
+                None,
+            ),
+        ];
+        for (finished, outcome, exe) in cases {
+            assert_eq!(ui_outcome(finished.clone()), (outcome, exe), "{finished:?}");
+        }
+        for c in [Cause::DiskFull, Cause::Blocked, Cause::Other] {
+            assert_eq!(ui_cause(wire_cause(c)), c);
+        }
     }
 
     // ---------- 020：結果對到畫面 ----------
