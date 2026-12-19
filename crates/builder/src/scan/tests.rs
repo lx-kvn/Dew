@@ -188,14 +188,29 @@ fn guess_name_and_version_use_exe_info() {
 
 #[test]
 fn default_output_name_strips_bad_chars() {
-    assert_eq!(
-        default_output_name("Haze", "0.2.0"),
-        "Haze 0.2.0 安裝檔.exe"
-    );
+    assert_eq!(default_output_name("Haze", "0.2.0"), "Haze-0.2.0-setup.exe");
     assert_eq!(
         default_output_name(" A/B:C*D? ", " 1<2>|\"3\n "),
-        "ABCD 123 安裝檔.exe"
+        "ABCD-123-setup.exe"
     );
+}
+
+#[test]
+fn 預設安裝檔名_名稱的空白和中文照留() {
+    assert_eq!(
+        default_output_name("DewTest Upgrade", "1.1"),
+        "DewTest Upgrade-1.1-setup.exe"
+    );
+    assert_eq!(default_output_name("霧測試", "1.0"), "霧測試-1.0-setup.exe");
+}
+
+#[test]
+fn 預設安裝檔名_名稱或版本是空的就省略那一段() {
+    assert_eq!(default_output_name("Haze", ""), "Haze-setup.exe");
+    assert_eq!(default_output_name("Haze", "   "), "Haze-setup.exe");
+    assert_eq!(default_output_name("", "1.0"), "1.0-setup.exe");
+    assert_eq!(default_output_name("<>?", "1.0"), "1.0-setup.exe");
+    assert_eq!(default_output_name("", ""), "setup.exe");
 }
 
 /// Haze 0.2.0 在 repo 上一層的 `../實驗/測試資料/haze-0.2.0`；不存在就跳過。

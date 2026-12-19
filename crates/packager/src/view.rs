@@ -2489,7 +2489,7 @@ mod tests {
         f.version = "1.2".into();
         f.id.user_edit("com.x.app");
         let req = app.prepare_make().unwrap();
-        assert_eq!(req.file_name, "App 1.2 安裝檔.exe");
+        assert_eq!(req.file_name, "App-1.2-setup.exe");
         assert_eq!(req.dir, PathBuf::from("Nope"));
         // 有設定檔：用設定檔所在的資料夾
         let cfg_path = PathBuf::from("Cfg").join("a.dew.json");

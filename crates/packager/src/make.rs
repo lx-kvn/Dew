@@ -246,7 +246,7 @@ mod tests {
 
     #[test]
     fn 設定檔放在安裝檔旁邊() {
-        let out = Path::new("Out").join("X 1.0 安裝檔.exe");
+        let out = Path::new("Out").join("X-1.0-setup.exe");
         assert_eq!(
             sidecar_path(&out, "Haze"),
             Path::new("Out").join("Haze.dew.json")

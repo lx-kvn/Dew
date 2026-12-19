@@ -159,14 +159,28 @@ impl Scan {
     }
 }
 
-/// 預設輸出檔名：`{名稱} {版本} 安裝檔.exe`，名稱、版本裡 Windows 不准的字元拿掉。
+/// 預設輸出檔名：`{名稱}-{版本}-setup.exe`。名稱和版本各自去掉 Windows 檔名不允許的字元
+/// 和頭尾空白，空的部分就省略，最後一定接上 `setup`。
 pub fn default_output_name(name: &str, version: &str) -> String {
-    let bad = |c: char| r#"\/:*?"<>|"#.contains(c) || c.is_control();
-    let s: String = format!("{} {} 安裝檔", name.trim(), version.trim())
-        .chars()
-        .filter(|&c| !bad(c))
-        .collect();
-    format!("{}.exe", s.trim())
+    let clean = |s: &str| -> String {
+        let bad = |c: char| r#"\/:*?"<>|"#.contains(c) || c.is_control();
+        s.chars()
+            .filter(|&c| !bad(c))
+            .collect::<String>()
+            .trim()
+            .to_string()
+    };
+    let name = clean(name);
+    let version = clean(version);
+    let mut parts = Vec::new();
+    if !name.is_empty() {
+        parts.push(name);
+    }
+    if !version.is_empty() {
+        parts.push(version);
+    }
+    parts.push("setup".to_string());
+    format!("{}.exe", parts.join("-"))
 }
 
 /// exe 版本資訊的 `ProductName`（去掉前後空白，空的當沒有）。
