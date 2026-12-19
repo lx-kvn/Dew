@@ -6,33 +6,40 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_UserProgramFiles, KF_FLAG_DONT_VERIFY,
+    FOLDERID_CommonPrograms, FOLDERID_LocalAppData, FOLDERID_ProgramFiles,
+    FOLDERID_ProgramFilesCommon, FOLDERID_Programs, FOLDERID_UserProgramFiles, KF_FLAG_DONT_VERIFY,
     SHGetKnownFolderPath,
 };
 use windows::core::GUID;
 
+use crate::journal::{RegRoot, RunScope};
 use crate::product::PRODUCT_NAME;
 
 /// 安裝範圍。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    CurrentUser, // 之後加 AllUsers
+    CurrentUser,
+    AllUsers,
 }
 
 /// 一次安裝會用到的系統位置。
 #[derive(Clone, Debug)]
 pub struct Env {
     pub scope: Scope,
+    /// 這個環境的登錄表寫在哪個根底下。正式環境的目前使用者是 HKCU，整台電腦是 HKLM。
+    /// 測試環境一律是 HKCU。
+    pub reg_root: RegRoot,
     /// 預設安裝位置的上層，例如 %LOCALAPPDATA%\Programs
     pub programs_dir: PathBuf,
     /// 開始功能表的「程式集」資料夾，例如 %APPDATA%\Microsoft\Windows\Start Menu\Programs
     pub start_menu_dir: PathBuf,
     /// 放未完成標記等本專案自己資料的地方，例如 %LOCALAPPDATA%\<PRODUCT_NAME>
     pub data_dir: PathBuf,
-    /// 解除安裝資訊的上層機碼（HKCU 底下的路徑），
+    /// 解除安裝資訊的上層機碼，是 `reg_root` 底下的相對路徑，
     /// 正式是 Software\Microsoft\Windows\CurrentVersion\Uninstall
     pub uninstall_key_parent: String,
-    /// 暫存資料夾：自我刪除時，解除安裝程式從這裡跑（任務單 015）。正式是 %TEMP%
+    /// 暫存資料夾：自我刪除時，解除安裝程式從這裡跑（任務單 015）。正式是 %TEMP%。
+    /// 整台電腦範圍的自我刪除不能使用這個資料夾，見 ADR-0015。
     pub temp_dir: PathBuf,
 }
 
@@ -54,10 +61,19 @@ pub(crate) fn known_folder(id: &GUID) -> io::Result<PathBuf> {
 }
 
 impl Env {
+    /// 日誌和未完成標記裡記的範圍。
+    pub fn run_scope(&self) -> RunScope {
+        match self.scope {
+            Scope::CurrentUser => RunScope::User,
+            Scope::AllUsers => RunScope::Machine,
+        }
+    }
+
     /// 正式環境：用 SHGetKnownFolderPath 取得資料夾，不自己讀環境變數拼。
     pub fn current_user() -> io::Result<Env> {
         Ok(Env {
             scope: Scope::CurrentUser,
+            reg_root: RegRoot::Hkcu,
             programs_dir: known_folder(&FOLDERID_UserProgramFiles)?,
             start_menu_dir: known_folder(&FOLDERID_Programs)?,
             data_dir: known_folder(&FOLDERID_LocalAppData)?.join(PRODUCT_NAME),
@@ -68,15 +84,46 @@ impl Env {
         })
     }
 
+    /// 正式環境的整台電腦範圍：登錄表寫在 HKLM 底下，資料夾取自系統共用的位置。
+    pub fn all_users() -> io::Result<Env> {
+        Ok(Env {
+            scope: Scope::AllUsers,
+            reg_root: RegRoot::Hklm,
+            programs_dir: known_folder(&FOLDERID_ProgramFiles)?,
+            start_menu_dir: known_folder(&FOLDERID_CommonPrograms)?,
+            data_dir: known_folder(&FOLDERID_ProgramFilesCommon)?.join(PRODUCT_NAME),
+            uninstall_key_parent: r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+                .to_string(),
+            temp_dir: std::env::temp_dir(),
+        })
+    }
+
     /// 測試環境：全部放在 root 底下，登錄表放在 reg_root（HKCU 底下的路徑）底下。
     pub fn for_test(root: &Path, reg_root: &str) -> Env {
         Env {
             scope: Scope::CurrentUser,
+            reg_root: RegRoot::Hkcu,
             programs_dir: root.join("Programs"),
             start_menu_dir: root.join("StartMenu").join("Programs"),
             data_dir: root.join("Data").join(PRODUCT_NAME),
             uninstall_key_parent: format!(r"{reg_root}\Uninstall"),
             temp_dir: root.join("Temp"),
+        }
+    }
+
+    /// 測試環境裡的整台電腦範圍。與 `for_test` 使用同一個暫存根目錄和測試機碼，
+    /// 但放在 `Machine` 子資料夾和子機碼底下，讓兩種範圍可以同時存在於一個測試裡。
+    /// 登錄表仍然寫在 HKCU 底下，因為測試不能寫入 HKLM。
+    pub fn for_test_all_users(root: &Path, reg_root: &str) -> Env {
+        let m = root.join("Machine");
+        Env {
+            scope: Scope::AllUsers,
+            reg_root: RegRoot::Hkcu,
+            programs_dir: m.join("Programs"),
+            start_menu_dir: m.join("StartMenu").join("Programs"),
+            data_dir: m.join("Data").join(PRODUCT_NAME),
+            uninstall_key_parent: format!(r"{reg_root}\Machine\Uninstall"),
+            temp_dir: m.join("Temp"),
         }
     }
 }
@@ -100,6 +147,8 @@ pub mod testing {
     /// 暫存資料夾加上 HKCU\Software\DewTest\<隨機名稱> 機碼，Drop 時兩個都刪掉。
     pub struct TestEnv {
         pub env: Env,
+        /// 測試環境裡的整台電腦範圍（登錄表仍在 HKCU 底下）。
+        pub env_all_users: Env,
         pub root: PathBuf,
         pub reg_root: String,
     }
@@ -153,6 +202,32 @@ pub mod testing {
         }
     }
 
+    /// 在 HKCU 底下建立測試機碼（含上層）。機碼一定要在 `TEST_REG_PREFIX` 底下。
+    fn create_test_key(sub: &str) {
+        assert!(
+            sub.starts_with(TEST_REG_PREFIX) && !sub.contains(".."),
+            "拒絕建立不在測試前綴底下的機碼：{sub}"
+        );
+        let sub = HSTRING::from(sub);
+        let mut key = HKEY::default();
+        // SAFETY: key 是我們自己的輸出變數，建立成功後立刻關閉。
+        unsafe {
+            let err = RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                &sub,
+                None,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                None,
+                &mut key,
+                None,
+            );
+            assert!(err.is_ok(), "建立測試機碼失敗：{err:?}");
+            let _ = RegCloseKey(key);
+        }
+    }
+
     impl TestEnv {
         pub fn new() -> TestEnv {
             let name = random_name();
@@ -161,48 +236,18 @@ pub mod testing {
             let root = long_path_name(&root);
 
             let reg_root = format!("{TEST_REG_PREFIX}{name}");
-            let sub = HSTRING::from(reg_root.as_str());
-            let mut key = HKEY::default();
-            // SAFETY: key 是我們自己的輸出變數，建立成功後立刻關閉。
-            unsafe {
-                let err = RegCreateKeyExW(
-                    HKEY_CURRENT_USER,
-                    &sub,
-                    None,
-                    None,
-                    REG_OPTION_NON_VOLATILE,
-                    KEY_WRITE,
-                    None,
-                    &mut key,
-                    None,
-                );
-                assert!(err.is_ok(), "建立測試機碼失敗：{err:?}");
-                let _ = RegCloseKey(key);
-            }
+            create_test_key(&reg_root);
 
             // 正式環境的 Uninstall 機碼一定存在，測試環境也先建好，
             // 不然寫解除安裝資訊時會連 Uninstall 都記成「這次建的」，還原時被允許的根擋下。
             let env = Env::for_test(&root, &reg_root);
-            let sub = HSTRING::from(env.uninstall_key_parent.as_str());
-            // SAFETY: 同上，建在剛剛建的測試機碼底下。
-            unsafe {
-                let err = RegCreateKeyExW(
-                    HKEY_CURRENT_USER,
-                    &sub,
-                    None,
-                    None,
-                    REG_OPTION_NON_VOLATILE,
-                    KEY_WRITE,
-                    None,
-                    &mut key,
-                    None,
-                );
-                assert!(err.is_ok(), "建立測試機碼失敗：{err:?}");
-                let _ = RegCloseKey(key);
-            }
+            create_test_key(&env.uninstall_key_parent);
+            let env_all_users = Env::for_test_all_users(&root, &reg_root);
+            create_test_key(&env_all_users.uninstall_key_parent);
 
             TestEnv {
                 env,
+                env_all_users,
                 root,
                 reg_root,
             }
@@ -345,5 +390,46 @@ mod tests {
         // data_dir 是 LocalAppData\Dew，不一定已經建立，所以檢查它的上層。
         assert!(env.data_dir.is_absolute());
         assert!(env.data_dir.parent().is_some_and(|p| p.is_dir()));
+    }
+
+    #[test]
+    fn all_users_資料夾是絕對路徑而且上層存在() {
+        let env = Env::all_users().expect("取得系統資料夾失敗");
+        assert_eq!(env.scope, Scope::AllUsers);
+        assert_eq!(env.reg_root, RegRoot::Hklm);
+        assert_eq!(env.run_scope(), RunScope::Machine);
+        assert!(env.programs_dir.is_absolute() && env.programs_dir.is_dir());
+        assert!(env.start_menu_dir.is_absolute() && env.start_menu_dir.is_dir());
+        // data_dir 是 Common Files\Dew，不一定已經建立，所以檢查它的上層。
+        assert!(env.data_dir.is_absolute());
+        assert!(env.data_dir.parent().is_some_and(|p| p.is_dir()));
+    }
+
+    #[test]
+    fn test_env_兩種範圍的位置不重疊() {
+        let t = TestEnv::new();
+        assert_eq!(t.env.run_scope(), RunScope::User);
+        assert_eq!(t.env_all_users.run_scope(), RunScope::Machine);
+        let paths = |e: &Env| {
+            [
+                e.programs_dir.clone(),
+                e.start_menu_dir.clone(),
+                e.data_dir.clone(),
+            ]
+        };
+        for a in paths(&t.env) {
+            for b in paths(&t.env_all_users) {
+                assert_ne!(a, b);
+                assert!(!a.starts_with(&b) && !b.starts_with(&a), "{a:?} 與 {b:?}");
+            }
+        }
+        let (ka, kb) = (
+            t.env.uninstall_key_parent.to_lowercase(),
+            t.env_all_users.uninstall_key_parent.to_lowercase(),
+        );
+        assert_ne!(ka, kb);
+        assert!(!ka.starts_with(&kb) && !kb.starts_with(&ka));
+        assert!(hkcu_key_exists(&t.env.uninstall_key_parent));
+        assert!(hkcu_key_exists(&t.env_all_users.uninstall_key_parent));
     }
 }

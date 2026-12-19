@@ -4,6 +4,7 @@ use std::process::Command;
 
 use super::*;
 use crate::env::testing::TestEnv;
+use crate::journal::RegRoot;
 use crate::journal::RegValue;
 
 const LOCAL: &str = r"C:\Users\x\AppData\Local";
@@ -781,4 +782,34 @@ fn 允許的根_check_shortcut與create_shortcut規則相同() {
             "{p}"
         );
     }
+}
+
+#[test]
+fn hkcu_的環境拒絕_hklm() {
+    let r = roots();
+    let key = format!(r"{PARENT}\{APP}");
+    assert_eq!(rule_of(r.check_key("HKLM", &key)), Rule::BadRegRoot);
+}
+
+#[test]
+fn hklm_的環境拒絕_hkcu() {
+    let mut env = fake_env();
+    env.reg_root = RegRoot::Hklm;
+    let r = AllowedRoots::for_run(&env, &install(), APP).expect("for_run 應該成功");
+    let key = format!(r"{PARENT}\{APP}");
+    assert_eq!(rule_of(r.check_key("HKCU", &key)), Rule::BadRegRoot);
+    r.check_key("HKLM", &key).unwrap();
+}
+
+#[test]
+fn 整台電腦的測試環境建得出允許的根() {
+    let t = TestEnv::new();
+    let env = &t.env_all_users;
+    let dir = env.programs_dir.join("TestApp");
+    let r = AllowedRoots::for_run(env, &dir, APP).expect("for_run 應該成功");
+    r.check_in_install_dir(&dir.join("a.exe")).unwrap();
+    let own = format!(r"{}\{APP}", env.uninstall_key_parent);
+    r.check_key("HKCU", &own).unwrap();
+    let other = format!(r"{}\{APP}", t.env.uninstall_key_parent);
+    assert_eq!(rule_of(r.check_key("HKCU", &other)), Rule::KeyOutsideRoots);
 }

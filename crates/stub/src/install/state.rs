@@ -8,7 +8,7 @@ use std::path::Path;
 
 use super::{InstallError, step};
 use crate::env::Env;
-use crate::journal::{self, Run};
+use crate::journal::{self, RegRoot, Run};
 use crate::ops::registry;
 use crate::uninstall;
 
@@ -46,14 +46,19 @@ pub(super) enum Situation {
 }
 
 /// 讀出現況。只讀，不寫。
-pub(super) fn observe(uninstall_key: &str, journal_path: &Path) -> Result<Observed, InstallError> {
-    let key_there = registry::key_exists(uninstall_key).map_err(step("檢查是否已經安裝"))?;
+pub(super) fn observe(
+    reg_root: RegRoot,
+    uninstall_key: &str,
+    journal_path: &Path,
+) -> Result<Observed, InstallError> {
+    let key_there =
+        registry::key_exists(reg_root, uninstall_key).map_err(step("檢查是否已經安裝"))?;
     let listed = key_there
-        && registry::read_value(uninstall_key, "DisplayName")
+        && registry::read_value(reg_root, uninstall_key, "DisplayName")
             .map_err(step("檢查是否已經安裝"))?
             .is_some();
     let registry_version = if key_there {
-        installed_version(uninstall_key)
+        installed_version(reg_root, uninstall_key)
     } else {
         None
     };
@@ -139,8 +144,8 @@ pub(super) fn classify(env: &Env, app_id: &str, observed: &Observed) -> Situatio
 }
 
 /// 讀 `DisplayVersion`（字串值），讀不到就是 `None`。
-pub(super) fn installed_version(key: &str) -> Option<String> {
-    let v = registry::read_value(key, "DisplayVersion").ok()??;
+pub(super) fn installed_version(reg_root: RegRoot, key: &str) -> Option<String> {
+    let v = registry::read_value(reg_root, key, "DisplayVersion").ok()??;
     if v.kind != 1 && v.kind != 2 {
         return None;
     }

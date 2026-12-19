@@ -87,7 +87,7 @@ type Tree = BTreeMap<String, BTreeMap<String, (u32, Vec<u8>)>>;
 
 /// 把 `key` 底下整棵樹（機碼、值的名稱、型別、資料）讀進 `out`。
 fn snapshot_into(key: &str, out: &mut Tree) {
-    let k = open(key, KEY_READ | KEY_ENUMERATE_SUB_KEYS)
+    let k = open(RegRoot::Hkcu, key, KEY_READ | KEY_ENUMERATE_SUB_KEYS)
         .unwrap()
         .expect("測試機碼不見了");
 
@@ -153,12 +153,12 @@ fn snapshot_into(key: &str, out: &mut Tree) {
 
 /// 測試用：不經日誌直接建機碼。
 fn raw_create(key: &str) {
-    create_key(key).unwrap();
+    create_key(RegRoot::Hkcu, key).unwrap();
 }
 
 /// 測試用：不經日誌直接寫值。
 fn raw_set(key: &str, name: &str, kind: REG_VALUE_TYPE, data: &[u8]) {
-    let k = open(key, KEY_SET_VALUE).unwrap().unwrap();
+    let k = open(RegRoot::Hkcu, key, KEY_SET_VALUE).unwrap().unwrap();
     let hname = HSTRING::from(name);
     // SAFETY: k 是開著的測試機碼；資料是我們自己的切片。
     let err = unsafe { RegSetValueExW(k.raw(), &hname, None, kind, Some(data)) };
@@ -189,9 +189,11 @@ fn 三層都不存在_依序記_回滾後全消失() {
     {
         let mut j = s.begin();
         let mut rec = Recorder::new(&mut j, &s.roots);
-        RegistryWriter::new(&mut rec).ensure_key(&key).unwrap();
+        RegistryWriter::new(&mut rec, RegRoot::Hkcu)
+            .ensure_key(&key)
+            .unwrap();
     }
-    assert!(key_exists(&key).unwrap());
+    assert!(key_exists(RegRoot::Hkcu, &key).unwrap());
     // 連 <App ID> 那層也是這次建的，所以是四層，由淺到深。
     assert_eq!(
         s.ops(),
@@ -211,14 +213,14 @@ fn 上層原本就存在_只記缺的() {
     {
         let mut j = s.begin();
         let mut rec = Recorder::new(&mut j, &s.roots);
-        let mut w = RegistryWriter::new(&mut rec);
+        let mut w = RegistryWriter::new(&mut rec, RegRoot::Hkcu);
         w.ensure_key(&key).unwrap();
         // 已經存在：什麼都不記。
         w.ensure_key(&key).unwrap();
     }
     assert_eq!(s.ops(), create_ops(&[s.key(r"a\b"), key]));
     assert!(s.undo(Mode::Rollback).is_clean());
-    assert!(key_exists(&s.key("a")).unwrap());
+    assert!(key_exists(RegRoot::Hkcu, &s.key("a")).unwrap());
     assert_eq!(s.snapshot(), before);
 }
 
@@ -234,16 +236,16 @@ fn 蓋掉_expand_sz_回滾後型別和內容都還原() {
     {
         let mut j = s.begin();
         let mut rec = Recorder::new(&mut j, &s.roots);
-        let mut w = RegistryWriter::new(&mut rec);
+        let mut w = RegistryWriter::new(&mut rec, RegRoot::Hkcu);
         w.set_string(&key, "Path", "新的").unwrap();
         w.set_string(&key, "", "新預設值").unwrap();
         w.set_dword(&key, "Count", 7).unwrap();
     }
-    let now = read_value(&key, "Path").unwrap().unwrap();
+    let now = read_value(RegRoot::Hkcu, &key, "Path").unwrap().unwrap();
     assert_eq!((now.kind, now.data), (REG_SZ.0, utf16z("新的")));
-    let c = read_value(&key, "Count").unwrap().unwrap();
+    let c = read_value(RegRoot::Hkcu, &key, "Count").unwrap().unwrap();
     assert_eq!((c.kind, c.data), (REG_DWORD.0, 7u32.to_le_bytes().to_vec()));
-    let d = read_value(&key, "").unwrap().unwrap();
+    let d = read_value(RegRoot::Hkcu, &key, "").unwrap().unwrap();
     assert_eq!(d.data, utf16z("新預設值"));
 
     let ops = s.ops();
@@ -266,7 +268,7 @@ fn 蓋掉_expand_sz_回滾後型別和內容都還原() {
 
     let r = s.undo(Mode::Rollback);
     assert!(r.is_clean(), "{:?}", r.items);
-    let back = read_value(&key, "Path").unwrap().unwrap();
+    let back = read_value(RegRoot::Hkcu, &key, "Path").unwrap().unwrap();
     assert_eq!((back.kind, back.data), (REG_EXPAND_SZ.0, old));
     assert_eq!(s.snapshot(), before);
 }
@@ -280,12 +282,20 @@ fn 寫原本沒有的值_回滾後值消失() {
     {
         let mut j = s.begin();
         let mut rec = Recorder::new(&mut j, &s.roots);
-        let mut w = RegistryWriter::new(&mut rec);
+        let mut w = RegistryWriter::new(&mut rec, RegRoot::Hkcu);
         w.set_string(&key, "DisplayName", "Foo").unwrap();
     }
-    assert!(read_value(&key, "DisplayName").unwrap().is_some());
+    assert!(
+        read_value(RegRoot::Hkcu, &key, "DisplayName")
+            .unwrap()
+            .is_some()
+    );
     assert!(s.undo(Mode::Rollback).is_clean());
-    assert!(read_value(&key, "DisplayName").unwrap().is_none());
+    assert!(
+        read_value(RegRoot::Hkcu, &key, "DisplayName")
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(s.snapshot(), before);
 }
 
@@ -296,7 +306,7 @@ fn 使用者加了值_解除安裝後機碼留下() {
     {
         let mut j = s.begin();
         let mut rec = Recorder::new(&mut j, &s.roots);
-        let mut w = RegistryWriter::new(&mut rec);
+        let mut w = RegistryWriter::new(&mut rec, RegRoot::Hkcu);
         w.ensure_key(&key).unwrap();
         w.set_string(&key, "DisplayName", "Foo").unwrap();
         j.commit().unwrap();
@@ -304,11 +314,19 @@ fn 使用者加了值_解除安裝後機碼留下() {
     raw_set(&key, "UserValue", REG_SZ, &utf16z("使用者的"));
     let r = s.undo(Mode::Uninstall);
     assert!(r.problems().next().is_none(), "{:?}", r.items);
-    assert!(key_exists(&key).unwrap());
-    assert!(read_value(&key, "UserValue").unwrap().is_some());
-    assert!(read_value(&key, "DisplayName").unwrap().is_none());
+    assert!(key_exists(RegRoot::Hkcu, &key).unwrap());
+    assert!(
+        read_value(RegRoot::Hkcu, &key, "UserValue")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        read_value(RegRoot::Hkcu, &key, "DisplayName")
+            .unwrap()
+            .is_none()
+    );
     // 使用者的值還在，所以上面各層也不空。
-    assert!(key_exists(&s.key("a")).unwrap());
+    assert!(key_exists(RegRoot::Hkcu, &s.key("a")).unwrap());
 }
 
 #[test]
@@ -317,13 +335,13 @@ fn 機碼不存在時不能寫值_而且什麼都不記() {
     let key = s.key("nope");
     let mut j = s.begin();
     let mut rec = Recorder::new(&mut j, &s.roots);
-    let e = RegistryWriter::new(&mut rec)
+    let e = RegistryWriter::new(&mut rec, RegRoot::Hkcu)
         .set_dword(&key, "X", 1)
         .unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::NotFound);
     drop(j);
     assert!(s.ops().is_empty());
-    assert!(!key_exists(&key).unwrap());
+    assert!(!key_exists(RegRoot::Hkcu, &key).unwrap());
 }
 
 #[test]
@@ -332,10 +350,12 @@ fn 機碼在允許的根外面_不寫() {
     let key = format!(r"{}\外面\a", s.t.reg_root);
     let mut j = s.begin();
     let mut rec = Recorder::new(&mut j, &s.roots);
-    let e = RegistryWriter::new(&mut rec).ensure_key(&key).unwrap_err();
+    let e = RegistryWriter::new(&mut rec, RegRoot::Hkcu)
+        .ensure_key(&key)
+        .unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
     drop(j);
-    assert!(!key_exists(&key).unwrap());
+    assert!(!key_exists(RegRoot::Hkcu, &key).unwrap());
     assert!(s.ops().is_empty());
 }
 
@@ -344,7 +364,7 @@ fn 壞的機碼路徑被擋下() {
     let s = Setup::new();
     let mut j = s.begin();
     let mut rec = Recorder::new(&mut j, &s.roots);
-    let mut w = RegistryWriter::new(&mut rec);
+    let mut w = RegistryWriter::new(&mut rec, RegRoot::Hkcu);
     for bad in ["", r"\a", r"a\", r"a\\b", "a\0b"] {
         let e = w.ensure_key(bad).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
@@ -358,7 +378,7 @@ fn 壞的機碼路徑被擋下() {
 fn scenario(s: &Setup, fail: Option<Fail>) -> io::Result<()> {
     let mut j = s.begin();
     let mut rec = Recorder::new(&mut j, &s.roots);
-    let mut w = RegistryWriter::new(&mut rec);
+    let mut w = RegistryWriter::new(&mut rec, RegRoot::Hkcu);
     w.fail = fail;
     let c = s.key(r"x\y\z");
     w.ensure_key(&c)?;
@@ -404,7 +424,10 @@ fn 故意失敗_第_n_個動作失敗_回滾後跟開始前一模一樣() {
         // 沒有故意失敗：全部做完，回滾也要回到原樣。
         scenario(&s, None).unwrap();
         assert_eq!(
-            read_value(&s.key("pre"), "Path").unwrap().unwrap().data,
+            read_value(RegRoot::Hkcu, &s.key("pre"), "Path")
+                .unwrap()
+                .unwrap()
+                .data,
             utf16z("新的")
         );
         assert!(s.undo(Mode::Rollback).is_clean());

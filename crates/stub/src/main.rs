@@ -40,7 +40,7 @@ use stub::install::{
     self, Check, Conflict, InstallError, InstallReport, Kind as CheckKind, Progress,
     TEST_REG_PREFIX,
 };
-use stub::journal::{self, Op};
+use stub::journal::{self, Op, RegRoot};
 use stub::ops::registry;
 use stub::product::PRODUCT_NAME;
 use stub::role::{self, Role};
@@ -847,7 +847,7 @@ fn uninstall_screen(env: &Env, journal_path: &Path) -> Result<Screen, String> {
     };
     let dir = &run.begin.install_dir;
     let key = roots.uninstall_key();
-    let name = reg_string(&key, "DisplayName")
+    let name = reg_string(env.reg_root, &key, "DisplayName")
         .filter(|s| !s.trim().is_empty())
         .or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "這個程式".into());
@@ -855,7 +855,7 @@ fn uninstall_screen(env: &Env, journal_path: &Path) -> Result<Screen, String> {
     // 沒有或不對勁（舊版裝的、打包時沒放圖）就從主程式挖，只認安裝資料夾裡的；再不行用一般圖示。
     let icon = match stored_icon(&roots) {
         Some(png) => AppIcon::Png(png),
-        None => reg_string(&key, "DisplayIcon")
+        None => reg_string(env.reg_root, &key, "DisplayIcon")
             .map(PathBuf::from)
             .filter(|p| plain(p) && p.starts_with(dir))
             .map_or(AppIcon::Stock, AppIcon::Exe),
@@ -896,8 +896,8 @@ fn stored_icon(roots: &AllowedRoots) -> Option<Vec<u8>> {
 }
 
 /// 讀登錄表的字串值（REG_SZ、REG_EXPAND_SZ，不展開）。沒有或不是字串就 `None`。
-fn reg_string(key: &str, name: &str) -> Option<String> {
-    let v = registry::read_value(key, name).ok()??;
+fn reg_string(root: RegRoot, key: &str, name: &str) -> Option<String> {
+    let v = registry::read_value(root, key, name).ok()??;
     if v.kind != 1 && v.kind != 2 {
         return None;
     }

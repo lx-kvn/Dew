@@ -15,6 +15,7 @@ use windows::core::{HSTRING, PWSTR};
 
 use super::*;
 use crate::env::testing::{TestEnv, fake_exe, hkcu_key_exists, manifest_for, write_installer};
+use crate::journal::{RegRoot, RunScope};
 use crate::ops::registry::{open, read_value_in};
 
 pub(crate) const APP_ID: &str = "0123456789abcdef0123456789abcdef";
@@ -209,7 +210,7 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Option<(u64, u32)>>)
 }
 
 fn reg_tree(key: &str, base: &str, root: &Path, out: &mut RegTree) {
-    let k = open(key, KEY_READ | KEY_ENUMERATE_SUB_KEYS)
+    let k = open(RegRoot::Hkcu, key, KEY_READ | KEY_ENUMERATE_SUB_KEYS)
         .unwrap()
         .expect("測試機碼不見了");
     let mut values = BTreeMap::new();
@@ -284,7 +285,7 @@ fn reg_tree(key: &str, base: &str, root: &Path, out: &mut RegTree) {
 }
 
 fn reg_string(key: &str, name: &str) -> Option<String> {
-    let v = registry::read_value(key, name).unwrap()?;
+    let v = registry::read_value(RegRoot::Hkcu, key, name).unwrap()?;
     assert_eq!(v.kind, 1, "{name} 應該是 REG_SZ");
     let units: Vec<u16> = v
         .data
@@ -296,7 +297,7 @@ fn reg_string(key: &str, name: &str) -> Option<String> {
 }
 
 fn reg_dword(key: &str, name: &str) -> Option<u32> {
-    let v = registry::read_value(key, name).unwrap()?;
+    let v = registry::read_value(RegRoot::Hkcu, key, name).unwrap()?;
     assert_eq!(v.kind, 4, "{name} 應該是 REG_DWORD");
     Some(u32::from_le_bytes(v.data.try_into().unwrap()))
 }
@@ -434,15 +435,15 @@ fn uninstall_上層機碼不存在_照樣安裝() {
     // SAFETY: 只刪測試機碼底下的 Uninstall，name 以 0 結尾。
     let err = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &name) };
     assert_eq!(err, ERROR_SUCCESS);
-    assert!(!registry::key_exists(&parent).unwrap());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &parent).unwrap());
 
     let report = s.plain().unwrap();
     assert_installed(&s, &report);
-    assert!(registry::key_exists(&s.key()).unwrap());
+    assert!(registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
 
     uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
-    assert!(!registry::key_exists(&s.key()).unwrap());
-    assert!(registry::key_exists(&parent).unwrap());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
+    assert!(registry::key_exists(RegRoot::Hkcu, &parent).unwrap());
 }
 
 #[test]
@@ -981,10 +982,10 @@ fn 解除安裝資料夾裡有沒_commit_的日誌_機碼不在_算裝過_不動
         "NoModify",
         "NoRepair",
     ] {
-        registry::restore_value(&key, v, None).unwrap();
+        registry::restore_value(RegRoot::Hkcu, &key, v, None).unwrap();
     }
     assert!(matches!(
-        registry::delete_key_if_empty(&key).unwrap(),
+        registry::delete_key_if_empty(RegRoot::Hkcu, &key).unwrap(),
         Outcome::Done
     ));
     // 日誌拿掉最後的 run_commit：不是一次完整的安裝，不猜，不接著拆（任務單 013）。
@@ -1800,7 +1801,7 @@ fn 升級之後解除安裝_只留下使用者的東西和備份() {
     user_edits(&s);
     s.plain().unwrap();
     let done = uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
-    assert!(!registry::key_exists(&s.key()).unwrap());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
     assert!(!s.udir().exists());
     assert!(!s.t.env.start_menu_dir.join("測試程式.lnk").exists());
     assert!(!path_of(&s, "app.exe").exists());
@@ -2386,7 +2387,7 @@ fn 安裝資料夾不見了_重新安裝後解除安裝_全部清乾淨() {
     s.plain().unwrap();
     uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
     assert!(!s.dir.exists());
-    assert!(!registry::key_exists(&s.key()).unwrap());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
     assert!(!s.t.env.start_menu_dir.join("測試程式.lnk").exists());
     assert!(!s.udir().exists());
 }
@@ -2930,7 +2931,7 @@ fn 升級_問完才被鎖住_回滾乾淨() {
 /// 照 `install_with` 的方式從日誌認出上一次的安裝。認不得就 panic。
 fn prior_of(s: &Setup) -> Prior {
     let roots = AllowedRoots::for_run(&s.t.env, &s.dir, APP_ID).unwrap();
-    let observed = state::observe(&roots.uninstall_key(), &journal_path(s)).unwrap();
+    let observed = state::observe(RegRoot::Hkcu, &roots.uninstall_key(), &journal_path(s)).unwrap();
     match state::classify(&s.t.env, APP_ID, &observed) {
         state::Situation::Recognized { installed, total } => Prior {
             runs: installed.runs,

@@ -40,7 +40,7 @@ use windows::Win32::System::Registry::{
 use windows::core::HSTRING;
 
 use crate::env::Env;
-use crate::journal::{self, JournalWriter, Op, Run, RunBegin, RunScope};
+use crate::journal::{self, JournalWriter, Op, Run, RunBegin};
 use crate::ops::files::{self, Backups, FileInstaller, Recorded, Upgrade};
 use crate::ops::recorder::{RecordError, Recorder};
 use crate::ops::registry::{self, RegistryWriter};
@@ -615,7 +615,7 @@ pub fn check(env: &Env, exe: &Path) -> Result<Check, InstallError> {
     let journal_path = uninstall_dir(env, &app_id).join(journal::FILE_NAME);
 
     let marker = pending::read(env, &app_id).map_err(InstallError::PendingCorrupt)?;
-    let observed = state::observe(&uninstall_key, &journal_path)?;
+    let observed = state::observe(env.reg_root, &uninstall_key, &journal_path)?;
     // 撞名時「日誌記錄過的安裝目錄」要用還原之前的全部段，所以先記下來。
     let ours: Vec<PathBuf> = observed
         .runs
@@ -789,7 +789,7 @@ fn install_with(
     // 解除安裝資訊機碼在，或解除安裝資料夾裡有日誌，都算裝過（ADR-0009 第 7 點）。
     let uninstall_key = roots.uninstall_key();
     let journal_path = uninstall_dir(env, &app_id).join(journal::FILE_NAME);
-    let mut observed = state::observe(&uninstall_key, &journal_path)?;
+    let mut observed = state::observe(env.reg_root, &uninstall_key, &journal_path)?;
     let mut situation = state::classify(env, &app_id, &observed);
     if let state::Situation::UninstallUnfinished = situation {
         // 「設定 → 應用程式」看不到它、日誌卻是完整的一次安裝：
@@ -802,7 +802,7 @@ fn install_with(
             done.kept_files.len(),
             done.kept_dirs.len()
         ));
-        observed = state::observe(&uninstall_key, &journal_path)?;
+        observed = state::observe(env.reg_root, &uninstall_key, &journal_path)?;
         situation = state::classify(env, &app_id, &observed);
     }
     // 已經裝過：日誌認得、而且就是裝在這個安裝目錄，就是升級、重新安裝或降版（ADR-0013 第 1 點）。
@@ -1003,7 +1003,7 @@ fn relative_path(base: &Path, rel: &str) -> PathBuf {
 
 fn begin_info(ctx: &Ctx, prog: &Made) -> RunBegin {
     RunBegin {
-        scope: RunScope::User,
+        scope: ctx.env.run_scope(),
         app_id: ctx.manifest().app_id.clone(),
         app_version: ctx.manifest().app_version.clone(),
         install_dir: ctx.install_dir.to_path_buf(),
@@ -1015,7 +1015,7 @@ fn marker_for(ctx: &Ctx, run: Option<String>) -> Marker {
     Marker {
         schema: pending::SCHEMA,
         run,
-        scope: RunScope::User,
+        scope: ctx.env.run_scope(),
         install_dir: ctx.install_dir.to_path_buf(),
         journal: ctx.journal_path(),
     }
@@ -1567,9 +1567,9 @@ fn write_registry(
     let size_kb = u32::try_from(total.div_ceil(1024)).unwrap_or(u32::MAX);
     let uninstall_string = format!("\"{}\"", uninstall_exe.display());
     // Uninstall 上層機碼正式環境一般已經存在，不在允許的根裡，所以先建好、不記日誌。
-    registry::ensure_parent_key(&ctx.env.uninstall_key_parent)
+    registry::ensure_parent_key(ctx.env.reg_root, &ctx.env.uninstall_key_parent)
         .map_err(step("建 Uninstall 機碼"))?;
-    let mut reg = RegistryWriter::new(rec);
+    let mut reg = RegistryWriter::new(rec, ctx.env.reg_root);
     let r = (|| -> io::Result<()> {
         reg.ensure_key(&key)?;
         reg.set_string(&key, "DisplayName", &manifest.app_name)?;

@@ -93,9 +93,12 @@ fn undo_one(op: &Op, run: &str, mode: Mode, roots: &AllowedRoots) -> Outcome {
         Op::CreateShortcut { path } => delete_file(path, None),
         Op::CreateDir { path } => delete_empty_dir(path),
         Op::RegSetValue {
-            key, name, prev, ..
-        } => reg(registry::restore_value(key, name, prev.as_ref())),
-        Op::RegCreateKey { key, .. } => reg(registry::delete_key_if_empty(key)),
+            root,
+            key,
+            name,
+            prev,
+        } => reg(registry::restore_value(*root, key, name, prev.as_ref())),
+        Op::RegCreateKey { root, key } => reg(registry::delete_key_if_empty(*root, key)),
         // 解除安裝：跟 create_file 一樣，沒改過才刪。回滾：刪新檔、舊檔搬回來。
         Op::ReplaceFile {
             path,

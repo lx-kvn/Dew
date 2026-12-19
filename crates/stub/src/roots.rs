@@ -99,7 +99,7 @@ impl fmt::Display for Reject {
             Rule::ForbiddenRoot(what) => format!("不能用這個位置：{what}"),
             Rule::TooShallow => "離磁碟機根目錄太近，至少要兩層".to_string(),
             Rule::BadAppId => "App ID 不能當機碼名稱".to_string(),
-            Rule::BadRegRoot => "登錄表只允許 HKCU".to_string(),
+            Rule::BadRegRoot => "登錄表的根與安裝範圍不符".to_string(),
             Rule::NotBackup => "不在這次安裝自己的備份位置".to_string(),
             Rule::BadKey => "機碼寫法不對".to_string(),
             Rule::KeyOutsideRoots => "不在本程式自己的解除安裝機碼底下".to_string(),
@@ -122,6 +122,8 @@ pub struct AllowedRoots {
     shortcut_dir: Comps,
     /// `uninstall_key_parent\<App ID>`，一個元件一個。
     reg_key: Vec<String>,
+    /// 環境的登錄表根；日誌裡的根要與它相同。
+    reg_root: RegRoot,
     /// 本程式自己的資料夾（`data_dir`）。重新導向點從這層開始查。
     data_dir: Comps,
     /// 解除安裝資料夾 `<data_dir>\Uninstall\<App ID>`（ADR-0009）：只允許它直接底下的檔案。
@@ -474,6 +476,7 @@ impl AllowedRoots {
             install_dir: install,
             shortcut_dir: shortcut,
             reg_key,
+            reg_root: env.reg_root,
             data_dir: data,
             uninstall_dir: uninstall,
         })
@@ -613,13 +616,13 @@ impl AllowedRoots {
         }))
     }
 
-    /// 登錄表：`root` 只允許 `HKCU`，`key` 要等於或在 `uninstall_key_parent\<App ID>` 底下。
+    /// 登錄表：`root` 要與環境的根相同，`key` 要等於或在 `uninstall_key_parent\<App ID>` 底下。
     pub fn check_key(&self, root: &str, key: &str) -> Result<(), Reject> {
         let reject = |rule| Reject {
             rule,
             target: format!(r"{root}\{key}"),
         };
-        if root != "HKCU" {
+        if root != reg_root_name(self.reg_root) {
             return Err(reject(Rule::BadRegRoot));
         }
         let comps = split_key(key).ok_or_else(|| reject(Rule::BadKey))?;
@@ -700,6 +703,7 @@ pub(crate) fn opened_matches(expected: &Path, opened: &[u16]) -> bool {
 pub fn reg_root_name(root: RegRoot) -> &'static str {
     match root {
         RegRoot::Hkcu => "HKCU",
+        RegRoot::Hklm => "HKLM",
     }
 }
 

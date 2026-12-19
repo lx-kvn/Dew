@@ -867,3 +867,45 @@ fn 搬走的檔案_每一種() {
         }
     }
 }
+
+#[test]
+fn run_scope_machine_序列化成_machine() {
+    let json = serde_json::to_string(&RunScope::Machine).unwrap();
+    assert_eq!(json, "\"machine\"");
+    assert_eq!(
+        serde_json::from_str::<RunScope>(&json).unwrap(),
+        RunScope::Machine
+    );
+}
+
+#[test]
+fn reg_root_hklm_序列化成_hklm() {
+    let json = serde_json::to_string(&RegRoot::Hklm).unwrap();
+    assert_eq!(json, "\"HKLM\"");
+    assert_eq!(
+        serde_json::from_str::<RegRoot>(&json).unwrap(),
+        RegRoot::Hklm
+    );
+}
+
+#[test]
+fn 讀得懂含_machine_和_hklm_的日誌() {
+    let f = fixture();
+    let begin = RunBegin {
+        scope: RunScope::Machine,
+        ..begin_info(&f.dir)
+    };
+    let ops = vec![Op::RegCreateKey {
+        root: RegRoot::Hklm,
+        key: r"Software\DewTest\x\Uninstall\App".into(),
+    }];
+    let mut w = JournalWriter::begin(&f.path, begin.clone()).unwrap();
+    w.record(&ops).unwrap();
+    w.commit().unwrap();
+
+    let runs = read(&f.path).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].begin, begin);
+    assert_eq!(runs[0].ops, ops);
+    assert!(runs[0].committed);
+}

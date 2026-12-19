@@ -27,11 +27,13 @@ pub const SCHEMA: u64 = 1;
 /// 讀取時整份日誌的大小上限。
 pub const MAX_JOURNAL_LEN: u64 = 64 << 20;
 
-/// 安裝範圍。目前只有裝給目前使用者（ADR-0006）。
+/// 安裝範圍：目前使用者或整台電腦（ADR-0006、ADR-0015）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunScope {
     #[serde(rename = "user")]
     User,
+    #[serde(rename = "machine")]
+    Machine,
 }
 
 /// 一個 run 的第一行（`run_begin`）帶的資訊。
@@ -51,6 +53,8 @@ pub struct RunBegin {
 pub enum RegRoot {
     #[serde(rename = "HKCU")]
     Hkcu,
+    #[serde(rename = "HKLM")]
+    Hklm,
 }
 
 /// 登錄表的一個值：型別（REG_SZ 之類的數字）和原始資料。

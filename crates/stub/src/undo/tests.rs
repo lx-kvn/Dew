@@ -156,7 +156,7 @@ fn reg_key(w: &mut JournalWriter, key: &str) {
 }
 
 fn reg_set(w: &mut JournalWriter, key: &str, name: &str, value: &str) {
-    let prev = registry::read_value(key, name).unwrap();
+    let prev = registry::read_value(RegRoot::Hkcu, key, name).unwrap();
     w.record(&[Op::RegSetValue {
         root: RegRoot::Hkcu,
         key: key.into(),
@@ -223,8 +223,8 @@ fn 回滾_全部消失_安裝目錄本身留給呼叫的人() {
     );
     assert_eq!(leftovers(&s), Vec::<PathBuf>::new());
     assert!(!s.lnk("Foo.lnk").exists());
-    assert!(!registry::key_exists(&s.app_key()).unwrap());
-    assert!(registry::key_exists(&s.t.env.uninstall_key_parent).unwrap());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &s.app_key()).unwrap());
+    assert!(registry::key_exists(RegRoot::Hkcu, &s.t.env.uninstall_key_parent).unwrap());
 
     // 倒著做：最後一項（DisplayVersion）最先還原
     assert_eq!(report.items[0].op.name(), "reg_set_value");
@@ -263,7 +263,7 @@ fn 解除安裝_改過的檔案和使用者的檔案留下() {
     assert!(s.dir.join("notes.txt").exists());
     assert!(!s.dir.join("readme.txt").exists());
     assert!(!s.lnk("Foo.lnk").exists());
-    assert!(!registry::key_exists(&s.app_key()).unwrap());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &s.app_key()).unwrap());
 
     // 安裝目錄不空 → 留下
     let begin = s.runs()[0].begin.clone();
@@ -304,16 +304,22 @@ fn 登錄表_舊值寫回_沒有舊值就刪() {
     let report = undo(&s.runs(), Mode::Uninstall, &s.roots);
     assert!(report.is_clean(), "{:#?}", outcomes(&report));
     assert_eq!(
-        registry::read_value(&key, "Path").unwrap(),
+        registry::read_value(RegRoot::Hkcu, &key, "Path").unwrap(),
         Some(RegValue {
             kind: REG_EXPAND_SZ.0,
             data: old
         })
     );
-    assert_eq!(registry::read_value(&key, "Fresh").unwrap(), None);
-    assert_eq!(registry::read_value(&key, "").unwrap(), None);
     assert_eq!(
-        registry::read_value(&key, "Keep").unwrap().unwrap().data,
+        registry::read_value(RegRoot::Hkcu, &key, "Fresh").unwrap(),
+        None
+    );
+    assert_eq!(registry::read_value(RegRoot::Hkcu, &key, "").unwrap(), None);
+    assert_eq!(
+        registry::read_value(RegRoot::Hkcu, &key, "Keep")
+            .unwrap()
+            .unwrap()
+            .data,
         sz("untouched")
     );
 }
@@ -325,7 +331,7 @@ fn 登錄表_機碼裡有使用者的值就留下() {
     set_raw(&s.app_key(), "UserAdded", REG_SZ.0, &sz("x"));
     let report = undo(&s.runs(), Mode::Uninstall, &s.roots);
     assert!(report.is_clean());
-    assert!(registry::key_exists(&s.app_key()).unwrap());
+    assert!(registry::key_exists(RegRoot::Hkcu, &s.app_key()).unwrap());
     let last_key = report
         .items
         .iter()
@@ -375,7 +381,7 @@ fn 指到根外面_拒絕_東西還在() {
     );
     assert!(victim.exists());
     assert!(outside.exists());
-    assert!(registry::key_exists(&s.t.reg_root).unwrap());
+    assert!(registry::key_exists(RegRoot::Hkcu, &s.t.reg_root).unwrap());
     assert!(!s.dir.join("ok.txt").exists()); // 被拒絕的不影響其他項目
 }
 
@@ -416,7 +422,7 @@ fn 被佔用的檔案_失敗_其他照樣拆() {
     assert!(!s.dir.join(r"bin\app.exe").exists());
     assert!(!s.dir.join("bin").exists());
     assert!(!s.lnk("Foo.lnk").exists());
-    assert!(!registry::key_exists(&s.app_key()).unwrap());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &s.app_key()).unwrap());
 
     // 放開之後再跑一次就拆乾淨了
     drop(held);

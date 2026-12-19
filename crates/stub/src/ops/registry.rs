@@ -1,4 +1,4 @@
-//! 登錄表操作（ADR-0002、ADR-0006）：根固定是 HKCU，機碼一律是相對 HKCU 的路徑。
+//! 登錄表操作（ADR-0002、ADR-0006、ADR-0015）：根由呼叫者指定（HKCU 或 HKLM），機碼一律是相對於該根的路徑。
 //!
 //! 這裡有 005 還原要用的低階函式（`restore_value`、`delete_key_if_empty`）和讀值，
 //! 以及先記再做的寫入（`RegistryWriter`，007）。
@@ -10,10 +10,10 @@ use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, KEY_WRITE,
-    REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
-    RegCreateKeyExW, RegDeleteKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryInfoKeyW,
-    RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE,
+    KEY_WOW64_64KEY, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ,
+    REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteValueW, RegOpenKeyExW,
+    RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::core::HSTRING;
 
@@ -50,20 +50,20 @@ fn not_found(e: WIN32_ERROR) -> bool {
     e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND
 }
 
-/// 開 HKCU 底下的機碼；不存在回傳 None。
-pub(crate) fn open(key: &str, access: REG_SAM_FLAGS) -> io::Result<Option<Key>> {
+/// 日誌裡的根對應到的登錄表根。整個程式只有這裡直接使用系統的根。
+fn hive(root: RegRoot) -> HKEY {
+    match root {
+        RegRoot::Hkcu => HKEY_CURRENT_USER,
+        RegRoot::Hklm => HKEY_LOCAL_MACHINE,
+    }
+}
+
+/// 開 `root` 底下的機碼；不存在回傳 None。
+pub(crate) fn open(root: RegRoot, key: &str, access: REG_SAM_FLAGS) -> io::Result<Option<Key>> {
     let name = HSTRING::from(key);
     let mut h = HKEY::default();
     // SAFETY: h 是我們自己的輸出變數，成功才包成 Key。
-    let err = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            &name,
-            None,
-            access | KEY_WOW64_64KEY,
-            &mut h,
-        )
-    };
+    let err = unsafe { RegOpenKeyExW(hive(root), &name, None, access | KEY_WOW64_64KEY, &mut h) };
     if err == ERROR_SUCCESS {
         Ok(Some(Key(h)))
     } else if not_found(err) {
@@ -73,13 +73,13 @@ pub(crate) fn open(key: &str, access: REG_SAM_FLAGS) -> io::Result<Option<Key>> 
     }
 }
 
-pub fn key_exists(key: &str) -> io::Result<bool> {
-    Ok(open(key, KEY_READ)?.is_some())
+pub fn key_exists(root: RegRoot, key: &str) -> io::Result<bool> {
+    Ok(open(root, key, KEY_READ)?.is_some())
 }
 
 /// 讀一個值的型別和原始資料；值或機碼不存在回傳 None。
-pub fn read_value(key: &str, name: &str) -> io::Result<Option<RegValue>> {
-    let Some(k) = open(key, KEY_QUERY_VALUE)? else {
+pub fn read_value(root: RegRoot, key: &str, name: &str) -> io::Result<Option<RegValue>> {
+    let Some(k) = open(root, key, KEY_QUERY_VALUE)? else {
         return Ok(None);
     };
     read_value_in(&k, name)
@@ -119,8 +119,13 @@ pub(crate) fn read_value_in(k: &Key, name: &str) -> io::Result<Option<RegValue>>
 
 /// 還原一個值：`prev` 是 None 代表原本沒有這個值 → 刪掉；有的話照原樣寫回去。
 /// 機碼不見了（使用者自己刪的）→ Skipped。
-pub fn restore_value(key: &str, name: &str, prev: Option<&RegValue>) -> io::Result<Outcome> {
-    let Some(k) = open(key, KEY_QUERY_VALUE | KEY_SET_VALUE)? else {
+pub fn restore_value(
+    root: RegRoot,
+    key: &str,
+    name: &str,
+    prev: Option<&RegValue>,
+) -> io::Result<Outcome> {
+    let Some(k) = open(root, key, KEY_QUERY_VALUE | KEY_SET_VALUE)? else {
         return Ok(Outcome::Skipped(Why::NotFound));
     };
     let hname = HSTRING::from(name);
@@ -154,8 +159,8 @@ pub fn restore_value(key: &str, name: &str, prev: Option<&RegValue>) -> io::Resu
 ///
 /// 檢查和刪除之間如果剛好有人寫了一個值進去，那個值會一起被刪掉；
 /// 這個空檔很短，而且機碼本來就是本程式自己的解除安裝機碼底下。
-pub fn delete_key_if_empty(key: &str) -> io::Result<Outcome> {
-    let Some(k) = open(key, KEY_READ)? else {
+pub fn delete_key_if_empty(root: RegRoot, key: &str) -> io::Result<Outcome> {
+    let Some(k) = open(root, key, KEY_READ)? else {
         return Ok(Outcome::Skipped(Why::NotFound));
     };
     let (mut subkeys, mut values) = (0u32, 0u32);
@@ -184,8 +189,8 @@ pub fn delete_key_if_empty(key: &str) -> io::Result<Outcome> {
         return Ok(Outcome::Kept(Why::NotEmpty));
     }
     let name = HSTRING::from(key);
-    // SAFETY: 刪的是 HKCU 底下這一個機碼；RegDeleteKeyExW 有子機碼時會失敗，不會遞迴。
-    let err = unsafe { RegDeleteKeyExW(HKEY_CURRENT_USER, &name, KEY_WOW64_64KEY.0, None) };
+    // SAFETY: 刪的是 `root` 底下這一個機碼；RegDeleteKeyExW 有子機碼時會失敗，不會遞迴。
+    let err = unsafe { RegDeleteKeyExW(hive(root), &name, KEY_WOW64_64KEY.0, None) };
     if err == ERROR_SUCCESS {
         Ok(Outcome::Done)
     } else if not_found(err) {
@@ -198,6 +203,8 @@ pub fn delete_key_if_empty(key: &str) -> io::Result<Outcome> {
 /// 先記再做的登錄表寫入。出錯直接回傳，不自己回滾；回滾是呼叫的人用 005 的 `undo` 做的。
 pub struct RegistryWriter<'a, 'j, 'r> {
     recorder: &'a mut Recorder<'j, 'r>,
+    /// 日誌記的根和實際開機碼的根都用這個欄位。
+    root: RegRoot,
     #[cfg(test)]
     fail: Option<tests::Fail>,
     #[cfg(test)]
@@ -219,9 +226,10 @@ fn check_key(key: &str) -> io::Result<()> {
 }
 
 impl<'a, 'j, 'r> RegistryWriter<'a, 'j, 'r> {
-    pub fn new(recorder: &'a mut Recorder<'j, 'r>) -> Self {
+    pub fn new(recorder: &'a mut Recorder<'j, 'r>, root: RegRoot) -> Self {
         RegistryWriter {
             recorder,
+            root,
             #[cfg(test)]
             fail: None,
             #[cfg(test)]
@@ -241,7 +249,7 @@ impl<'a, 'j, 'r> RegistryWriter<'a, 'j, 'r> {
                 prefix.push('\\');
             }
             prefix.push_str(part);
-            if !key_exists(&prefix)? {
+            if !key_exists(self.root, &prefix)? {
                 first_missing = i;
                 break;
             }
@@ -257,7 +265,7 @@ impl<'a, 'j, 'r> RegistryWriter<'a, 'j, 'r> {
         let ops: Vec<Op> = paths
             .iter()
             .map(|p| Op::RegCreateKey {
-                root: RegRoot::Hkcu,
+                root: self.root,
                 key: p.clone(),
             })
             .collect();
@@ -269,7 +277,7 @@ impl<'a, 'j, 'r> RegistryWriter<'a, 'j, 'r> {
             if self.inject(false) {
                 return Err(io::Error::other("測試用的故意失敗"));
             }
-            create_key(p)?;
+            create_key(self.root, p)?;
             #[cfg(test)]
             if self.inject(true) {
                 return Err(io::Error::other("測試用的故意失敗"));
@@ -303,7 +311,7 @@ impl<'a, 'j, 'r> RegistryWriter<'a, 'j, 'r> {
         if name.contains('\0') {
             return Err(invalid("值的名稱不能含 NUL"));
         }
-        let Some(k) = open(key, KEY_QUERY_VALUE | KEY_SET_VALUE)? else {
+        let Some(k) = open(self.root, key, KEY_QUERY_VALUE | KEY_SET_VALUE)? else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("機碼不存在：{key}"),
@@ -312,7 +320,7 @@ impl<'a, 'j, 'r> RegistryWriter<'a, 'j, 'r> {
         // 舊值要在寫之前讀，而且要先記起來。
         let prev = read_value_in(&k, name)?;
         self.recorder.record(&[Op::RegSetValue {
-            root: RegRoot::Hkcu,
+            root: self.root,
             key: key.to_string(),
             name: name.to_string(),
             prev,
@@ -351,19 +359,19 @@ impl<'a, 'j, 'r> RegistryWriter<'a, 'j, 'r> {
 
 /// 建好 Uninstall 上層機碼（含所有不存在的上層），不記日誌。
 /// 這一層在正式環境一般已經存在，也不在允許的根裡，所以不記、還原時也不刪。
-pub fn ensure_parent_key(key: &str) -> io::Result<()> {
+pub fn ensure_parent_key(root: RegRoot, key: &str) -> io::Result<()> {
     check_key(key)?;
-    create_key(key)
+    create_key(root, key)
 }
 
 /// 建一個機碼（`RegCreateKeyExW` 會一併建出所有不存在的上層）。
-fn create_key(key: &str) -> io::Result<()> {
+fn create_key(root: RegRoot, key: &str) -> io::Result<()> {
     let name = HSTRING::from(key);
     let mut h = HKEY::default();
     // SAFETY: h 是我們自己的輸出變數，成功後立刻包成 Key 關掉。
     let err = unsafe {
         RegCreateKeyExW(
-            HKEY_CURRENT_USER,
+            hive(root),
             &name,
             None,
             None,

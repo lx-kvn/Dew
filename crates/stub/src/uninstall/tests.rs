@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::*;
 use crate::install::InstallError;
 use crate::install::tests::{Look, Setup, assert_installed, look};
-use crate::journal::{JournalWriter, RunBegin, RunScope};
+use crate::journal::{JournalWriter, RegRoot, RunBegin, RunScope};
 use crate::ops::registry;
 
 fn journal_of(s: &Setup) -> PathBuf {
@@ -32,7 +32,7 @@ fn assert_gone(s: &Setup, before: &Look) {
     assert_eq!(&look(s), before);
     assert!(!s.dir.exists());
     assert!(!s.udir().exists());
-    assert!(!registry::key_exists(&s.key()).unwrap());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
     assert!(!s.marker());
 }
 
@@ -59,7 +59,7 @@ fn 改過的檔案和安裝目錄留著_其他拆掉() {
     let left: Vec<_> = fs::read_dir(&s.dir).unwrap().collect();
     assert_eq!(left.len(), 1, "只剩改過的那個檔案");
     assert!(!s.udir().exists());
-    assert!(!registry::key_exists(&s.key()).unwrap());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
     assert!(!s.t.env.start_menu_dir.join("Foo.lnk").exists());
 }
 
@@ -110,7 +110,7 @@ fn 有程式開著檔案_什麼都不動_結束後再拆會拆乾淨() {
     drop(locked);
     assert_eq!(look(&s), after_install, "檔案、捷徑、登錄表都不能動");
     assert!(journal_of(&s).exists());
-    assert!(registry::key_exists(&s.key()).unwrap());
+    assert!(registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
     go(&s).unwrap();
     assert_gone(&s, &before);
 }
@@ -158,12 +158,12 @@ fn 檢查完才被鎖住_入口還在_放開後再拆會拆乾淨() {
     assert!(matches!(err, UninstallError::Incomplete(_)), "{err:?}");
     // 「設定 → 應用程式」的項目和 uninstall.exe 都還在：使用者還找得到地方再拆一次。
     assert!(
-        registry::read_value(&s.key(), "DisplayName")
+        registry::read_value(RegRoot::Hkcu, &s.key(), "DisplayName")
             .unwrap()
             .is_some()
     );
     assert!(
-        registry::read_value(&s.key(), "UninstallString")
+        registry::read_value(RegRoot::Hkcu, &s.key(), "UninstallString")
             .unwrap()
             .is_some()
     );
@@ -306,7 +306,10 @@ fn 日誌不對_什麼都不動() {
             "{name}：{err:?}"
         );
         assert_eq!(look(&s), snap, "{name}：不該動任何東西");
-        assert!(registry::key_exists(&s.key()).unwrap(), "{name}");
+        assert!(
+            registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap(),
+            "{name}"
+        );
     }
 }
 
@@ -345,7 +348,7 @@ fn 拆到一半停下_直接跑安裝檔_還看得到就修復_看不到就先�
             ..Hooks::default()
         };
         uninstall_with(&s.t.env, &journal_of(&s), &hooks).unwrap_err();
-        let listed = registry::read_value(&s.key(), "DisplayName")
+        let listed = registry::read_value(RegRoot::Hkcu, &s.key(), "DisplayName")
             .unwrap()
             .is_some();
         let report = s
@@ -369,10 +372,12 @@ fn 拆到一半停下_直接跑安裝檔_還看得到就修復_看不到就先�
         assert!(report.shortcut.starts_with(&s.t.env.start_menu_dir));
         let key = s.key();
         assert!(
-            registry::read_value(&key, "DisplayName").unwrap().is_some(),
+            registry::read_value(RegRoot::Hkcu, &key, "DisplayName")
+                .unwrap()
+                .is_some(),
             "第 {n} 項：DisplayName"
         );
-        let version = registry::read_value(&key, "DisplayVersion")
+        let version = registry::read_value(RegRoot::Hkcu, &key, "DisplayVersion")
             .unwrap()
             .unwrap_or_else(|| panic!("第 {n} 項：沒有 DisplayVersion"));
         assert_eq!(version.kind, 1, "第 {n} 項");
@@ -384,7 +389,10 @@ fn 拆到一半停下_直接跑安裝檔_還看得到就修復_看不到就先�
 
         // 再解除安裝一次：機碼、捷徑、解除安裝資料夾都拆掉。
         go(&s).unwrap_or_else(|e| panic!("第 {n} 項之後修復、再解除安裝：{e:?}"));
-        assert!(!registry::key_exists(&key).unwrap(), "第 {n} 項：機碼");
+        assert!(
+            !registry::key_exists(RegRoot::Hkcu, &key).unwrap(),
+            "第 {n} 項：機碼"
+        );
         assert!(!report.shortcut.exists(), "第 {n} 項：捷徑");
         assert!(!s.udir().exists(), "第 {n} 項：解除安裝資料夾");
         // 安裝資料夾裡除了備份暫存資料夾 `.dew-<run>` 之外不剩我們的檔案。
@@ -428,7 +436,7 @@ fn 接著拆沒拆乾淨_不裝() {
     )
     .unwrap_err();
     assert!(
-        registry::read_value(&s.key(), "DisplayName")
+        registry::read_value(RegRoot::Hkcu, &s.key(), "DisplayName")
             .unwrap()
             .is_none()
     );
@@ -597,7 +605,7 @@ fn 兩段日誌_改過的留_使用者自己的不碰_改過的只列一次() {
     left.sort();
     assert_eq!(left, ["app.exe", "mine.txt"]);
     assert!(!s.udir().exists());
-    assert!(!registry::key_exists(&s.key()).unwrap());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
 }
 
 #[test]
@@ -662,7 +670,7 @@ fn 好幾段都裝好_安裝檔接著升級_日誌多一段() {
     assert!(runs[3].committed);
     // 接著解除安裝，登錄表和解除安裝資料夾都拆掉。
     go(&s).unwrap();
-    assert!(!registry::key_exists(&s.key()).unwrap());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
     assert!(!s.udir().exists());
 }
 
@@ -689,7 +697,7 @@ fn 三段日誌_拆到只剩入口時停下_直接跑安裝檔_先收完再裝()
         },
     )
     .unwrap_err();
-    assert!(!registry::key_exists(&s.key()).unwrap());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
     assert!(journal_of(&s).exists());
 
     let report = s.plain().unwrap();
