@@ -173,6 +173,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [085](m5/085-screen-copy.md) | 修改六句不符合規則的畫面文字 | 否 | DeepSeek | Opus＋使用者看實際視窗 | 完成 |
 | [086](m5/086-folder-from-readable-id.md) | 程式名稱取不出安裝資料夾名稱時，改用可讀 ID 的最後一段 | 否 | DeepSeek | Opus | 完成 |
 | [087](m5/087-m5-hand-test.md) | M5 第四項手測 | 否 | Opus | 使用者手動操作 | 完成 |
+| [088](m5/088-output-file-name.md) | 預設的安裝檔名稱改為「名稱-版本-setup.exe」 | 否 | DeepSeek | Opus | 待做 |
 
 ## 全部單子共用的規定
 
