@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::elev::{Flow, Launch, Scope};
+use crate::elev::{FgMode, Flow, Launch, Scope};
 use crate::gfx::*;
 use crate::spring::Spring;
 
@@ -292,6 +292,8 @@ pub struct App {
     /// 正在等權限確認視窗或寫檔程式連線，期間不接受拖曳
     pub waiting: bool,
     pub launch: Launch,
+    /// 流程 b 按「是」之後拉回前景的做法（`G` 鍵）
+    pub fg: FgMode,
     /// 流程 c：剛勾選了整台電腦，要由 main 以 runas 重新啟動
     pub request_relaunch: bool,
     /// 完成頁按了「開啟」，要由 main 啟動 `--show-token`
@@ -339,6 +341,7 @@ impl App {
             denied: false,
             waiting: false,
             launch: Launch::Auto,
+            fg: FgMode::Handover,
             request_relaunch: false,
             request_open: false,
         }
@@ -1453,20 +1456,21 @@ impl App {
     /// 視窗左下角的小字：目前的流程、是否已提升、「開啟」的啟動方式。
     fn draw_status(&self, g: &Gfx, t: &Theme) {
         let s = format!(
-            "流程 {} · {} · 開啟方式：{}",
+            "流程 {} · {} · 開啟方式：{} · 前景：{}",
             self.flow.letter().to_uppercase(),
             if self.elevated {
                 "已提升"
             } else {
                 "未提升"
             },
-            self.launch.name()
+            self.launch.name(),
+            self.fg.name()
         );
         self.text(
             g,
             &s,
             &self.fonts.list,
-            rect(16.0, H - 26.0, 320.0, H - 8.0),
+            rect(16.0, H - 26.0, W - 16.0, H - 8.0),
             t.sub,
             0.8,
         );
@@ -1799,6 +1803,14 @@ impl App {
             'L' => {
                 self.launch = self.launch.next();
                 self.show_toast(&format!("開啟方式：{}", self.launch.name()));
+            }
+            'G' => {
+                // 等待權限期間不生效，因為寫檔程式已經用舊的設定啟動了
+                if self.waiting {
+                    return;
+                }
+                self.fg = self.fg.next();
+                self.show_toast(&format!("前景：{}", self.fg.name()));
             }
             'S' => {
                 self.slow = !self.slow;

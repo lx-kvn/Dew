@@ -24,7 +24,7 @@
 | b | 把圖示放進資料夾的那一刻 | 只有寫檔的程式（`--worker`）以系統管理員身分執行，畫面仍由未提升的 UI 負責，兩者以具名管道溝通 |
 | c | 開啟安裝檔時（命令列給了 `--scope machine`），或執行中勾選選項的當下 | 整支程式在使用者看到視窗之前就以系統管理員身分重新啟動，之後的拖曳和安裝都在提升後的程序裡進行 |
 
-流程 b 的管道：UI 建立 `\\.\pipe\DewExp13-<UI 的 pid>-<16 位十六進位亂數>`，只允許一個連線、只收不送、拒絕遠端連線。UI 以 `GetNamedPipeClientProcessId` 核對連上來的程序是不是自己剛啟動的那個。寫檔程式也以 `GetNamedPipeServerProcessId` 核對管道另一端是不是啟動自己的 UI。管道裡傳的是文字行：`p <0～1000>`、`ok`、`err <數字> <文字>`。
+流程 b 的管道：UI 建立 `\\.\pipe\DewExp13-<UI 的 pid>-<16 位十六進位亂數>`，只允許一個連線、只收不送、拒絕遠端連線。UI 以 `GetNamedPipeClientProcessId` 核對連上來的程序是不是自己剛啟動的那個。寫檔程式也以 `GetNamedPipeServerProcessId` 核對管道另一端是不是啟動自己的 UI。管道裡傳的是文字行：`p <0～1000>`、`ok`、`err <數字> <文字>`、`fg`（交還前景，見下面「流程 b 的前景修正」）。UI 收到不認得的行時照舊忽略。
 
 ## 怎麼跑
 
@@ -58,12 +58,22 @@ exe 在 `../編譯產物/cargo-target-exp/release/elev13.exe`（相對 repo 根�
 |---|---|
 | `U` | 切換範圍，等於按一下勾選框 |
 | `L` | 「開啟」的啟動方式在「自動」「直接」「透過檔案總管」之間循環 |
+| `G` | 流程 b 按「是」之後拉回前景的做法，在「交還」「代拉」之間切換。要在拖曳之前按，等待權限期間按了不生效 |
 
-視窗左下角的小字會顯示目前的流程、這個程序是否已提升，以及「開啟」的啟動方式。
+視窗左下角的小字會顯示目前的流程、這個程序是否已提升、「開啟」的啟動方式，以及前景的做法，例如「前景：交還」。
+
+### 流程 b 的前景修正
+
+手測發現流程 b 按「是」之後，安裝畫面會跑到其他視窗後面。推測的原因是系統把前景的權利交給了新啟動而沒有視窗的寫檔程式。以下兩種做法只用在流程 b，流程 a、c 不變：
+
+- **交還（預設）**：寫檔程式連上管道並核對完 UI 的 pid 之後，在寫記號之前呼叫 `AllowSetForegroundWindow(<UI 的 pid>)`，再送出一行 `fg`。UI 的背景執行緒收到 `fg` 時以 `PostMessageW` 通知 UI 執行緒，由 UI 執行緒呼叫 `SetForegroundWindow(主視窗)`。
+- **代拉**：UI 在寫檔程式的命令列加上 `--ui-hwnd <主視窗代碼的十進位數字>`。寫檔程式核對完 UI 的 pid 之後，在寫記號之前直接呼叫 `SetForegroundWindow(該代碼)`，不送 `fg`。
+
+事件紀錄新增 `allow-fg`、`set-fg-remote`（寫檔程式）和 `set-fg`（UI），細節為「成功」或「失敗 <GetLastError>」。UI 收到 `fg`（交還）或第一個 `p`（代拉）的 500 ms 後，會再記一次 `foreground`，細節為 `(after-fix)`，可以和 `(shellexecute-return)` 那一次比較。
 
 ### 事件紀錄
 
-有 `--log` 時，每個事件一行：`<系統毫秒> <自程式啟動起的毫秒> <pid> <角色> <事件> <細節>`。系統毫秒是自 1970 年起算，用來把不同程序的事件排序。角色是 `ui`、`ui-elevated`、`worker`、`show-token`、`cleanup`。事件有 `start`、`drop`、`shellexecute-call`、`shellexecute-return`、`ready-set`、`ready-wait-done`、`pipe-connected`、`pid-match`、`first-progress`、`done`、`foreground`、`marker`、`launch`、`exit`。`foreground` 的細節會標示是哪一個時間點量的。
+有 `--log` 時，每個事件一行：`<系統毫秒> <自程式啟動起的毫秒> <pid> <角色> <事件> <細節>`。系統毫秒是自 1970 年起算，用來把不同程序的事件排序。角色是 `ui`、`ui-elevated`、`worker`、`show-token`、`cleanup`。事件有 `start`、`drop`、`shellexecute-call`、`shellexecute-return`、`ready-set`、`ready-wait-done`、`pipe-connected`、`pid-match`、`first-progress`、`done`、`foreground`、`marker`、`launch`、`exit`，以及流程 b 前景修正用的 `allow-fg`、`set-fg-remote`、`set-fg`。`foreground` 的細節會標示是哪一個時間點量的。
 
 ## 建議的手測指令
 
@@ -126,6 +136,7 @@ Windows 會對檔名含有 `setup`、`install` 等字的程式自動要求系統
 | a、b、c | 按「否」之後畫面的反應 | 回到拖曳頁，再拖一次可以正常安裝 | | | a 的紀錄為 `shellexecute-return 1223` |
 | a、b、c | 「開啟」三種設定下，`--show-token` 顯示的是否已提升 | 透過檔案總管：否 | 直接：否 | | a 的 UI 已提升，透過檔案總管啟動的程式回到 Medium 完整性。b 的 UI 沒有提升，直接啟動即可 |
 | 全部 | 切換範圍的選項的位置、文字和外觀 | | | | |
+| b | 流程 b 修正後，按「是」之後安裝畫面是否回到最前面（交還填在 a 欄、代拉填在 b 欄，紀錄裡的 `foreground ... (after-fix)`） | 交還： | 代拉： | 不適用 | |
 | 第 9 節 | 改名成 `Haze-1.0-setup.exe` 後是否跳出權限確認視窗 | | | | |
 
 ## 跟正式程式不一樣的地方

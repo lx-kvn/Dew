@@ -49,7 +49,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, Result, w};
 
-use elev::{Flow, Launch, Relaunch, Scope};
+use elev::{FgMode, Flow, Launch, Relaunch, Scope};
 use gfx::{Fonts, Gfx, IconSources};
 use ui::{App, Fail, H, Hit, ICON, Mode, Strings, W};
 
@@ -87,6 +87,7 @@ struct Args {
     cleanup: bool,
     show_token: bool,
     worker: Option<(String, u32)>,
+    ui_hwnd: Option<usize>,
     resume: bool,
     ready_event: Option<String>,
     ms: Option<u32>,
@@ -131,6 +132,7 @@ fn parse_args() -> Args {
                     a.worker = Some((p, i));
                 }
             }
+            "--ui-hwnd" => a.ui_hwnd = it.next().and_then(|s| s.parse().ok()),
             "--resume-installing" => a.resume = true,
             "--ready-event" => a.ready_event = it.next(),
             "--ms" => a.ms = it.next().and_then(|s| s.parse().ok()),
@@ -489,6 +491,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             invalidate(hwnd);
             LRESULT(0)
         }
+        elev::WM_E_FG => {
+            elev::set_foreground_self(hwnd);
+            LRESULT(0)
+        }
         elev::WM_E_STARTED => {
             with_app(|a| a.waiting = false);
             invalidate(hwnd);
@@ -589,8 +595,8 @@ fn spawn_work(hwnd: HWND, fail: Fail, ms: u32, scope: Scope, install: bool) {
 
 /// 放進資料夾的那一刻：依範圍和流程決定要在自己的程序裡裝，還是先提升權限。
 fn start_install(hwnd: HWND, mode: Mode, fail: Fail, ms: u32) {
-    let (flow, scope, elevated) =
-        with_app(|a| (a.flow, a.scope, a.elevated)).unwrap_or((Flow::B, Scope::User, false));
+    let (flow, scope, elevated, fg) = with_app(|a| (a.flow, a.scope, a.elevated, a.fg))
+        .unwrap_or((Flow::B, Scope::User, false, FgMode::Handover));
     elev::ev(
         "drop",
         &format!(
@@ -610,7 +616,7 @@ fn start_install(hwnd: HWND, mode: Mode, fail: Fail, ms: u32) {
             }
             Flow::B => {
                 with_app(|a| a.waiting = true);
-                elev::start_worker(hwnd, scope, ms);
+                elev::start_worker(hwnd, scope, ms, fg);
                 return;
             }
             // 流程 c 的未提升程式不會停在整台電腦的範圍；真的走到這裡就照一般流程寫，讓寫入失敗顯示出來
@@ -699,6 +705,7 @@ fn main() -> Result<()> {
         elev::run_worker(
             pipe,
             *pid,
+            args.ui_hwnd,
             args.scope.unwrap_or(Scope::User),
             args.ms.unwrap_or(1500),
         );

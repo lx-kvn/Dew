@@ -92,6 +92,31 @@ impl Launch {
     }
 }
 
+/// 流程 b 按「是」之後，把安裝畫面拉回最前面的兩種做法，見任務單 089 第 11 節。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FgMode {
+    /// 寫檔程式呼叫 `AllowSetForegroundWindow`，再傳 `fg` 給 UI，由 UI 自己呼叫 `SetForegroundWindow`。
+    Handover,
+    /// UI 把主視窗代碼傳給寫檔程式，由寫檔程式直接呼叫 `SetForegroundWindow`。
+    Pull,
+}
+
+impl FgMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            FgMode::Handover => "交還",
+            FgMode::Pull => "代拉",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            FgMode::Handover => FgMode::Pull,
+            FgMode::Pull => FgMode::Handover,
+        }
+    }
+}
+
 // ---------- 背景執行緒傳給視窗的訊息 ----------
 
 /// 使用者在權限確認視窗按了「否」。
@@ -102,6 +127,26 @@ pub const WM_E_FAIL: u32 = WM_APP + 11;
 pub const WM_E_STARTED: u32 = WM_APP + 12;
 /// 流程 a、c：新的程式已經顯示視窗，原本的程式可以結束。
 pub const WM_E_EXIT: u32 = WM_APP + 13;
+/// 流程 b（交還）：寫檔程式送來 `fg`，UI 執行緒要呼叫 `SetForegroundWindow`。
+pub const WM_E_FG: u32 = WM_APP + 14;
+
+/// UI 執行緒收到 `WM_E_FG` 時呼叫：把主視窗拉回最前面，並記錄結果。
+pub fn set_foreground_self(hwnd: HWND) {
+    // SAFETY: hwnd 是本程式的視窗
+    let ok = unsafe { SetForegroundWindow(hwnd) }.as_bool();
+    log_set_fg("set-fg", ok);
+    log_foreground_later(hwnd, "after-fix");
+}
+
+fn log_set_fg(event: &str, ok: bool) {
+    if ok {
+        ev(event, "成功");
+    } else {
+        // SAFETY: 沒有參數的系統呼叫
+        let code = unsafe { GetLastError() }.0;
+        ev(event, &format!("失敗 {code}"));
+    }
+}
 
 fn post(hwnd: usize, msg: u32, wp: usize, lp: isize) {
     // SAFETY: 視窗已經關掉的話 PostMessage 只會失敗，不會出事
@@ -549,18 +594,18 @@ fn read_some(pipe: HANDLE, event: HANDLE, buf: &mut [u8]) -> Option<usize> {
 }
 
 /// 流程 b：建立管道，以 `runas` 啟動寫檔程式，核對身分後接收進度。
-pub fn start_worker(hwnd: HWND, scope: Scope, ms: u32) {
+pub fn start_worker(hwnd: HWND, scope: Scope, ms: u32, fg: FgMode) {
     let h = hwnd.0 as usize;
     std::thread::spawn(move || {
         // SAFETY: 本執行緒的第一次初始化
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
-        worker_session(h, scope, ms);
+        worker_session(h, scope, ms, fg);
     });
 }
 
-fn worker_session(h: usize, scope: Scope, ms: u32) {
+fn worker_session(h: usize, scope: Scope, ms: u32, fg: FgMode) {
     let my_pid = std::process::id();
     let name = format!("\\\\.\\pipe\\DewExp13-{my_pid}-{}", random_hex());
     // SAFETY: 一般 Win32 呼叫；管道只允許一個執行個體，而且只收不送
@@ -592,8 +637,13 @@ fn worker_session(h: usize, scope: Scope, ms: u32) {
             return;
         }
     };
+    // 代拉：把主視窗代碼（十進位）傳給寫檔程式
+    let hwnd_arg = match fg {
+        FgMode::Pull => format!("--ui-hwnd {h} "),
+        FgMode::Handover => String::new(),
+    };
     let params = format!(
-        "--worker {} {my_pid} --ms {ms} {}",
+        "--worker {} {my_pid} {hwnd_arg}--ms {ms} {}",
         quote(&name),
         child_args(scope)
     );
@@ -643,6 +693,7 @@ fn worker_session(h: usize, scope: Scope, ms: u32) {
 
     let mut pending = Vec::<u8>::new();
     let mut buf = [0u8; 512];
+    let mut seen_progress = false;
     loop {
         let Some(n) = read_some(pipe, event, &mut buf) else {
             // 在收到 ok 或 err 之前管道就關閉了
@@ -656,8 +707,16 @@ fn worker_session(h: usize, scope: Scope, ms: u32) {
             let line = String::from_utf8_lossy(&line).trim().to_string();
             if let Some(p) = line.strip_prefix("p ") {
                 note_progress();
+                // 代拉：第一個 p 表示寫檔程式已經拉過了，500 ms 後再看一次前景
+                if fg == FgMode::Pull && !seen_progress {
+                    log_foreground_later(HWND(h as _), "after-fix");
+                }
+                seen_progress = true;
                 let v = p.trim().parse::<usize>().unwrap_or(0).min(1000);
                 post(h, crate::WM_PROGRESS, v, 0);
+            } else if line == "fg" {
+                // 不能在這個背景執行緒呼叫 SetForegroundWindow，交給 UI 執行緒
+                post(h, WM_E_FG, 0, 0);
             } else if line == "ok" {
                 ev("done", "");
                 post(h, crate::WM_DONE, 0, 0);
@@ -724,7 +783,10 @@ fn send_line(pipe: HANDLE, line: &str) -> bool {
 }
 
 /// `--worker <管道名稱> <UI 的 pid>`：寫記號，透過管道回報進度。沒有視窗。
-pub fn run_worker(pipe_name: &str, ui_pid: u32, scope: Scope, ms: u32) {
+///
+/// `ui_hwnd` 有值表示「代拉」：核對完 UI 的 pid 之後，在寫記號之前直接把 UI 的主視窗拉到最前面。
+/// 沒有值表示「交還」：改為允許 UI 設定前景，並傳 `fg` 給 UI。
+pub fn run_worker(pipe_name: &str, ui_pid: u32, ui_hwnd: Option<usize>, scope: Scope, ms: u32) {
     let name = HSTRING::from(pipe_name);
     let mut pipe = None;
     for _ in 0..50 {
@@ -760,6 +822,21 @@ pub fn run_worker(pipe_name: &str, ui_pid: u32, scope: Scope, ms: u32) {
         ev("server-pid", &format!("不符 {server}"));
         close_all(&[pipe]);
         return;
+    }
+    match ui_hwnd {
+        Some(h) => {
+            // SAFETY: 視窗代碼無效時只會失敗
+            let ok = unsafe { SetForegroundWindow(HWND(h as _)) }.as_bool();
+            log_set_fg("set-fg-remote", ok);
+        }
+        None => {
+            // SAFETY: 一般 Win32 呼叫
+            match unsafe { AllowSetForegroundWindow(ui_pid) } {
+                Ok(()) => ev("allow-fg", "成功"),
+                Err(e) => ev("allow-fg", &win32(&e).to_string()),
+            }
+            let _ = send_line(pipe, "fg\n");
+        }
     }
     if let Err(code) = write_marker(scope) {
         let _ = send_line(pipe, &format!("err {code} marker\n"));
