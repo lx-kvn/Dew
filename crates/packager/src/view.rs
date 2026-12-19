@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use builder::{BuildConfig, IconSource, Scan};
+use payload::InstallScope;
 use ui::color::{DARK, LIGHT, Theme};
 use ui::geom::{inside, rect, wide};
 use ui::spring::Spring;
@@ -25,7 +26,7 @@ use crate::make::Built;
 pub const W: f32 = 560.0;
 pub const H: f32 = 460.0;
 /// 填資料頁展開「進階」時多出來的高度。
-pub const ADV_EXTRA: f32 = 92.0;
+pub const ADV_EXTRA: f32 = 190.0;
 
 /// Tab 會走過的東西：系統的輸入框（第幾個），或自己畫的按鈕、開關、下拉。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -50,6 +51,10 @@ pub enum Hit {
     MainExe,
     /// 「進階」開關
     Advanced,
+    /// 「供此電腦的所有使用者使用」開關（在「進階」裡）
+    ScopeMachine,
+    /// 「安裝時不可變更」開關（在「進階」裡）
+    ScopeLocked,
     Make,
     Reset,
     /// 在檔案總管中顯示做好的安裝檔
@@ -58,6 +63,13 @@ pub enum Hit {
     Again,
     /// 失敗頁的返回（回填資料頁）
     Back,
+}
+
+impl Hit {
+    /// 這個元件是不是開關。Enter 在開關上時改按主要按鈕。
+    pub fn is_switch(self) -> bool {
+        matches!(self, Self::Round | Self::ScopeMachine | Self::ScopeLocked)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -217,7 +229,27 @@ pub fn adv_edit_rect() -> D2D_RECT_F {
     rect(b.left + 10.0, b.top + 6.0, b.right - 10.0, b.top + 24.0)
 }
 
-/// 填資料頁的內容高度：收起「進階」時 480，展開時 572。
+/// 「供此電腦的所有使用者使用」開關那一整列（點哪裡都算）。
+pub fn scope_machine_row() -> D2D_RECT_F {
+    rect(FIELD_X, 496.0, FIELD_R, 520.0)
+}
+
+/// 「安裝時不可變更」開關那一整列（點哪裡都算）。
+pub fn scope_locked_row() -> D2D_RECT_F {
+    rect(FIELD_X, 532.0, FIELD_R, 556.0)
+}
+
+/// 範圍開關下面的說明文字。
+pub fn scope_hint_rect() -> D2D_RECT_F {
+    rect(FIELD_X, 562.0, FIELD_R, 578.0)
+}
+
+/// 從開關那一列的最左邊取出寬 40 的軌道。
+fn switch_track_in(row: D2D_RECT_F) -> D2D_RECT_F {
+    rect(row.left, row.top, row.left + 40.0, row.top + 24.0)
+}
+
+/// 填資料頁的內容高度：收起「進階」時 480，展開時 670。
 pub fn form_height(open: bool) -> f32 {
     H + form_dy(open)
 }
@@ -443,15 +475,20 @@ fn layout_with(
         Page::Loading | Page::Working => Vec::new(),
         Page::Form => {
             let dy = form_dy(adv_open);
-            vec![
+            let mut v = vec![
                 (Hit::Round, switch_row()),
                 (Hit::IconPng, rect(32.0, 196.0, 160.0, 224.0)),
                 (Hit::IconExe, rect(32.0, 230.0, 160.0, 258.0)),
                 (Hit::MainExe, field_box(MAIN_Y)),
                 (Hit::Advanced, adv_toggle_rect()),
-                (Hit::Reset, reset_rect(dy)),
-                (Hit::Make, make_rect(dy)),
-            ]
+            ];
+            if adv_open {
+                v.push((Hit::ScopeMachine, scope_machine_row()));
+                v.push((Hit::ScopeLocked, scope_locked_row()));
+            }
+            v.push((Hit::Reset, reset_rect(dy)));
+            v.push((Hit::Make, make_rect(dy)));
+            v
         }
         Page::Done => {
             let d = done_layout(note_lines);
@@ -607,8 +644,14 @@ pub struct App {
     adv_t: Option<f32>,
     /// 按住開關時圓鈕拉長的程度（0～1）
     lift: Spring,
-    /// 開關的圓鈕位置（0～1）
+    /// 最近一次拉長的是哪個開關。放開後 lift 縮回時仍然畫在這個開關上。
+    lift_hit: Option<Hit>,
+    /// 「套用圓角」開關的圓鈕位置（0～1）
     knob: Spring,
+    /// 「供此電腦的所有使用者使用」開關的圓鈕位置（0～1）
+    knob_machine: Spring,
+    /// 「安裝時不可變更」開關的圓鈕位置（0～1）
+    knob_locked: Spring,
     last_tick: Option<Instant>,
     preview: Preview,
     /// 每次要重算預覽就加一；舊的結果回來時對不上就丟掉
@@ -639,6 +682,26 @@ pub struct App {
     fail: Option<String>,
 }
 
+/// 畫一個開關需要的東西。三個開關共用 [`App::draw_switch`]。
+struct SwitchDraw {
+    /// 軌道的位置（寬 40、高 24）
+    track: D2D_RECT_F,
+    /// 圓鈕的位置（0～1），1 是開著
+    on: f32,
+    /// 彈簧的目標（0 或 1），決定按住時圓鈕往哪一邊拉長
+    target: f32,
+    /// 滑鼠是不是停在這個開關上
+    hot: bool,
+    /// 圓鈕拉長的程度（0～1）
+    stretch: f32,
+    /// 這個開關有沒有鍵盤焦點
+    focus: bool,
+    /// 鍵盤焦點框的範圍
+    focus_rect: D2D_RECT_F,
+    /// 整個開關的透明度
+    alpha: f32,
+}
+
 impl App {
     pub fn new(dpi: f32, dark: bool) -> Self {
         Self {
@@ -659,7 +722,10 @@ impl App {
             adv_from: 0.0,
             adv_t: None,
             lift: Spring::new(0.0, 0.15, 1.0),
+            lift_hit: None,
             knob: Spring::new(0.0, 0.25, 1.0),
+            knob_machine: Spring::new(0.0, 0.25, 1.0),
+            knob_locked: Spring::new(0.0, 0.25, 1.0),
             last_tick: None,
             preview: Preview::Pending,
             preview_gen: 0,
@@ -723,7 +789,11 @@ impl App {
                 if self.adv_open {
                     v.push(Stop::Edit(FIELDS.len()));
                 }
-                v.extend(btns(&[Hit::MainExe, Hit::Advanced, Hit::Round, Hit::Make]));
+                v.extend(btns(&[Hit::MainExe, Hit::Advanced]));
+                if self.adv_open {
+                    v.extend(btns(&[Hit::ScopeMachine, Hit::ScopeLocked]));
+                }
+                v.extend(btns(&[Hit::Round, Hit::Make]));
                 v
             }
             Page::Done => btns(&[Hit::Again, Hit::Reveal]),
@@ -782,12 +852,16 @@ impl App {
     }
 
     /// 按住開關（而且還在開關上）時圓鈕拉長，移開或放開就縮回去。
+    /// 三個開關共用同一個 `lift`，因為同一時間只能按住一個。
     fn sync_lift(&mut self) {
-        let want = if self.pressed == Some(Hit::Round) && self.hover == Some(Hit::Round) {
+        let want = if self.pressed == self.hover && self.pressed.is_some_and(Hit::is_switch) {
             1.0
         } else {
             0.0
         };
+        if want == 1.0 {
+            self.lift_hit = self.pressed;
+        }
         if (self.lift.target - want).abs() > f32::EPSILON {
             self.lift.target = want;
             self.kick();
@@ -824,12 +898,23 @@ impl App {
         match loaded.result {
             Ok((scan, config)) => {
                 let form = Form::new(&scan, config.as_ref().map(|(_, c)| c));
-                let adv_open = config
-                    .as_ref()
-                    .and_then(|(_, c)| c.conflict_folder_name.as_deref())
-                    .is_some_and(|name| !name.trim().is_empty());
+                let adv_open = config.as_ref().is_some_and(|(_, c)| {
+                    c.conflict_folder_name
+                        .as_deref()
+                        .is_some_and(|name| !name.trim().is_empty())
+                        || c.scope_default == InstallScope::Machine
+                        || c.scope_locked
+                });
                 let on = if form.round_icon { 1.0 } else { 0.0 };
                 self.knob = Spring::new(on, 0.25, 1.0);
+                let machine = if form.scope_default() == InstallScope::Machine {
+                    1.0
+                } else {
+                    0.0
+                };
+                self.knob_machine = Spring::new(machine, 0.25, 1.0);
+                let locked = if form.scope_locked() { 1.0 } else { 0.0 };
+                self.knob_locked = Spring::new(locked, 0.25, 1.0);
                 self.form = Some(form);
                 self.source = Some(scan);
                 self.config = config;
@@ -1004,6 +1089,32 @@ impl App {
         }
     }
 
+    /// 「供此電腦的所有使用者使用」開關按下去（或鍵盤按空白鍵）：切換預設範圍，圓鈕開始動。
+    pub fn toggle_scope_machine(&mut self) {
+        let Some(f) = self.form.as_mut() else { return };
+        f.toggle_scope_machine();
+        self.knob_machine.target = if f.scope_default() == InstallScope::Machine {
+            1.0
+        } else {
+            0.0
+        };
+        self.kick();
+        if self.reduced {
+            self.knob_machine.settle();
+        }
+    }
+
+    /// 「安裝時不可變更」開關按下去（或鍵盤按空白鍵）：切換是否鎖定，圓鈕開始動。
+    pub fn toggle_scope_locked(&mut self) {
+        let Some(f) = self.form.as_mut() else { return };
+        f.toggle_scope_locked();
+        self.knob_locked.target = if f.scope_locked() { 1.0 } else { 0.0 };
+        self.kick();
+        if self.reduced {
+            self.knob_locked.settle();
+        }
+    }
+
     /// 有動畫要開始跑了：從靜止開始的第一格不要把閒置的時間算進去。
     fn kick(&mut self) {
         self.reduced = (self.read_reduced)();
@@ -1055,6 +1166,8 @@ impl App {
     /// 動畫一格，`dt` 秒。測試直接給時間。
     fn step_dt(&mut self, dt: f32, now: Instant) {
         let mut moving = self.knob.run(dt, 0.002, self.reduced);
+        moving |= self.knob_machine.run(dt, 0.002, self.reduced);
+        moving |= self.knob_locked.run(dt, 0.002, self.reduced);
         moving |= self.lift.run(dt, 0.002, self.reduced);
         if let Some(t) = self.adv_t {
             if self.reduced || 1.0 - spring_0_to_1(t + dt, ADV_RESPONSE, ADV_DAMPING) < ADV_EPS {
@@ -1559,6 +1672,80 @@ impl App {
         }
     }
 
+    /// 這個開關現在圓鈕拉長多少。最近一次拉長的那一個在縮回時也有拉長量，其他兩個是 0。
+    fn switch_stretch(&self, hit: Hit) -> f32 {
+        if self.lift_hit == Some(hit) {
+            self.lift.x
+        } else {
+            0.0
+        }
+    }
+
+    /// 畫一個開關：軌道、圓鈕和鍵盤焦點框。三個開關共用。
+    fn draw_switch(&self, g: &Gfx, t: &Theme, s: &SwitchDraw) {
+        let rt = &g.rt;
+        let brush = &g.brush;
+        let rounded = |r: D2D_RECT_F, radius: f32| D2D1_ROUNDED_RECT {
+            rect: r,
+            radiusX: radius,
+            radiusY: radius,
+        };
+        let on = s.on.clamp(0.0, 1.0);
+        let mix = |a: D2D1_COLOR_F, b: D2D1_COLOR_F| D2D1_COLOR_F {
+            r: a.r + (b.r - a.r) * on,
+            g: a.g + (b.g - a.g) * on,
+            b: a.b + (b.b - a.b) * on,
+            a: 1.0,
+        };
+        // 滑過：軌道顏色變一點（淺色暗 6%、深色亮 8%）
+        let mut track = mix(t.track, t.accent);
+        if s.hot {
+            track = shade(track, self.dark);
+        }
+        // 按住：圓鈕往要移動的方向拉長 4 DIP（開著的往左、關著的往右），放開才切換
+        let stretch = 4.0 * s.stretch.clamp(0.0, 1.0);
+        // SAFETY: 一般 COM 呼叫
+        unsafe {
+            brush.SetColor(&D2D1_COLOR_F {
+                a: s.alpha,
+                ..track
+            });
+            rt.FillRoundedRectangle(&rounded(s.track, 12.0), brush);
+            // 圓鈕：20 DIP 高、沒按時是正圓
+            let kx = s.track.left + 2.0 + on * 16.0;
+            let ky = (s.track.top + s.track.bottom) / 2.0;
+            let (kl, kr) = if s.target >= 0.5 {
+                (kx - stretch, kx + 20.0)
+            } else {
+                (kx, kx + 20.0 + stretch)
+            };
+            brush.SetColor(&D2D1_COLOR_F {
+                a: s.alpha,
+                ..rgb_white()
+            });
+            rt.FillRoundedRectangle(&rounded(rect(kl, ky - 10.0, kr, ky + 10.0), 10.0), brush);
+        }
+        if s.focus {
+            let r = s.focus_rect;
+            // SAFETY: 一般 COM 呼叫
+            unsafe {
+                brush.SetColor(&D2D1_COLOR_F {
+                    a: s.alpha,
+                    ..t.accent
+                });
+                rt.DrawRoundedRectangle(
+                    &rounded(
+                        rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
+                        15.0,
+                    ),
+                    brush,
+                    2.0,
+                    None,
+                );
+            }
+        }
+    }
+
     /// 填資料頁。
     fn draw_form(&self, g: &Gfx, fonts: &Fonts, form: &Form, button: &dyn Fn(Hit, &str, bool)) {
         let t = self.theme();
@@ -1604,53 +1791,22 @@ impl App {
             draw_text(n, &fonts.note, note_rect(), t.sub);
         }
 
-        // 開關
+        // 「套用圓角」開關
         let sw = switch_track();
-        let on = self.knob.x.clamp(0.0, 1.0);
-        let mix = |a: D2D1_COLOR_F, b: D2D1_COLOR_F| D2D1_COLOR_F {
-            r: a.r + (b.r - a.r) * on,
-            g: a.g + (b.g - a.g) * on,
-            b: a.b + (b.b - a.b) * on,
-            a: 1.0,
-        };
-        // 滑過：軌道顏色變一點（淺色暗 6%、深色亮 8%）
-        let mut track = mix(t.track, t.accent);
-        if self.hover == Some(Hit::Round) {
-            track = shade(track, self.dark);
-        }
-        // 按住：圓鈕往要移動的方向拉長 4 DIP（開著的往左、關著的往右），放開才切換
-        let stretch = 4.0 * self.lift.x.clamp(0.0, 1.0);
-        // SAFETY: 一般 COM 呼叫
-        unsafe {
-            rt.FillRoundedRectangle(&rounded(sw, 12.0), color(track));
-            // 圓鈕：20 DIP 高、沒按時是正圓
-            let kx = sw.left + 2.0 + on * 16.0;
-            let ky = (sw.top + sw.bottom) / 2.0;
-            let (kl, kr) = if self.knob.target >= 0.5 {
-                (kx - stretch, kx + 20.0)
-            } else {
-                (kx, kx + 20.0 + stretch)
-            };
-            rt.FillRoundedRectangle(
-                &rounded(rect(kl, ky - 10.0, kr, ky + 10.0), 10.0),
-                color(rgb_white()),
-            );
-        }
-        if self.kfocus == Some(Hit::Round) {
-            let r = switch_row();
-            // SAFETY: 一般 COM 呼叫
-            unsafe {
-                rt.DrawRoundedRectangle(
-                    &rounded(
-                        rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
-                        15.0,
-                    ),
-                    color(t.accent),
-                    2.0,
-                    None,
-                );
-            }
-        }
+        self.draw_switch(
+            g,
+            &t,
+            &SwitchDraw {
+                track: sw,
+                on: self.knob.x,
+                target: self.knob.target,
+                hot: self.hover == Some(Hit::Round),
+                stretch: self.switch_stretch(Hit::Round),
+                focus: self.kfocus == Some(Hit::Round),
+                focus_rect: switch_row(),
+                alpha: 1.0,
+            },
+        );
         draw_text(
             "套用圓角",
             &fonts.field,
@@ -1840,6 +1996,65 @@ impl App {
                     draw_text(&hint, &fonts.hint, adv_hint_rect(), alpha(t.sub, adv));
                 }
             }
+            // 範圍的兩個開關和說明文字，跟「備用資料夾名稱」一起淡入淡出
+            let machine_row = scope_machine_row();
+            self.draw_switch(
+                g,
+                &t,
+                &SwitchDraw {
+                    track: switch_track_in(machine_row),
+                    on: self.knob_machine.x,
+                    target: self.knob_machine.target,
+                    hot: self.hover == Some(Hit::ScopeMachine),
+                    stretch: self.switch_stretch(Hit::ScopeMachine),
+                    focus: self.kfocus == Some(Hit::ScopeMachine),
+                    focus_rect: machine_row,
+                    alpha: adv,
+                },
+            );
+            draw_text(
+                "供此電腦的所有使用者使用",
+                &fonts.field,
+                rect(
+                    machine_row.left + 50.0,
+                    machine_row.top,
+                    FIELD_R,
+                    machine_row.bottom,
+                ),
+                alpha(t.text, adv),
+            );
+            let locked_row = scope_locked_row();
+            self.draw_switch(
+                g,
+                &t,
+                &SwitchDraw {
+                    track: switch_track_in(locked_row),
+                    on: self.knob_locked.x,
+                    target: self.knob_locked.target,
+                    hot: self.hover == Some(Hit::ScopeLocked),
+                    stretch: self.switch_stretch(Hit::ScopeLocked),
+                    focus: self.kfocus == Some(Hit::ScopeLocked),
+                    focus_rect: locked_row,
+                    alpha: adv,
+                },
+            );
+            draw_text(
+                "安裝時不可變更",
+                &fonts.field,
+                rect(
+                    locked_row.left + 50.0,
+                    locked_row.top,
+                    FIELD_R,
+                    locked_row.bottom,
+                ),
+                alpha(t.text, adv),
+            );
+            draw_text(
+                "開啟時，安裝檔不會讓使用者變更上面的設定。",
+                &fonts.hint,
+                scope_hint_rect(),
+                alpha(t.sub, adv),
+            );
         }
 
         // 底下：重選、資料夾資訊、製作
@@ -2456,6 +2671,8 @@ mod tests {
                 Stop::Edit(4),
                 Stop::Btn(Hit::MainExe),
                 Stop::Btn(Hit::Advanced),
+                Stop::Btn(Hit::ScopeMachine),
+                Stop::Btn(Hit::ScopeLocked),
                 Stop::Btn(Hit::Round),
             ]
         );
@@ -2681,7 +2898,7 @@ mod tests {
     #[test]
     fn 進階_收起和展開的版面() {
         assert_eq!(form_height(false), 480.0);
-        assert_eq!(form_height(true), 572.0);
+        assert_eq!(form_height(true), 670.0);
         // 收起時底下那排往下移 20
         let closed = layout_with(Page::Form, 0, 1, false);
         assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 418.0, 148.0, 450.0]);
@@ -2899,5 +3116,187 @@ mod tests {
             result: Ok((scan, None)),
         });
         assert!(!app.adv_open);
+    }
+
+    #[test]
+    fn 進階收起時點不到範圍開關() {
+        let app = app_with_form();
+        assert!(!app.adv_open);
+        let hits = app.layout();
+        assert!(
+            hits.iter()
+                .all(|(h, _)| *h != Hit::ScopeMachine && *h != Hit::ScopeLocked)
+        );
+        let stops = app.tab_stops();
+        assert!(!stops.contains(&Stop::Btn(Hit::ScopeMachine)));
+        assert!(!stops.contains(&Stop::Btn(Hit::ScopeLocked)));
+        for r in [scope_machine_row(), scope_locked_row()] {
+            let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            assert_eq!(app.hit(cx, cy), None);
+        }
+    }
+
+    #[test]
+    fn 進階展開時範圍開關在備用資料夾名稱下面() {
+        let hits = layout_with(Page::Form, 0, 1, true);
+        let machine = hit_rect(&hits, Hit::ScopeMachine);
+        let locked = hit_rect(&hits, Hit::ScopeLocked);
+        assert_eq!(machine, scope_machine_row());
+        assert_eq!(locked, scope_locked_row());
+        assert!(machine.top > adv_hint_rect().bottom);
+        assert!(locked.top > machine.bottom);
+        assert!(make_rect(form_dy(true)).top > scope_hint_rect().bottom + 12.0);
+        assert!(info_rect(form_dy(true)).top >= scope_hint_rect().bottom + 12.0);
+    }
+
+    #[test]
+    fn tab_順序含範圍開關() {
+        let mut app = app_with_form();
+        app.adv_open = true;
+        let stops = app.tab_stops();
+        let pos = |h: Hit| {
+            stops
+                .iter()
+                .position(|s| *s == Stop::Btn(h))
+                .unwrap_or_else(|| panic!("{h:?} 不在 tab 順序裡"))
+        };
+        let advanced = pos(Hit::Advanced);
+        assert_eq!(pos(Hit::ScopeMachine), advanced + 1);
+        assert_eq!(pos(Hit::ScopeLocked), advanced + 2);
+        assert_eq!(pos(Hit::Round), advanced + 3);
+    }
+
+    #[test]
+    fn 點範圍開關會切換() {
+        let mut app = app_with_form();
+        app.adv_open = true;
+        let click = |app: &mut App, hit: Hit| {
+            let r = hit_rect(&app.layout(), hit);
+            let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            app.mouse_down(cx, cy);
+            assert_eq!(app.pressed, Some(hit));
+            assert_eq!(app.mouse_up(cx, cy), Some(hit));
+        };
+        click(&mut app, Hit::ScopeMachine);
+        app.toggle_scope_machine();
+        assert_eq!(
+            app.form.as_ref().unwrap().scope_default(),
+            InstallScope::Machine
+        );
+        assert_eq!(app.knob_machine.target, 1.0);
+        click(&mut app, Hit::ScopeLocked);
+        app.toggle_scope_locked();
+        assert!(app.form.as_ref().unwrap().scope_locked());
+        assert_eq!(app.knob_locked.target, 1.0);
+        // 再點一次收回
+        click(&mut app, Hit::ScopeMachine);
+        app.toggle_scope_machine();
+        assert_eq!(
+            app.form.as_ref().unwrap().scope_default(),
+            InstallScope::User
+        );
+        assert_eq!(app.knob_machine.target, 0.0);
+        click(&mut app, Hit::ScopeLocked);
+        app.toggle_scope_locked();
+        assert!(!app.form.as_ref().unwrap().scope_locked());
+        assert_eq!(app.knob_locked.target, 0.0);
+    }
+
+    #[test]
+    fn 按住開關時只有那一個拉長() {
+        let mut app = app_with_form();
+        app.adv_open = true;
+        let r = hit_rect(&app.layout(), Hit::ScopeMachine);
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        app.mouse_move(cx, cy);
+        assert_eq!(app.hover, Some(Hit::ScopeMachine));
+        assert_eq!(app.lift.target, 0.0, "只是滑過還不拉長");
+        app.mouse_down(cx, cy);
+        assert_eq!(app.pressed, Some(Hit::ScopeMachine));
+        assert_eq!(app.lift.target, 1.0);
+        // 讓彈簧直接到位：只有按著的那一個有拉長量
+        app.lift.settle();
+        assert_eq!(app.switch_stretch(Hit::ScopeMachine), 1.0);
+        assert_eq!(app.switch_stretch(Hit::ScopeLocked), 0.0);
+        assert_eq!(app.switch_stretch(Hit::Round), 0.0);
+        assert_eq!(app.mouse_up(cx, cy), Some(Hit::ScopeMachine));
+        assert_eq!(app.lift.target, 0.0);
+        assert_eq!(
+            app.switch_stretch(Hit::ScopeMachine),
+            1.0,
+            "放開後開始縮回，還沒跑彈簧前仍是拉長的"
+        );
+        assert_eq!(app.switch_stretch(Hit::ScopeLocked), 0.0);
+        assert_eq!(app.switch_stretch(Hit::Round), 0.0);
+    }
+
+    #[test]
+    fn 放開開關後圓鈕仍然縮回() {
+        let mut app = app_with_form();
+        app.adv_open = true;
+        let r = hit_rect(&app.layout(), Hit::ScopeMachine);
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        app.mouse_down(cx, cy);
+        assert_eq!(app.pressed, Some(Hit::ScopeMachine));
+        assert_eq!(app.mouse_up(cx, cy), Some(Hit::ScopeMachine));
+        assert_eq!(app.lift_hit, Some(Hit::ScopeMachine));
+        assert_eq!(app.lift.target, 0.0);
+    }
+
+    #[test]
+    fn 設定檔有範圍的設定就一開始展開() {
+        use builder::ScanFile;
+        let scan = builder::Scan {
+            source: PathBuf::from("Nope").join("app"),
+            files: vec![ScanFile {
+                path: "App.exe".into(),
+                size: 1,
+            }],
+            total_bytes: 1,
+            exes: vec!["App.exe".into()],
+        };
+        let cfg = |scope_default: InstallScope, scope_locked: bool| builder::BuildConfig {
+            readable_id: "com.x.app".into(),
+            name: "App".into(),
+            publisher: String::new(),
+            copyright: String::new(),
+            folder_name: "App".into(),
+            conflict_folder_name: None,
+            main_exe: "App.exe".into(),
+            icon: IconSource::None,
+            round_icon: false,
+            scope_default,
+            scope_locked,
+            source: PathBuf::from("Nope").join("app"),
+        };
+        for (scope_default, scope_locked, want_machine, want_locked) in [
+            (InstallScope::Machine, false, 1.0, 0.0),
+            (InstallScope::User, true, 0.0, 1.0),
+        ] {
+            let mut app = new_app();
+            app.finish_loading(Loaded {
+                result: Ok((
+                    scan.clone(),
+                    Some((
+                        PathBuf::from("a.dew.json"),
+                        cfg(scope_default, scope_locked),
+                    )),
+                )),
+            });
+            assert!(app.adv_open, "{scope_default:?} {scope_locked}");
+            assert_eq!(app.adv_progress(), 1.0);
+            assert_eq!(app.knob_machine.x, want_machine);
+            assert_eq!(app.knob_locked.x, want_locked);
+        }
+        // 兩個都是預設值時收起
+        let mut app = new_app();
+        app.finish_loading(Loaded {
+            result: Ok((
+                scan,
+                Some((PathBuf::from("a.dew.json"), cfg(InstallScope::User, false))),
+            )),
+        });
+        assert!(!app.adv_open);
+        assert_eq!(app.adv_progress(), 0.0);
     }
 }

@@ -553,6 +553,12 @@ fn do_action(hwnd: HWND, hit: Hit) {
             with_app(|a| a.toggle_round());
             request_preview(hwnd);
         }
+        Hit::ScopeMachine => {
+            with_app(|a| a.toggle_scope_machine());
+        }
+        Hit::ScopeLocked => {
+            with_app(|a| a.toggle_scope_locked());
+        }
         Hit::IconPng => {
             if let Some(path) = dialog::pick_png(hwnd) {
                 with_app(|a| a.set_png_icon(&path));
@@ -696,7 +702,7 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
         VK_RETURN => {
             // 焦點在下拉或一般按鈕上，Enter 就是按它；在開關上或沒有焦點，按主要按鈕
             let hit = with_app(|a| match a.kfocus {
-                Some(h) if h != Hit::Round && !in_edit && a.enabled(h) => Some(h),
+                Some(h) if !h.is_switch() && !in_edit && a.enabled(h) => Some(h),
                 _ => a.primary().filter(|h| a.enabled(*h)),
             })
             .flatten();

@@ -256,6 +256,29 @@ impl Form {
         };
         Some((config, self.version.trim().to_string()))
     }
+
+    /// 預設的安裝範圍。
+    pub fn scope_default(&self) -> InstallScope {
+        self.scope_default
+    }
+
+    /// 是否鎖定範圍。
+    pub fn scope_locked(&self) -> bool {
+        self.scope_locked
+    }
+
+    /// 切換預設範圍：User ↔ Machine。
+    pub fn toggle_scope_machine(&mut self) {
+        self.scope_default = match self.scope_default {
+            InstallScope::User => InstallScope::Machine,
+            InstallScope::Machine => InstallScope::User,
+        };
+    }
+
+    /// 切換是否鎖定。
+    pub fn toggle_scope_locked(&mut self) {
+        self.scope_locked = !self.scope_locked;
+    }
 }
 
 /// 從名稱自動算的安裝資料夾名，取不出來改用可讀 ID 的最後一段，再取不出來用 `App`。
@@ -707,5 +730,55 @@ mod tests {
         let (out, _) = f.build_config().unwrap();
         assert_eq!(out.scope_default, InstallScope::Machine);
         assert!(out.scope_locked);
+    }
+
+    #[test]
+    fn 切換範圍() {
+        let mut f = ready_form();
+        assert_eq!(f.scope_default(), InstallScope::User);
+        assert_eq!(
+            f.build_config().unwrap().0.scope_default,
+            InstallScope::User
+        );
+        f.toggle_scope_machine();
+        assert_eq!(f.scope_default(), InstallScope::Machine);
+        assert_eq!(
+            f.build_config().unwrap().0.scope_default,
+            InstallScope::Machine
+        );
+        f.toggle_scope_machine();
+        assert_eq!(f.scope_default(), InstallScope::User);
+        assert_eq!(
+            f.build_config().unwrap().0.scope_default,
+            InstallScope::User
+        );
+    }
+
+    #[test]
+    fn 切換鎖定() {
+        let mut f = ready_form();
+        assert!(!f.scope_locked());
+        assert!(!f.build_config().unwrap().0.scope_locked);
+        f.toggle_scope_locked();
+        assert!(f.scope_locked());
+        assert!(f.build_config().unwrap().0.scope_locked);
+        f.toggle_scope_locked();
+        assert!(!f.scope_locked());
+        assert!(!f.build_config().unwrap().0.scope_locked);
+    }
+
+    #[test]
+    fn 兩個開關互不影響() {
+        let mut f = ready_form();
+        f.toggle_scope_locked();
+        f.toggle_scope_machine();
+        assert!(f.scope_locked());
+        assert_eq!(f.scope_default(), InstallScope::Machine);
+        f.toggle_scope_machine();
+        assert!(f.scope_locked());
+        assert_eq!(f.scope_default(), InstallScope::User);
+        f.toggle_scope_locked();
+        assert!(!f.scope_locked());
+        assert_eq!(f.scope_default(), InstallScope::User);
     }
 }
