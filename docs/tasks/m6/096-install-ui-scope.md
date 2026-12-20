@@ -1,6 +1,6 @@
 # 096：安裝畫面新增範圍的勾選框、等待權限的狀態和新的結果頁
 
-- 狀態：待做
+- 狀態：完成（commit 訊息開頭為「feat(stub): 安裝畫面新增範圍的勾選框」）。使用者尚未看截圖
 - 危險區：否。這張單只改安裝畫面（`crates/stub/src/ui/`），不碰任何寫入檔案或登錄表的程式。`main.rs` 只補上新欄位，行為不變
 - 建議模型：DeepSeek
 - 審查：Opus＋使用者看截圖
@@ -316,3 +316,8 @@ cargo run --release --example ui_shots -p stub -- ../實驗/096-shots
 - `main.rs` 改了哪幾行。
 - 新測試的實際名稱，以及修改過期望值的既有測試。
 - 新截圖的檔名。
+
+## 實作時踩到的坑
+
+- 在本機以 `SHGSI_ICON` 呼叫 `SHGetStockIconInfo` 取得盾牌時，函式回傳 E_OUTOFMEMORY（0x8007000E），連「應用程式」圖示也一樣。因此盾牌改用既有的 `stock_icon`，先以 `SHGSI_ICONLOCATION` 取得檔案和資源編號，再以 `SHDefExtractIconW` 取出圖示。
+- 盾牌轉成 Direct2D 點陣圖時，大小照實驗 13 的寫法換算為 16 個 DIP 的像素數，不使用 App 圖示的大小。

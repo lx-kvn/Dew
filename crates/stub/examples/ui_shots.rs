@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use stub::ui::{
-    AppIcon, Cause, ConflictPrompt, InstallKind, Mode, Outcome, Scene, Screen, Shooter,
+    AppIcon, Blocked, Cause, ConflictPrompt, InstallKind, Mode, Outcome, Scene, ScopeOption,
+    ScopeTarget, Screen, Shooter,
 };
 
 fn screen(mode: Mode, icon: &Option<Vec<u8>>, already_installed: bool) -> Screen {
@@ -25,6 +26,8 @@ fn screen(mode: Mode, icon: &Option<Vec<u8>>, already_installed: bool) -> Screen
         kind: InstallKind::Fresh,
         new_version: "0.2.0".into(),
         conflict: None,
+        scope: None,
+        blocked: None,
     }
 }
 
@@ -93,6 +96,43 @@ fn main() -> ExitCode {
         proposed: None,
         proposed_path: None,
     });
+    let machine_path = "C:\\Program Files\\Haze".to_string();
+    let mut scope_off = screen(Mode::Install, &icon, false);
+    scope_off.scope = Some(ScopeOption {
+        machine: false,
+        enabled: true,
+        other: Some(ScopeTarget {
+            install_path: machine_path.clone(),
+            conflict: None,
+        }),
+    });
+    let mut scope_on = screen(Mode::Install, &icon, false);
+    scope_on.install_path = machine_path;
+    scope_on.scope = Some(ScopeOption {
+        machine: true,
+        enabled: true,
+        other: Some(ScopeTarget {
+            install_path: "C:\\Users\\x\\AppData\\Local\\Programs\\Haze".into(),
+            conflict: None,
+        }),
+    });
+    let mut scope_fixed = screen(Mode::Install, &icon, false);
+    scope_fixed.install_path = "C:\\Program Files\\Haze".into();
+    scope_fixed.kind = InstallKind::Upgrade {
+        from: "0.2.0".into(),
+    };
+    scope_fixed.new_version = "0.3.0".into();
+    scope_fixed.scope = Some(ScopeOption {
+        machine: true,
+        enabled: false,
+        other: None,
+    });
+    let mut blocked_locked_machine = screen(Mode::Install, &icon, false);
+    blocked_locked_machine.blocked = Some(Blocked::LockedToMachine);
+    let mut blocked_locked_user = screen(Mode::Install, &icon, false);
+    blocked_locked_user.blocked = Some(Blocked::LockedToUser);
+    let mut blocked_both = screen(Mode::Install, &icon, false);
+    blocked_both.blocked = Some(Blocked::InstalledInBoth);
     let kept = list(&[
         "config\\settings.json",
         "config\\keymap.json",
@@ -227,6 +267,32 @@ fn main() -> ExitCode {
             &upgrade,
             Scene::Result(Outcome::InstallInUse(list(&["Haze"]))),
         ),
+        ("35-scope-off", &scope_off, Scene::Initial),
+        ("36-scope-on", &scope_on, Scene::Initial),
+        ("37-scope-fixed", &scope_fixed, Scene::Initial),
+        ("38-scope-waiting", &scope_on, Scene::Waiting),
+        ("39-scope-denied", &scope_on, Scene::Denied),
+        (
+            "40-install-interrupted",
+            &install,
+            Scene::Result(Outcome::InstallInterrupted),
+        ),
+        (
+            "41-install-not-started",
+            &install,
+            Scene::Result(Outcome::InstallNotStarted),
+        ),
+        (
+            "42-blocked-locked-machine",
+            &blocked_locked_machine,
+            Scene::Initial,
+        ),
+        (
+            "43-blocked-locked-user",
+            &blocked_locked_user,
+            Scene::Initial,
+        ),
+        ("44-blocked-both", &blocked_both, Scene::Initial),
     ];
 
     let shooter = match Shooter::new() {

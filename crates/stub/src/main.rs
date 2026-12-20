@@ -534,6 +534,8 @@ fn screen_for(check: &Check) -> Screen {
         kind,
         new_version: m.app_version.clone(),
         conflict: check.conflict.as_ref().map(conflict_prompt),
+        scope: None,
+        blocked: None,
     }
 }
 
@@ -1149,6 +1151,8 @@ fn uninstall_screen(env: &Env, journal_path: &Path) -> Result<Screen, String> {
         kind: InstallKind::Fresh,
         new_version: run.begin.app_version.clone(),
         conflict: None,
+        scope: None,
+        blocked: None,
     })
 }
 

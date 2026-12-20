@@ -27,6 +27,10 @@ pub enum Scene {
     Working,
     /// 解除安裝倒數中：進度條約 15%、有「復原」按鈕
     Grace,
+    /// 圖示已經放進資料夾，正在等待系統管理員權限
+    Waiting,
+    /// 拖曳頁在原位，顯示上次沒有取得系統管理員權限的說明
+    Denied,
     /// 某個結果頁
     Result(Outcome),
     /// 結果頁，用鍵盤把焦點移到第一個按鈕
@@ -95,6 +99,8 @@ impl Shooter {
             Scene::Dragging => app.shot_dragging(),
             Scene::Working => app.shot_working(),
             Scene::Grace => app.shot_grace(),
+            Scene::Waiting => app.shot_waiting(),
+            Scene::Denied => app.shot_denied(),
             Scene::Result(o) => app.show_result(o),
             Scene::ResultKeyboard(o) => {
                 app.show_result(o);

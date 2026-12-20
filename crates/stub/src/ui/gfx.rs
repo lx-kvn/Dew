@@ -56,6 +56,14 @@ pub struct IconSources {
     pub folder: Option<IWICBitmap>,
     pub trash: Option<IWICBitmap>,
     pub trash_full: Option<IWICBitmap>,
+    pub shield: Option<IWICBitmap>,
+}
+
+/// 取得系統的 UAC 盾牌。`SHGetStockIconInfo` 直接帶 `SHGSI_ICON` 在本機回傳
+/// E_OUTOFMEMORY（0x8007000E），只有 `SHGSI_ICONLOCATION` 能取得檔案和資源編號，
+/// 所以改用 `stock_icon`，和「應用程式」圖示走同一條路。
+fn shield_icon(wic: &IWICImagingFactory) -> Option<IWICBitmap> {
+    stock_icon(wic, SIID_SHIELD)
 }
 
 /// 用 Affinity 畫好、匯出成 sRGB 的 PNG（縮成 256 px），直接編進 exe。
@@ -77,6 +85,7 @@ impl IconSources {
             folder: png(wic, FOLDER_PLAIN),
             trash: png(wic, TRASH_EMPTY),
             trash_full: png(wic, TRASH_FULL),
+            shield: shield_icon(wic),
         }
     }
 }
@@ -92,6 +101,7 @@ pub struct Gfx {
     pub folder: Option<ID2D1Bitmap>,
     pub trash: Option<ID2D1Bitmap>,
     pub trash_full: Option<ID2D1Bitmap>,
+    pub shield: Option<ID2D1Bitmap>,
     /// App 圖示和資料夾各自的影子（照各自的形狀算）
     pub app_shadow: IconShadows,
     pub folder_shadow: IconShadows,
@@ -133,6 +143,9 @@ impl Gfx {
                 folder: mk(&icons.folder),
                 trash: mk(&icons.trash),
                 trash_full: mk(&icons.trash_full),
+                shield: icons.shield.as_ref().and_then(|s| {
+                    to_d2d(wic, &rt, s, (16.0 * dpi / 96.0).round() as u32, dpi).ok()
+                }),
                 brush,
                 round,
                 layer,

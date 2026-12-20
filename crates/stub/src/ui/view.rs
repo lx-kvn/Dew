@@ -10,7 +10,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::gfx::*;
-use super::{Cause, InstallKind, Mode, Outcome, Screen};
+use super::{Blocked, Cause, InstallKind, Mode, Outcome, Screen};
 use ui::color::*;
 use ui::geom::*;
 use ui::shadow::*;
@@ -63,6 +63,9 @@ const GRACE_BAR: f32 = 0.25;
 const UNDO_LABEL: &str = "復原";
 /// 「復原」按鈕的位置：進度條（y 328～332）下方
 const UNDO_TOP: f32 = 352.0;
+/// 拖曳頁下方範圍勾選框那一列的垂直中心
+const OPT_Y: f32 = 366.0;
+const OPT_LABEL: &str = "供此電腦的所有使用者使用";
 /// 完成頁最多有三個按鈕，另外兩個加間距約 270，視窗寬 600、左右各留 32 後剩 536，所以主要按鈕最多約 240。
 const OPEN_BTN_MAX_W: f32 = 240.0;
 
@@ -75,6 +78,8 @@ pub enum Hit {
     /// 拖曳頁的目的地（滑上去會顯示安裝路徑）
     Target,
     Box,
+    /// 拖曳頁下方的範圍勾選框
+    Scope,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -299,6 +304,8 @@ pub enum Action {
     ShowFolder,
     /// 撞名時按了「安裝到…」：請改用改裝的位置，之後緊接著 `Start`
     UseProposed,
+    /// 使用者切換了範圍（帶切換後的值）
+    SetScope(bool),
 }
 
 pub struct App {
@@ -325,6 +332,10 @@ pub struct App {
     working: bool,
     /// 已經要求取消（只會要求一次）
     cancelling: bool,
+    /// 正在等待使用者回應權限確認視窗
+    pub waiting: bool,
+    /// 使用者上次在權限確認視窗按了「否」，勾選框下方顯示說明
+    denied: bool,
     /// Worker 執行緒放結果的地方，放好才送 `WM_DONE`。
     pub inbox: Arc<Mutex<Option<Outcome>>>,
     /// 倒數前檢查的結果，放好才送 `WM_IN_USE`。
@@ -365,13 +376,19 @@ impl App {
             quit: false,
             working: false,
             cancelling: false,
+            waiting: false,
+            denied: false,
             inbox: Arc::new(Mutex::new(None)),
             busy: Arc::new(Mutex::new(None)),
             result: None,
             check_gen: 0,
         };
-        if mode == Mode::Install && app.s.already_installed {
-            app.page = Page::Info(app.blocked_info());
+        if mode == Mode::Install {
+            if let Some(b) = app.s.blocked {
+                app.page = Page::Info(app.scope_blocked_info(b));
+            } else if app.s.already_installed {
+                app.page = Page::Info(app.blocked_info());
+            }
         }
         app
     }
@@ -533,6 +550,22 @@ impl App {
                 names.clone(),
                 vec![btn("關閉", Act::Done, true)],
             ),
+            Outcome::InstallInterrupted => Info::new(
+                Glyph::Cross,
+                format!("無法{}「{n}」", self.verb()),
+                "安裝已中斷。下次執行安裝程式時，會還原未完成的變更。".into(),
+                vec![],
+                vec![btn("關閉", Act::Done, true)],
+            ),
+            // ElevationDenied 正常不會走到結果頁（work_done 直接回到拖曳頁），
+            // 若還是走到這裡，就和 InstallNotStarted 顯示相同的頁面。
+            Outcome::ElevationDenied | Outcome::InstallNotStarted => Info::new(
+                Glyph::Cross,
+                format!("無法{}「{n}」", self.verb()),
+                "沒有變更任何檔案。".into(),
+                vec![],
+                vec![btn("關閉", Act::Done, true)],
+            ),
             Outcome::UninstallFailed { removed: false } => Info::new(
                 Glyph::Cross,
                 format!("無法解除安裝「{n}」"),
@@ -556,6 +589,29 @@ impl App {
             Glyph::Info,
             format!("「{n}」{} 已安裝", self.s.version),
             "若要重新安裝，請先解除安裝目前的版本。".into(),
+            vec![],
+            vec![btn("關閉", Act::Done, true)],
+        )
+    }
+
+    /// 開啟時就不安裝的頁面（ADR-0015 第 5 節）。
+    fn scope_blocked_info(&self, b: Blocked) -> Info {
+        let n = &self.s.name;
+        let msg = match b {
+            Blocked::LockedToMachine => format!(
+                "「{n}」已安裝給目前使用者，此版本只能安裝給此電腦的所有使用者。解除安裝目前的版本後，再安裝一次。"
+            ),
+            Blocked::LockedToUser => format!(
+                "「{n}」已安裝給此電腦的所有使用者，此版本只能安裝給目前使用者。解除安裝目前的版本後，再安裝一次。"
+            ),
+            Blocked::InstalledInBoth => format!(
+                "「{n}」同時安裝給目前使用者和此電腦的所有使用者。解除安裝其中一份後，再安裝一次。"
+            ),
+        };
+        Info::new(
+            Glyph::Info,
+            format!("無法安裝「{n}」"),
+            msg,
             vec![],
             vec![btn("關閉", Act::Done, true)],
         )
@@ -706,6 +762,22 @@ impl App {
         d.undo.target = 1.0;
         d.grace = Some(1.0);
         self.page = Page::Drag(d);
+    }
+
+    /// 截圖用：圖示已經放進資料夾，正在等待系統管理員權限。
+    pub fn shot_waiting(&mut self) {
+        let mut d = Drag::new(self.mode);
+        d.phase = Phase::Working;
+        d.absorbed = true;
+        d.ghost.x = 0.16;
+        d.bar_vis.x = 1.0;
+        self.waiting = true;
+        self.page = Page::Drag(d);
+    }
+
+    /// 截圖用：拖曳頁在原位，顯示上次沒有取得系統管理員權限的說明。
+    pub fn shot_denied(&mut self) {
+        self.denied = true;
     }
 
     /// 截圖用：用 Tab 把焦點移到第一個按鈕。
@@ -875,7 +947,7 @@ impl App {
         if start {
             self.working = true;
             self.focus = None;
-            self.actions.push(Action::Start);
+            self.push_start();
         }
         if let Some(o) = finish {
             let mut info = self.info_for(&o);
@@ -890,7 +962,20 @@ impl App {
         }
     }
 
+    /// 送出「開始」。範圍是整台電腦時，同時進入等待權限確認的狀態。
+    fn push_start(&mut self) {
+        self.waiting = self.s.scope.as_ref().is_some_and(|s| s.machine);
+        self.actions.push(Action::Start);
+    }
+
+    /// 寫檔程式已經交還前景的權利（`Notifier::foreground`）：結束等待狀態。
+    pub fn elevation_ready(&mut self) {
+        self.waiting = false;
+        self.last_tick = Instant::now();
+    }
+
     pub fn work_progress(&mut self, p: f32) {
+        self.waiting = false;
         // 解除安裝：前 25% 是倒數用掉的，真正的進度接在後面
         let p = if self.mode == Mode::Uninstall {
             GRACE_BAR + p.clamp(0.0, 1.0) * (1.0 - GRACE_BAR)
@@ -925,6 +1010,16 @@ impl App {
 
     pub fn work_done(&mut self, o: Outcome) {
         self.working = false;
+        self.waiting = false;
+        if o == Outcome::ElevationDenied {
+            // 按了「否」：不走交給拖曳頁的動畫，立刻回到圖示在原位的拖曳頁並顯示說明。
+            self.cancelling = false;
+            self.result = Some(Outcome::ElevationDenied);
+            self.denied = true;
+            self.go_to(Page::Drag(Drag::new(self.mode)));
+            self.last_tick = Instant::now();
+            return;
+        }
         self.result = Some(o.clone());
         if let Page::Drag(d) = &mut self.page {
             d.done = Some(o);
@@ -990,7 +1085,7 @@ impl App {
             d.ask = true;
         } else {
             self.working = true;
-            self.actions.push(Action::Start);
+            self.push_start();
         }
         self.last_tick = Instant::now();
     }
@@ -1054,6 +1149,42 @@ impl App {
         rect(x, UNDO_TOP, x + w, UNDO_TOP + 32.0)
     }
 
+    /// 範圍勾選框那一列（含文字）的點擊範圍。
+    fn scope_rect(&self) -> D2D_RECT_F {
+        let tw = measure(&self.dw, OPT_LABEL, &self.fonts.label, 400.0).0;
+        let total = 16.0 + 8.0 + 16.0 + 6.0 + tw;
+        let l = ((W - total) / 2.0).round();
+        rect(l - 6.0, OPT_Y - 14.0, l + total + 6.0, OPT_Y + 14.0)
+    }
+
+    /// 範圍勾選框現在能不能點。
+    fn scope_ready(&self) -> bool {
+        self.prev.is_none()
+            && !self.waiting
+            && matches!(&self.page, Page::Drag(d)
+                if matches!(d.phase, Phase::Idle | Phase::Returning))
+            && self.s.scope.as_ref().is_some_and(|s| s.enabled)
+    }
+
+    /// 切換範圍：勾選狀態反過來，安裝路徑和撞名資訊換成另一個範圍的。
+    pub fn toggle_scope(&mut self) {
+        if !self.scope_ready() {
+            return;
+        }
+        self.denied = false;
+        let s = &mut self.s;
+        let Some(scope) = s.scope.as_mut() else {
+            return;
+        };
+        scope.machine = !scope.machine;
+        let machine = scope.machine;
+        if let Some(other) = scope.other.as_mut() {
+            std::mem::swap(&mut s.install_path, &mut other.install_path);
+            std::mem::swap(&mut s.conflict, &mut other.conflict);
+        }
+        self.actions.push(Action::SetScope(machine));
+    }
+
     // ---------- 輸入 ----------
 
     pub fn hit(&self, x: f32, y: f32) -> Hit {
@@ -1071,6 +1202,9 @@ impl App {
             Page::Drag(d) => {
                 if self.undo_ready() && inside(&self.undo_rect(), x, y) {
                     return Hit::Button(0);
+                }
+                if self.scope_ready() && inside(&self.scope_rect(), x, y) {
+                    return Hit::Scope;
                 }
                 if matches!(d.phase, Phase::Idle | Phase::Returning | Phase::Dragging) {
                     let (px, py) = d.pos();
@@ -1116,6 +1250,7 @@ impl App {
         if h == Hit::AppIcon
             && let Page::Drag(d) = &mut self.page
         {
+            self.denied = false;
             let (px, py) = d.pos();
             d.phase = Phase::Dragging;
             d.grab = (x - px, y - py);
@@ -1230,6 +1365,7 @@ impl App {
     fn activate(&mut self, h: Hit) {
         match h {
             Hit::Close => self.request_close(),
+            Hit::Scope => self.toggle_scope(),
             Hit::Button(_) if matches!(&self.page, Page::Drag(_)) => self.undo_grace(),
             Hit::Button(n) => {
                 let act = match &self.page {
@@ -1258,8 +1394,8 @@ impl App {
                         };
                         self.s.install_path = path;
                         self.actions.push(Action::UseProposed);
-                        self.actions.push(Action::Start);
                         self.working = true;
+                        self.push_start();
                         let mut d = Drag::new(self.mode);
                         d.phase = Phase::Working;
                         d.absorbed = true;
@@ -1612,9 +1748,19 @@ impl App {
                 a,
             );
         }
-        // 路徑平常收起來（畫面保持乾淨），滑到資料夾上或拖曳中才出現
+        // 路徑平常收起來（畫面保持乾淨），滑到資料夾上或拖曳中才出現。
+        // 範圍是整台電腦時，放進資料夾後改顯示正在等待權限，這時不畫路徑。
         let pa = d.path.x.clamp(0.0, 1.0) * a;
-        if install && pa > 0.002 {
+        if install && self.waiting {
+            self.text(
+                g,
+                "正在等待系統管理員權限…",
+                &self.fonts.sub,
+                rect(TARGET.0 - 150.0, ly + 22.0, TARGET.0 + 150.0, ly + 38.0),
+                t.sub,
+                a,
+            );
+        } else if install && pa > 0.002 {
             // 置中在資料夾下面，但不能貼到視窗右緣（圖示拉開到 450 之後，±150 會頂到 600）
             let half = 150.0_f32.min(W - 16.0 - TARGET.0);
             let py = if labels.is_some() {
@@ -1664,8 +1810,12 @@ impl App {
         self.silhouette(g, t, g.app.as_ref(), HOME.0, HOME.1, d.ghost.x * a);
         self.text(g, n, &self.fonts.label, col(HOME.0, ly, 20.0), t.text, a);
 
-        // 進度
-        let bv = d.bar_vis.x.clamp(0.0, 1.0) * a;
+        // 進度（等待權限時不畫）
+        let bv = if self.waiting {
+            0.0
+        } else {
+            d.bar_vis.x.clamp(0.0, 1.0) * a
+        };
         if bv > 0.002 {
             let y = 306.0;
             let s = self.progress_text();
@@ -1693,6 +1843,11 @@ impl App {
             }
         }
 
+        // 範圍的勾選框和被拒絕的說明
+        if install {
+            self.draw_scope(g, t, d, a);
+        }
+
         // 倒數期間的「復原」（倒數完淡出）
         let ua = d.undo.x.clamp(0.0, 1.0) * a;
         if ua > 0.002 {
@@ -1713,6 +1868,78 @@ impl App {
             let (px, py) = d.pos();
             self.icon_shadow(g, &g.app_shadow, d.lift.x, (px, py), d.scale.x, ia);
             self.icon(g, g.app.as_ref(), px, py, d.scale.x, ia);
+        }
+    }
+
+    /// 拖曳頁下方的「供此電腦的所有使用者使用」選項，以及被拒絕時的說明。
+    fn draw_scope(&self, g: &Gfx, t: &Theme, d: &Drag, a: f32) {
+        let Some(sc) = &self.s.scope else {
+            return;
+        };
+        // 圖示放進資料夾後，選項跟著淡出
+        let base = a * d.icon_alpha();
+        if base < 0.002 {
+            return;
+        }
+        let dim = if sc.enabled { 1.0 } else { 0.45 };
+        let a = base * dim;
+        let hot = sc.enabled && self.hover == Hit::Scope;
+        let l = self.scope_rect().left + 6.0;
+        let rr = D2D1_ROUNDED_RECT {
+            rect: rect(l, OPT_Y - 8.0, l + 16.0, OPT_Y + 8.0),
+            radiusX: 4.0,
+            radiusY: 4.0,
+        };
+        // SAFETY: 一般 Direct2D 呼叫
+        unsafe {
+            if sc.machine {
+                let fill = if hot { t.accent_hover } else { t.accent };
+                g.rt.FillRoundedRectangle(&rr, g.color(fill, a));
+                let w = g.color(rgba(0xffffff, 1.0), a);
+                let p = |x: f32, y: f32| Vector2 {
+                    X: l + x,
+                    Y: OPT_Y + y,
+                };
+                g.rt.DrawLine(p(4.0, 0.5), p(7.0, 3.5), w, 2.0, &g.round);
+                g.rt.DrawLine(p(7.0, 3.5), p(12.0, -3.5), w, 2.0, &g.round);
+            } else {
+                g.rt.FillRoundedRectangle(&rr, g.color(t.box_bg, a));
+                let inset = D2D1_ROUNDED_RECT {
+                    rect: rect(l + 0.5, OPT_Y - 7.5, l + 15.5, OPT_Y + 7.5),
+                    radiusX: 3.5,
+                    radiusY: 3.5,
+                };
+                let border = if hot { t.sub } else { t.tertiary };
+                g.rt.DrawRoundedRectangle(&inset, g.color(border, a), 1.2, None);
+            }
+            if let Some(s) = &g.shield {
+                g.rt.DrawBitmap(
+                    s,
+                    Some(&rect(l + 24.0, OPT_Y - 8.0, l + 40.0, OPT_Y + 8.0)),
+                    a,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+        }
+        let tw = measure(&self.dw, OPT_LABEL, &self.fonts.label, 400.0).0 + 2.0;
+        self.text(
+            g,
+            OPT_LABEL,
+            &self.fonts.label,
+            rect(l + 46.0, OPT_Y - 9.0, l + 46.0 + tw, OPT_Y + 11.0),
+            t.text,
+            a,
+        );
+        if self.denied {
+            self.text(
+                g,
+                "未取得系統管理員權限。",
+                &self.fonts.sub,
+                rect(0.0, OPT_Y + 17.0, W, OPT_Y + 33.0),
+                t.danger_text,
+                a,
+            );
         }
     }
 
@@ -2043,7 +2270,7 @@ mod shadow_tests {
 #[cfg(test)]
 mod grace_tests {
     use super::*;
-    use crate::ui::{AppIcon, ConflictPrompt};
+    use crate::ui::{AppIcon, ConflictPrompt, ScopeOption, ScopeTarget};
 
     fn app(mode: Mode, reduced: bool) -> App {
         // SAFETY: 一般 COM 呼叫；DirectWrite 的共用工廠不用先初始化 COM
@@ -2060,6 +2287,8 @@ mod grace_tests {
             kind: InstallKind::Fresh,
             new_version: "0.2.0".into(),
             conflict: None,
+            scope: None,
+            blocked: None,
         };
         App::new(96.0, dw, fonts, screen, false, reduced)
     }
@@ -2079,8 +2308,42 @@ mod grace_tests {
             kind,
             new_version: new_version.into(),
             conflict,
+            scope: None,
+            blocked: None,
         };
         App::new(96.0, dw, fonts, screen, false, false)
+    }
+
+    fn app_blocked(blocked: Option<Blocked>, already_installed: bool) -> App {
+        // SAFETY: 一般 COM 呼叫；DirectWrite 的共用工廠不用先初始化 COM
+        let dw: IDWriteFactory =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.expect("DirectWrite");
+        let fonts = Fonts::new(&dw).expect("字型");
+        let screen = Screen {
+            mode: Mode::Install,
+            name: "Haze".into(),
+            version: "0.2.0".into(),
+            install_path: "C:\\Users\\x\\Haze".into(),
+            icon: AppIcon::Stock,
+            already_installed,
+            kind: InstallKind::Fresh,
+            new_version: "0.2.0".into(),
+            conflict: None,
+            scope: None,
+            blocked,
+        };
+        App::new(96.0, dw, fonts, screen, false, false)
+    }
+
+    fn app_scope(scope: ScopeOption) -> App {
+        let mut a = app(Mode::Install, false);
+        a.s.scope = Some(scope);
+        a
+    }
+
+    fn scope_center(a: &App) -> (f32, f32) {
+        let r = a.scope_rect();
+        ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0)
     }
 
     #[test]
@@ -2831,5 +3094,275 @@ mod grace_tests {
         );
         drop_in(&mut a);
         assert_eq!(starts(&a), 1);
+    }
+
+    // ---------- 096：範圍的勾選框、等待權限、新的結果頁 ----------
+
+    fn switchable(
+        machine: bool,
+        other_path: &str,
+        other_conflict: Option<ConflictPrompt>,
+    ) -> ScopeOption {
+        ScopeOption {
+            machine,
+            enabled: true,
+            other: Some(ScopeTarget {
+                install_path: other_path.into(),
+                conflict: other_conflict,
+            }),
+        }
+    }
+
+    #[test]
+    fn 勾選框_沒有範圍時不畫也點不到() {
+        let a = app(Mode::Install, false);
+        assert!(a.s.scope.is_none());
+        let (x, y) = scope_center(&a);
+        assert_ne!(a.hit(x, y), Hit::Scope);
+    }
+
+    #[test]
+    fn 勾選框_可以切換() {
+        let mut a = app_scope(switchable(false, "C:\\Program Files\\Haze", None));
+        let (x, y) = scope_center(&a);
+        assert_eq!(a.hit(x, y), Hit::Scope);
+        a.toggle_scope();
+        assert!(a.s.scope.as_ref().expect("範圍").machine);
+        assert!(a.actions.contains(&Action::SetScope(true)));
+    }
+
+    #[test]
+    fn 勾選框_切換時換上另一個範圍的路徑() {
+        let mut a = app_with(
+            InstallKind::Fresh,
+            "0.2.0",
+            conflict("Haze", Some("Haze 2")),
+        );
+        let old_conflict = a.s.conflict.clone();
+        let new_conflict = Some(ConflictPrompt {
+            existing: "Haze".into(),
+            proposed: Some("Haze 3".into()),
+            proposed_path: Some("C:\\Program Files\\Haze 3".into()),
+        });
+        a.s.scope = Some(switchable(
+            false,
+            "C:\\Program Files\\Haze",
+            new_conflict.clone(),
+        ));
+        let old_path = a.s.install_path.clone();
+        a.toggle_scope();
+        assert!(a.s.scope.as_ref().expect("範圍").machine);
+        assert_eq!(a.s.install_path, "C:\\Program Files\\Haze");
+        assert_eq!(a.s.conflict, new_conflict);
+        let other =
+            a.s.scope
+                .as_ref()
+                .expect("範圍")
+                .other
+                .clone()
+                .expect("另一個範圍");
+        assert_eq!(other.install_path, old_path);
+        assert_eq!(other.conflict, old_conflict);
+        assert!(a.actions.contains(&Action::SetScope(true)));
+
+        a.toggle_scope();
+        assert!(!a.s.scope.as_ref().expect("範圍").machine);
+        assert_eq!(a.s.install_path, old_path);
+        assert_eq!(a.s.conflict, old_conflict);
+        let other =
+            a.s.scope
+                .as_ref()
+                .expect("範圍")
+                .other
+                .clone()
+                .expect("另一個範圍");
+        assert_eq!(other.install_path, "C:\\Program Files\\Haze");
+        assert_eq!(other.conflict, new_conflict);
+        assert!(a.actions.contains(&Action::SetScope(false)));
+    }
+
+    #[test]
+    fn 勾選框_灰色時點不到() {
+        let mut a = app_scope(ScopeOption {
+            machine: true,
+            enabled: false,
+            other: None,
+        });
+        let before_path = a.s.install_path.clone();
+        let before_conflict = a.s.conflict.clone();
+        let before_scope = a.s.scope.clone();
+        let (x, y) = scope_center(&a);
+        assert_ne!(a.hit(x, y), Hit::Scope);
+        a.toggle_scope();
+        assert_eq!(a.s.install_path, before_path);
+        assert_eq!(a.s.conflict, before_conflict);
+        assert_eq!(a.s.scope, before_scope);
+        assert!(a.actions.is_empty());
+    }
+
+    #[test]
+    fn 勾選框_拖曳中點不到() {
+        let mut a = app_scope(switchable(false, "C:\\Program Files\\Haze", None));
+        let (x, y) = scope_center(&a);
+        assert_eq!(a.hit(HOME.0, HOME.1), Hit::AppIcon, "先確認圖示點得到");
+        a.mouse_down(HOME.0, HOME.1);
+        assert_eq!(drag(&a).phase, Phase::Dragging);
+        assert_ne!(a.hit(x, y), Hit::Scope);
+    }
+
+    #[test]
+    fn 勾選框_在圖示和底下文字之間() {
+        let a = app(Mode::Install, false);
+        let r = a.scope_rect();
+        assert!(
+            r.top > TARGET.1 + ICON / 2.0 + 12.0 + 38.0,
+            "top = {}",
+            r.top
+        );
+        assert!(r.bottom + 33.0 <= H, "bottom = {}", r.bottom);
+    }
+
+    #[test]
+    fn 整台電腦_放進資料夾後等待權限() {
+        let mut a = app_scope(switchable(
+            true,
+            "C:\\Users\\x\\AppData\\Local\\Programs\\Haze",
+            None,
+        ));
+        drop_in(&mut a);
+        assert!(a.waiting);
+        assert!(a.actions.contains(&Action::Start));
+    }
+
+    #[test]
+    fn 目前使用者_放進資料夾後不等待() {
+        let mut a = app_scope(switchable(false, "C:\\Program Files\\Haze", None));
+        drop_in(&mut a);
+        assert!(!a.waiting);
+        assert!(a.actions.contains(&Action::Start));
+    }
+
+    #[test]
+    fn 等待中_收到前景就結束等待() {
+        let mut a = app(Mode::Install, false);
+        a.waiting = true;
+        a.elevation_ready();
+        assert!(!a.waiting);
+    }
+
+    #[test]
+    fn 等待中_收到進度就結束等待() {
+        let mut a = app(Mode::Install, false);
+        a.waiting = true;
+        a.work_progress(0.1);
+        assert!(!a.waiting);
+    }
+
+    #[test]
+    fn 按否_回到拖曳頁並顯示說明() {
+        let mut a = app_scope(switchable(
+            true,
+            "C:\\Users\\x\\AppData\\Local\\Programs\\Haze",
+            None,
+        ));
+        drop_in(&mut a);
+        assert!(a.working);
+        a.work_done(Outcome::ElevationDenied);
+        assert!(matches!(&a.page, Page::Drag(_)), "要回到拖曳頁");
+        assert_eq!(drag(&a).phase, Phase::Idle);
+        assert!(a.denied);
+        assert!(!a.working);
+        assert!(!a.waiting);
+    }
+
+    #[test]
+    fn 按否後_切換範圍就清掉說明() {
+        let mut a = app_scope(switchable(
+            true,
+            "C:\\Users\\x\\AppData\\Local\\Programs\\Haze",
+            None,
+        ));
+        drop_in(&mut a);
+        a.work_done(Outcome::ElevationDenied);
+        assert!(a.denied);
+        // 換回拖曳頁的淡入結束後才能再點勾選框
+        run(&mut a, 1.0);
+        a.toggle_scope();
+        assert!(!a.denied);
+        assert!(!a.s.scope.as_ref().expect("範圍").machine);
+    }
+
+    #[test]
+    fn 中途結束_顯示會在下次還原() {
+        let mut a = app(Mode::Install, false);
+        a.show_result(&Outcome::InstallInterrupted);
+        let Page::Info(i) = &a.page else {
+            panic!("應該顯示結果頁");
+        };
+        assert_eq!(i.title, "無法安裝「Haze」");
+        assert_eq!(
+            i.msg,
+            "安裝已中斷。下次執行安裝程式時，會還原未完成的變更。"
+        );
+        assert_eq!(i.buttons.len(), 1);
+        assert_eq!(i.buttons[0].label, "關閉");
+        assert!(i.buttons[0].primary);
+    }
+
+    #[test]
+    fn 沒有啟動_顯示沒有變更() {
+        let mut a = app(Mode::Install, false);
+        a.show_result(&Outcome::InstallNotStarted);
+        let Page::Info(i) = &a.page else {
+            panic!("應該顯示結果頁");
+        };
+        assert_eq!(i.title, "無法安裝「Haze」");
+        assert_eq!(i.msg, "沒有變更任何檔案。");
+        assert_eq!(i.buttons.len(), 1);
+        assert_eq!(i.buttons[0].label, "關閉");
+        assert!(i.buttons[0].primary);
+    }
+
+    #[test]
+    fn 不安裝_三種原因的文字() {
+        let cases = [
+            (
+                Blocked::LockedToMachine,
+                "「Haze」已安裝給目前使用者，此版本只能安裝給此電腦的所有使用者。解除安裝目前的版本後，再安裝一次。",
+            ),
+            (
+                Blocked::LockedToUser,
+                "「Haze」已安裝給此電腦的所有使用者，此版本只能安裝給目前使用者。解除安裝目前的版本後，再安裝一次。",
+            ),
+            (
+                Blocked::InstalledInBoth,
+                "「Haze」同時安裝給目前使用者和此電腦的所有使用者。解除安裝其中一份後，再安裝一次。",
+            ),
+        ];
+        for (b, msg) in cases {
+            let a = app_blocked(Some(b), false);
+            let Page::Info(i) = &a.page else {
+                panic!("應該顯示結果頁（{b:?}）");
+            };
+            assert_eq!(i.title, "無法安裝「Haze」");
+            assert_eq!(i.msg, msg);
+            assert!(i.lines.is_empty());
+            assert_eq!(i.buttons.len(), 1);
+            assert_eq!(i.buttons[0].label, "關閉");
+            assert!(i.buttons[0].primary);
+        }
+    }
+
+    #[test]
+    fn 不安裝_優先於已安裝() {
+        let a = app_blocked(Some(Blocked::LockedToMachine), true);
+        let Page::Info(i) = &a.page else {
+            panic!("應該顯示結果頁");
+        };
+        assert_eq!(i.title, "無法安裝「Haze」");
+        assert_eq!(
+            i.msg,
+            "「Haze」已安裝給目前使用者，此版本只能安裝給此電腦的所有使用者。解除安裝目前的版本後，再安裝一次。"
+        );
     }
 }

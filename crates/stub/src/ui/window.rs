@@ -1,6 +1,6 @@
 //! 視窗和訊息迴圈：建視窗、DPI、深淺色、「減少動態」偵測、每格動畫的節奏、輸入轉給 `view::App`。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,9 @@ use ui::system::{ms_since_process_start, system_dark, system_reduced_motion};
 const WM_PROGRESS: u32 = WM_APP + 1;
 const WM_DONE: u32 = WM_APP + 2;
 const WM_IN_USE: u32 = WM_APP + 3;
+const WM_FOREGROUND: u32 = WM_APP + 4;
+/// 暫時置頂的保險計時器：寫檔程式一直沒有回報時也要取消置頂
+const TOPMOST_TIMER: usize = 1;
 
 /// 給 `Worker` 的執行緒用的回報管道，可以複製、可以帶到別的執行緒。
 /// 視窗已經關掉時回報不會出事，只是沒人收。
@@ -65,6 +68,20 @@ impl Notifier {
         // SAFETY: 同上
         unsafe {
             let _ = PostMessageW(Some(HWND(self.hwnd as _)), WM_DONE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    /// 寫檔程式已經交還前景的權利（`AllowSetForegroundWindow`）。
+    /// 畫面會把自己拉到前景並取消暫時置頂。
+    pub fn foreground(&self) {
+        // SAFETY: 視窗關掉的話 PostMessage 只會失敗，不會出事
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.hwnd as _)),
+                WM_FOREGROUND,
+                WPARAM(0),
+                LPARAM(0),
+            );
         }
     }
 
@@ -119,6 +136,28 @@ struct Res {
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static RES: RefCell<Option<Res>> = const { RefCell::new(None) };
+    /// 視窗現在是不是暫時設成最上層
+    static TOPMOST: Cell<bool> = const { Cell::new(false) };
+}
+
+/// 取消暫時置頂。沒有置頂時什麼都不做。
+fn release_topmost(hwnd: HWND) {
+    if !TOPMOST.with(|t| t.replace(false)) {
+        return;
+    }
+    // SAFETY: hwnd 是本程式建立、還活著的視窗
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_NOTOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        let _ = KillTimer(Some(hwnd), TOPMOST_TIMER);
+    }
 }
 
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -364,6 +403,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_DONE => {
+            release_topmost(hwnd);
             with_app(|a| {
                 let outcome = a.inbox.lock().ok().and_then(|mut slot| slot.take());
                 if let Some(o) = outcome {
@@ -371,6 +411,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
             });
             invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_FOREGROUND => {
+            // SAFETY: hwnd 是本程式建立、還活著的視窗
+            unsafe {
+                let _ = SetForegroundWindow(hwnd);
+            }
+            release_topmost(hwnd);
+            with_app(|a| a.elevation_ready());
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TOPMOST_TIMER => {
+            release_topmost(hwnd);
             LRESULT(0)
         }
         WM_IN_USE => {
@@ -634,12 +688,29 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
             // Worker 的方法會在這裡（不在視窗訊息處理裡面）被呼叫，它們動到什麼都不會卡住畫面的狀態
             for action in actions {
                 match action {
-                    Action::Start => work.start(Notifier {
-                        hwnd: hwnd.0 as usize,
-                        inbox: inbox.clone(),
-                        busy: busy.clone(),
-                        check: 0,
-                    }),
+                    Action::Start => {
+                        if with_app(|a| a.waiting).unwrap_or(false) {
+                            // `start` 開的執行緒會馬上呼叫 `runas`，所以置頂一定在 `start` 之前。
+                            // hwnd 是本程式建立、還活著的視窗
+                            let _ = SetWindowPos(
+                                hwnd,
+                                Some(HWND_TOPMOST),
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            );
+                            SetTimer(Some(hwnd), TOPMOST_TIMER, 10_000, None);
+                            TOPMOST.with(|t| t.set(true));
+                        }
+                        work.start(Notifier {
+                            hwnd: hwnd.0 as usize,
+                            inbox: inbox.clone(),
+                            busy: busy.clone(),
+                            check: 0,
+                        });
+                    }
                     Action::Check(n) => work.check(Notifier {
                         hwnd: hwnd.0 as usize,
                         inbox: inbox.clone(),
@@ -650,6 +721,7 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
                     Action::OpenApp => work.open_app(),
                     Action::ShowFolder => work.show_folder(),
                     Action::UseProposed => work.use_proposed(),
+                    Action::SetScope(m) => work.set_scope(m),
                 }
             }
             if quit {

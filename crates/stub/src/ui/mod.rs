@@ -44,6 +44,39 @@ pub struct Screen {
     pub new_version: String,
     /// 第一次安裝、預設位置被別的資料夾使用時是 `Some`。其他情況都是 `None`。
     pub conflict: Option<ConflictPrompt>,
+    /// 範圍的勾選框。解除安裝畫面一律是 `None`。
+    pub scope: Option<ScopeOption>,
+    /// 開啟時就不安裝。`Some` 時直接顯示不安裝的結果頁，優先於 `already_installed`。
+    pub blocked: Option<Blocked>,
+}
+
+/// 拖曳頁下方範圍的勾選框。`Screen::scope` 是 `None` 時不畫。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ScopeOption {
+    /// 目前勾選的範圍。`true` 代表整台電腦。
+    pub machine: bool,
+    /// 能不能切換。`false` 時勾選框畫成灰色，點了沒有反應。
+    pub enabled: bool,
+    /// 切換到另一個範圍時，要換上的安裝路徑和撞名資訊。`enabled` 是 `false` 時是 `None`。
+    pub other: Option<ScopeTarget>,
+}
+
+/// 某一個範圍的安裝位置（顯示用）。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ScopeTarget {
+    pub install_path: String,
+    pub conflict: Option<ConflictPrompt>,
+}
+
+/// 開啟時就不安裝的原因（ADR-0015 第 5 節）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Blocked {
+    /// 已安裝給目前使用者，此版本鎖定整台電腦
+    LockedToMachine,
+    /// 已安裝給整台電腦，此版本鎖定目前使用者
+    LockedToUser,
+    /// 兩種範圍都已安裝
+    InstalledInBoth,
 }
 
 /// 這次安裝是哪一種（ADR-0013 第 1 點）。只影響畫面上的字。
@@ -119,6 +152,12 @@ pub enum Outcome {
     UninstallInUse(Vec<String>),
     /// 有程式開著升級要取代或搬走的檔案，什麼都沒動（程式名稱，任務單 060）
     InstallInUse(Vec<String>),
+    /// 使用者在權限確認視窗按了「否」：回到拖曳頁，勾選框下方顯示說明
+    ElevationDenied,
+    /// 寫檔程式在安裝途中意外結束：未完成的變更要等下次執行安裝程式時還原
+    InstallInterrupted,
+    /// 寫檔程式沒有啟動，或啟動後沒有連上：沒有變更任何檔案
+    InstallNotStarted,
     /// 解除安裝失敗，沒有清單可列。`removed`：程式本身已經拆掉，只剩收尾沒做完
     /// （剩下空資料夾或紀錄）；`false` 是什麼都還沒動
     UninstallFailed { removed: bool },
@@ -140,6 +179,8 @@ pub trait Worker {
     fn open_app(&mut self) {}
     /// 撞名時使用者選了改裝的位置。之後一定緊接著呼叫 `start`。
     fn use_proposed(&mut self) {}
+    /// 使用者切換了範圍。`machine` 是切換後的值。之後的 `start` 要用這個範圍安裝。
+    fn set_scope(&mut self, _machine: bool) {}
     /// 按了「在檔案總管中顯示」。
     fn show_folder(&mut self) {}
 }
