@@ -26,7 +26,7 @@ use crate::make::Built;
 pub const W: f32 = 560.0;
 pub const H: f32 = 460.0;
 /// 填資料頁展開「進階」時多出來的高度。
-pub const ADV_EXTRA: f32 = 190.0;
+pub const ADV_EXTRA: f32 = 168.0;
 
 /// Tab 會走過的東西：系統的輸入框（第幾個），或自己畫的按鈕、開關、下拉。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,8 +53,8 @@ pub enum Hit {
     Advanced,
     /// 「供此電腦的所有使用者使用」開關（在「進階」裡）
     ScopeMachine,
-    /// 「安裝時不可變更」開關（在「進階」裡）
-    ScopeLocked,
+    /// 「允許在安裝時變更安裝範圍」開關（在「進階」裡）
+    ScopeChangeable,
     Make,
     Reset,
     /// 在檔案總管中顯示做好的安裝檔
@@ -68,7 +68,10 @@ pub enum Hit {
 impl Hit {
     /// 這個元件是不是開關。Enter 在開關上時改按主要按鈕。
     pub fn is_switch(self) -> bool {
-        matches!(self, Self::Round | Self::ScopeMachine | Self::ScopeLocked)
+        matches!(
+            self,
+            Self::Round | Self::ScopeMachine | Self::ScopeChangeable
+        )
     }
 }
 
@@ -234,14 +237,9 @@ pub fn scope_machine_row() -> D2D_RECT_F {
     rect(FIELD_X, 496.0, FIELD_R, 520.0)
 }
 
-/// 「安裝時不可變更」開關那一整列（點哪裡都算）。
-pub fn scope_locked_row() -> D2D_RECT_F {
+/// 「允許在安裝時變更安裝範圍」開關那一整列（點哪裡都算）。
+pub fn scope_changeable_row() -> D2D_RECT_F {
     rect(FIELD_X, 532.0, FIELD_R, 556.0)
-}
-
-/// 範圍開關下面的說明文字。
-pub fn scope_hint_rect() -> D2D_RECT_F {
-    rect(FIELD_X, 562.0, FIELD_R, 578.0)
 }
 
 /// 從開關那一列的最左邊取出寬 40 的軌道。
@@ -249,7 +247,7 @@ fn switch_track_in(row: D2D_RECT_F) -> D2D_RECT_F {
     rect(row.left, row.top, row.left + 40.0, row.top + 24.0)
 }
 
-/// 填資料頁的內容高度：收起「進階」時 480，展開時 670。
+/// 填資料頁的內容高度：收起「進階」時 480，展開時 648。
 pub fn form_height(open: bool) -> f32 {
     H + form_dy(open)
 }
@@ -484,7 +482,7 @@ fn layout_with(
             ];
             if adv_open {
                 v.push((Hit::ScopeMachine, scope_machine_row()));
-                v.push((Hit::ScopeLocked, scope_locked_row()));
+                v.push((Hit::ScopeChangeable, scope_changeable_row()));
             }
             v.push((Hit::Reset, reset_rect(dy)));
             v.push((Hit::Make, make_rect(dy)));
@@ -650,8 +648,8 @@ pub struct App {
     knob: Spring,
     /// 「供此電腦的所有使用者使用」開關的圓鈕位置（0～1）
     knob_machine: Spring,
-    /// 「安裝時不可變更」開關的圓鈕位置（0～1）
-    knob_locked: Spring,
+    /// 「允許在安裝時變更安裝範圍」開關的圓鈕位置（0～1）
+    knob_changeable: Spring,
     last_tick: Option<Instant>,
     preview: Preview,
     /// 每次要重算預覽就加一；舊的結果回來時對不上就丟掉
@@ -725,7 +723,7 @@ impl App {
             lift_hit: None,
             knob: Spring::new(0.0, 0.25, 1.0),
             knob_machine: Spring::new(0.0, 0.25, 1.0),
-            knob_locked: Spring::new(0.0, 0.25, 1.0),
+            knob_changeable: Spring::new(1.0, 0.25, 1.0),
             last_tick: None,
             preview: Preview::Pending,
             preview_gen: 0,
@@ -791,7 +789,7 @@ impl App {
                 }
                 v.extend(btns(&[Hit::MainExe, Hit::Advanced]));
                 if self.adv_open {
-                    v.extend(btns(&[Hit::ScopeMachine, Hit::ScopeLocked]));
+                    v.extend(btns(&[Hit::ScopeMachine, Hit::ScopeChangeable]));
                 }
                 v.extend(btns(&[Hit::Round, Hit::Make]));
                 v
@@ -913,8 +911,8 @@ impl App {
                     0.0
                 };
                 self.knob_machine = Spring::new(machine, 0.25, 1.0);
-                let locked = if form.scope_locked() { 1.0 } else { 0.0 };
-                self.knob_locked = Spring::new(locked, 0.25, 1.0);
+                let changeable = if form.scope_locked() { 0.0 } else { 1.0 };
+                self.knob_changeable = Spring::new(changeable, 0.25, 1.0);
                 self.form = Some(form);
                 self.source = Some(scan);
                 self.config = config;
@@ -1104,14 +1102,14 @@ impl App {
         }
     }
 
-    /// 「安裝時不可變更」開關按下去（或鍵盤按空白鍵）：切換是否鎖定，圓鈕開始動。
-    pub fn toggle_scope_locked(&mut self) {
+    /// 「允許在安裝時變更安裝範圍」開關按下去（或鍵盤按空白鍵）：切換是否允許變更，圓鈕開始動。
+    pub fn toggle_scope_changeable(&mut self) {
         let Some(f) = self.form.as_mut() else { return };
         f.toggle_scope_locked();
-        self.knob_locked.target = if f.scope_locked() { 1.0 } else { 0.0 };
+        self.knob_changeable.target = if f.scope_locked() { 0.0 } else { 1.0 };
         self.kick();
         if self.reduced {
-            self.knob_locked.settle();
+            self.knob_changeable.settle();
         }
     }
 
@@ -1167,7 +1165,7 @@ impl App {
     fn step_dt(&mut self, dt: f32, now: Instant) {
         let mut moving = self.knob.run(dt, 0.002, self.reduced);
         moving |= self.knob_machine.run(dt, 0.002, self.reduced);
-        moving |= self.knob_locked.run(dt, 0.002, self.reduced);
+        moving |= self.knob_changeable.run(dt, 0.002, self.reduced);
         moving |= self.lift.run(dt, 0.002, self.reduced);
         if let Some(t) = self.adv_t {
             if self.reduced || 1.0 - spring_0_to_1(t + dt, ADV_RESPONSE, ADV_DAMPING) < ADV_EPS {
@@ -1996,7 +1994,7 @@ impl App {
                     draw_text(&hint, &fonts.hint, adv_hint_rect(), alpha(t.sub, adv));
                 }
             }
-            // 範圍的兩個開關和說明文字，跟「備用資料夾名稱」一起淡入淡出
+            // 範圍的兩個開關，跟「備用資料夾名稱」一起淡入淡出
             let machine_row = scope_machine_row();
             self.draw_switch(
                 g,
@@ -2023,37 +2021,31 @@ impl App {
                 ),
                 alpha(t.text, adv),
             );
-            let locked_row = scope_locked_row();
+            let changeable_row = scope_changeable_row();
             self.draw_switch(
                 g,
                 &t,
                 &SwitchDraw {
-                    track: switch_track_in(locked_row),
-                    on: self.knob_locked.x,
-                    target: self.knob_locked.target,
-                    hot: self.hover == Some(Hit::ScopeLocked),
-                    stretch: self.switch_stretch(Hit::ScopeLocked),
-                    focus: self.kfocus == Some(Hit::ScopeLocked),
-                    focus_rect: locked_row,
+                    track: switch_track_in(changeable_row),
+                    on: self.knob_changeable.x,
+                    target: self.knob_changeable.target,
+                    hot: self.hover == Some(Hit::ScopeChangeable),
+                    stretch: self.switch_stretch(Hit::ScopeChangeable),
+                    focus: self.kfocus == Some(Hit::ScopeChangeable),
+                    focus_rect: changeable_row,
                     alpha: adv,
                 },
             );
             draw_text(
-                "安裝時不可變更",
+                "允許在安裝時變更安裝範圍",
                 &fonts.field,
                 rect(
-                    locked_row.left + 50.0,
-                    locked_row.top,
+                    changeable_row.left + 50.0,
+                    changeable_row.top,
                     FIELD_R,
-                    locked_row.bottom,
+                    changeable_row.bottom,
                 ),
                 alpha(t.text, adv),
-            );
-            draw_text(
-                "開啟時，安裝檔不會讓使用者變更上面的設定。",
-                &fonts.hint,
-                scope_hint_rect(),
-                alpha(t.sub, adv),
             );
         }
 
@@ -2672,7 +2664,7 @@ mod tests {
                 Stop::Btn(Hit::MainExe),
                 Stop::Btn(Hit::Advanced),
                 Stop::Btn(Hit::ScopeMachine),
-                Stop::Btn(Hit::ScopeLocked),
+                Stop::Btn(Hit::ScopeChangeable),
                 Stop::Btn(Hit::Round),
             ]
         );
@@ -2898,7 +2890,7 @@ mod tests {
     #[test]
     fn 進階_收起和展開的版面() {
         assert_eq!(form_height(false), 480.0);
-        assert_eq!(form_height(true), 670.0);
+        assert_eq!(form_height(true), 648.0);
         // 收起時底下那排往下移 20
         let closed = layout_with(Page::Form, 0, 1, false);
         assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 418.0, 148.0, 450.0]);
@@ -3125,12 +3117,12 @@ mod tests {
         let hits = app.layout();
         assert!(
             hits.iter()
-                .all(|(h, _)| *h != Hit::ScopeMachine && *h != Hit::ScopeLocked)
+                .all(|(h, _)| *h != Hit::ScopeMachine && *h != Hit::ScopeChangeable)
         );
         let stops = app.tab_stops();
         assert!(!stops.contains(&Stop::Btn(Hit::ScopeMachine)));
-        assert!(!stops.contains(&Stop::Btn(Hit::ScopeLocked)));
-        for r in [scope_machine_row(), scope_locked_row()] {
+        assert!(!stops.contains(&Stop::Btn(Hit::ScopeChangeable)));
+        for r in [scope_machine_row(), scope_changeable_row()] {
             let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
             assert_eq!(app.hit(cx, cy), None);
         }
@@ -3140,13 +3132,13 @@ mod tests {
     fn 進階展開時範圍開關在備用資料夾名稱下面() {
         let hits = layout_with(Page::Form, 0, 1, true);
         let machine = hit_rect(&hits, Hit::ScopeMachine);
-        let locked = hit_rect(&hits, Hit::ScopeLocked);
+        let changeable = hit_rect(&hits, Hit::ScopeChangeable);
         assert_eq!(machine, scope_machine_row());
-        assert_eq!(locked, scope_locked_row());
+        assert_eq!(changeable, scope_changeable_row());
         assert!(machine.top > adv_hint_rect().bottom);
-        assert!(locked.top > machine.bottom);
-        assert!(make_rect(form_dy(true)).top > scope_hint_rect().bottom + 12.0);
-        assert!(info_rect(form_dy(true)).top >= scope_hint_rect().bottom + 12.0);
+        assert!(changeable.top > machine.bottom);
+        assert!(make_rect(form_dy(true)).top > scope_changeable_row().bottom + 12.0);
+        assert!(info_rect(form_dy(true)).top >= scope_changeable_row().bottom + 12.0);
     }
 
     #[test]
@@ -3162,7 +3154,7 @@ mod tests {
         };
         let advanced = pos(Hit::Advanced);
         assert_eq!(pos(Hit::ScopeMachine), advanced + 1);
-        assert_eq!(pos(Hit::ScopeLocked), advanced + 2);
+        assert_eq!(pos(Hit::ScopeChangeable), advanced + 2);
         assert_eq!(pos(Hit::Round), advanced + 3);
     }
 
@@ -3184,10 +3176,10 @@ mod tests {
             InstallScope::Machine
         );
         assert_eq!(app.knob_machine.target, 1.0);
-        click(&mut app, Hit::ScopeLocked);
-        app.toggle_scope_locked();
+        click(&mut app, Hit::ScopeChangeable);
+        app.toggle_scope_changeable();
         assert!(app.form.as_ref().unwrap().scope_locked());
-        assert_eq!(app.knob_locked.target, 1.0);
+        assert_eq!(app.knob_changeable.target, 0.0);
         // 再點一次收回
         click(&mut app, Hit::ScopeMachine);
         app.toggle_scope_machine();
@@ -3196,10 +3188,10 @@ mod tests {
             InstallScope::User
         );
         assert_eq!(app.knob_machine.target, 0.0);
-        click(&mut app, Hit::ScopeLocked);
-        app.toggle_scope_locked();
+        click(&mut app, Hit::ScopeChangeable);
+        app.toggle_scope_changeable();
         assert!(!app.form.as_ref().unwrap().scope_locked());
-        assert_eq!(app.knob_locked.target, 0.0);
+        assert_eq!(app.knob_changeable.target, 1.0);
     }
 
     #[test]
@@ -3217,7 +3209,7 @@ mod tests {
         // 讓彈簧直接到位：只有按著的那一個有拉長量
         app.lift.settle();
         assert_eq!(app.switch_stretch(Hit::ScopeMachine), 1.0);
-        assert_eq!(app.switch_stretch(Hit::ScopeLocked), 0.0);
+        assert_eq!(app.switch_stretch(Hit::ScopeChangeable), 0.0);
         assert_eq!(app.switch_stretch(Hit::Round), 0.0);
         assert_eq!(app.mouse_up(cx, cy), Some(Hit::ScopeMachine));
         assert_eq!(app.lift.target, 0.0);
@@ -3226,7 +3218,7 @@ mod tests {
             1.0,
             "放開後開始縮回，還沒跑彈簧前仍是拉長的"
         );
-        assert_eq!(app.switch_stretch(Hit::ScopeLocked), 0.0);
+        assert_eq!(app.switch_stretch(Hit::ScopeChangeable), 0.0);
         assert_eq!(app.switch_stretch(Hit::Round), 0.0);
     }
 
@@ -3269,9 +3261,9 @@ mod tests {
             scope_locked,
             source: PathBuf::from("Nope").join("app"),
         };
-        for (scope_default, scope_locked, want_machine, want_locked) in [
-            (InstallScope::Machine, false, 1.0, 0.0),
-            (InstallScope::User, true, 0.0, 1.0),
+        for (scope_default, scope_locked, want_machine, want_changeable) in [
+            (InstallScope::Machine, false, 1.0, 1.0),
+            (InstallScope::User, true, 0.0, 0.0),
         ] {
             let mut app = new_app();
             app.finish_loading(Loaded {
@@ -3286,7 +3278,7 @@ mod tests {
             assert!(app.adv_open, "{scope_default:?} {scope_locked}");
             assert_eq!(app.adv_progress(), 1.0);
             assert_eq!(app.knob_machine.x, want_machine);
-            assert_eq!(app.knob_locked.x, want_locked);
+            assert_eq!(app.knob_changeable.x, want_changeable);
         }
         // 兩個都是預設值時收起
         let mut app = new_app();
@@ -3298,5 +3290,12 @@ mod tests {
         });
         assert!(!app.adv_open);
         assert_eq!(app.adv_progress(), 0.0);
+    }
+
+    #[test]
+    fn 新的表單允許在安裝時變更範圍() {
+        let app = app_with_form();
+        assert!(!app.form.as_ref().unwrap().scope_locked());
+        assert_eq!(app.knob_changeable.x, 1.0);
     }
 }

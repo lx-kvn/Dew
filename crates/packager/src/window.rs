@@ -556,8 +556,8 @@ fn do_action(hwnd: HWND, hit: Hit) {
         Hit::ScopeMachine => {
             with_app(|a| a.toggle_scope_machine());
         }
-        Hit::ScopeLocked => {
-            with_app(|a| a.toggle_scope_locked());
+        Hit::ScopeChangeable => {
+            with_app(|a| a.toggle_scope_changeable());
         }
         Hit::IconPng => {
             if let Some(path) = dialog::pick_png(hwnd) {
