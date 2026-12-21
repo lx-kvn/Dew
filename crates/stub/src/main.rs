@@ -24,26 +24,35 @@
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    ShellExecuteExW, ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWNORMAL,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use stub::elevated::{self, Finished, Sender, ToUi, ToWorker, WireCause};
+use payload::InstallScope;
+use stub::elevated::{
+    self, DriveError, Event, Finished, Sender, ToUi, ToWorker, WireCause, WorkerProcess,
+};
 use stub::env::Env;
 use stub::install::{
-    self, Check, Conflict, InstallError, InstallReport, Kind as CheckKind, Progress,
-    TEST_REG_PREFIX,
+    self, BlockedWhy, Check, Conflict, InstallError, InstallReport, Kind as CheckKind, Progress,
+    ScopeCheck, ScopeDecision, TEST_REG_PREFIX,
 };
 use stub::journal::{self, Op, RegRoot};
 use stub::ops::registry;
@@ -52,8 +61,8 @@ use stub::role::{self, Role};
 use stub::roots::AllowedRoots;
 use stub::self_delete::{self, ARG_FROM, ARG_PARENT};
 use stub::ui::{
-    self, AppIcon, Cause, ConflictPrompt, InstallKind, Mode as UiMode, Notifier,
-    Outcome as UiOutcome, Screen, Worker,
+    self, AppIcon, Blocked, Cause, ConflictPrompt, InstallKind, Mode as UiMode, Notifier,
+    Outcome as UiOutcome, ScopeOption, ScopeTarget, Screen, Worker,
 };
 use stub::undo::{Outcome, Report};
 use stub::uninstall::{self, UninstallError, UninstallReport};
@@ -435,7 +444,28 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
                 }
                 run_install(&env, args, &exe, say)
             }
-            _ => run_install_ui(&env, &exe, say),
+            _ => {
+                // 整台電腦範圍的環境只有開安裝畫面時才需要。
+                let machine = match test_args {
+                    Some(args) => {
+                        let machine = Env::for_test_all_users(&args.test_root, &args.reg_root);
+                        if let Err(e) = install::prepare_test_env(&machine, &args.reg_root) {
+                            say(&format!("準備測試環境失敗：{e}"));
+                            return 2;
+                        }
+                        machine
+                    }
+                    None => match Env::all_users() {
+                        Ok(machine) => machine,
+                        Err(e) => {
+                            say(&format!("取得系統資料夾失敗：{e}"));
+                            show_error("無法取得系統資料夾，無法繼續。");
+                            return 2;
+                        }
+                    },
+                };
+                run_install_ui(&env, &machine, &exe, test_args, say)
+            }
         },
         Ok(Role::Uninstall { journal }) => {
             if let Some(args) = test_args
@@ -515,8 +545,8 @@ fn conflict_prompt(c: &Conflict) -> ConflictPrompt {
     }
 }
 
-/// 畫面上要顯示的資料：認不得的安裝才直接顯示「已安裝」頁。
-fn screen_for(check: &Check) -> Screen {
+/// 一個範圍的畫面資料：認不得的安裝才直接顯示「已安裝」頁。
+fn screen_from_check(check: &Check) -> Screen {
     let m = &check.manifest;
     let version = check
         .installed
@@ -539,9 +569,73 @@ fn screen_for(check: &Check) -> Screen {
     }
 }
 
+/// 範圍的判斷結果對到這次畫面使用的範圍。不安裝時，畫面只用它顯示名稱和圖示。
+fn chosen_scope(decision: ScopeDecision) -> InstallScope {
+    match decision {
+        ScopeDecision::Choosable { initial } => initial,
+        ScopeDecision::Fixed { scope, .. } => scope,
+        ScopeDecision::Blocked(BlockedWhy::LockedToOther { installed }) => installed,
+        ScopeDecision::Blocked(BlockedWhy::InstalledInBoth) => InstallScope::User,
+    }
+}
+
+/// 畫面上要顯示的資料，依兩種範圍的檢查結果填入勾選框和不安裝的原因。
+fn screen_for(sc: &ScopeCheck) -> Screen {
+    let chosen = chosen_scope(sc.decision);
+    let mut screen = screen_from_check(sc.check_for(chosen));
+    match sc.decision {
+        ScopeDecision::Choosable { initial } => {
+            debug_assert!(
+                sc.user.installed.is_none() && sc.machine.installed.is_none(),
+                "可以切換範圍時，兩種範圍都不該安裝過"
+            );
+            let other_scope = match initial {
+                InstallScope::User => InstallScope::Machine,
+                InstallScope::Machine => InstallScope::User,
+            };
+            let other = sc.check_for(other_scope);
+            screen.scope = Some(ScopeOption {
+                machine: initial == InstallScope::Machine,
+                enabled: true,
+                other: Some(ScopeTarget {
+                    install_path: other.install_dir.display().to_string(),
+                    conflict: other.conflict.as_ref().map(conflict_prompt),
+                }),
+            });
+        }
+        ScopeDecision::Fixed { scope, .. } => {
+            screen.scope = Some(ScopeOption {
+                machine: scope == InstallScope::Machine,
+                enabled: false,
+                other: None,
+            });
+        }
+        ScopeDecision::Blocked(why) => {
+            screen.blocked = Some(match why {
+                // 已安裝給目前使用者，此版本鎖定整台電腦。
+                BlockedWhy::LockedToOther {
+                    installed: InstallScope::User,
+                } => Blocked::LockedToMachine,
+                BlockedWhy::LockedToOther {
+                    installed: InstallScope::Machine,
+                } => Blocked::LockedToUser,
+                BlockedWhy::InstalledInBoth => Blocked::InstalledInBoth,
+            });
+        }
+    }
+    screen
+}
+
 /// 安裝身分開畫面：先唯讀檢查，再由使用者把圖示拖進去才真的開始。
-fn run_install_ui(env: &Env, exe: &Path, say: &mut dyn FnMut(&str)) -> u8 {
-    let check = match install::check(env, exe) {
+/// `test` 只用來組寫檔程式的命令列，正式環境是 `None`。
+fn run_install_ui(
+    user: &Env,
+    machine: &Env,
+    exe: &Path,
+    test: Option<&Args>,
+    say: &mut dyn FnMut(&str),
+) -> u8 {
+    let sc = match install::check_scopes(user, machine, exe) {
         Ok(c) => c,
         Err(e) => {
             say(&format!("安裝前檢查失敗：{e}"));
@@ -549,25 +643,41 @@ fn run_install_ui(env: &Env, exe: &Path, say: &mut dyn FnMut(&str)) -> u8 {
             return 1;
         }
     };
+    let chosen = chosen_scope(sc.decision);
+    let shown_check = sc.check_for(chosen);
     say(&format!(
-        "開畫面：{}，預設安裝到 {}{}",
-        check.manifest.app_name,
-        check.install_dir.display(),
-        if check.installed.is_some() {
+        "開畫面：{}，範圍 {:?}，預設安裝到 {}{}",
+        shown_check.manifest.app_name,
+        sc.decision,
+        shown_check.install_dir.display(),
+        if shown_check.installed.is_some() {
             "（已安裝）"
         } else {
             ""
         }
     ));
-    let worker = InstallWorker {
+    let slot = |env: &Env, check: &Check| ScopeSlot {
         env: env.clone(),
-        exe: exe.to_path_buf(),
         install_dir: check.install_dir.clone(),
         proposed: check.conflict.as_ref().and_then(|c| c.proposed.clone()),
+    };
+    let worker = InstallWorker {
+        user: slot(user, &sc.user),
+        machine: slot(machine, &sc.machine),
+        is_machine: chosen == InstallScope::Machine,
+        exe: exe.to_path_buf(),
+        test: test.map(|a| {
+            (
+                a.test_root.clone(),
+                a.reg_root.clone(),
+                a.log.as_ref().map(|l| l.with_extension("worker.txt")),
+            )
+        }),
+        launcher: runas_worker,
         cancel: Arc::new(AtomicBool::new(false)),
         main_exe: Arc::new(Mutex::new(None)),
     };
-    match ui::run(screen_for(&check), worker) {
+    match ui::run(screen_for(&sc), worker) {
         Ok(Some(UiOutcome::Installed { .. })) => {
             say("成功");
             0
@@ -584,24 +694,100 @@ fn run_install_ui(env: &Env, exe: &Path, say: &mut dyn FnMut(&str)) -> u8 {
     }
 }
 
-/// 畫面叫它做事：另一條執行緒呼叫安裝核心，進度和結果用 `Notifier` 送回畫面。
-struct InstallWorker {
+/// 某一個範圍要用的環境和安裝位置。
+struct ScopeSlot {
     env: Env,
-    exe: PathBuf,
     install_dir: PathBuf,
-    /// 撞名時可以改裝的位置（`check.conflict` 的 `proposed`）。
+    /// 撞名時可以改裝的位置（`Check::conflict` 的 `proposed`）。
     proposed: Option<PathBuf>,
+}
+
+/// 組寫檔程式命令列用的測試參數：（暫存根目錄, 測試機碼, 寫檔程式的記錄檔）。
+type WorkerTest = (PathBuf, String, Option<PathBuf>);
+
+/// 啟動寫檔程式的方式。正式程式一律是 `runas_worker`，測試可以換成自己的函式。
+type Launcher = fn(exe: &Path, args: &[OsString], owner: Option<HWND>) -> io::Result<WorkerProcess>;
+
+/// 畫面叫它做事：目前使用者範圍在另一條執行緒呼叫安裝核心，
+/// 整台電腦範圍則以系統管理員權限啟動寫檔程式。進度和結果都用 `Notifier` 送回畫面。
+struct InstallWorker {
+    user: ScopeSlot,
+    machine: ScopeSlot,
+    /// 目前選的範圍。`true` 代表整台電腦。
+    is_machine: bool,
+    exe: PathBuf,
+    /// 正式環境是 `None`。
+    test: Option<WorkerTest>,
+    launcher: Launcher,
     /// 畫面按關閉時設起來，核心會停下來並還原。
     cancel: Arc<AtomicBool>,
     /// 裝好後主程式的位置，給「開啟」用。
     main_exe: Arc<Mutex<Option<PathBuf>>>,
 }
 
+impl InstallWorker {
+    fn slot(&self) -> &ScopeSlot {
+        if self.is_machine {
+            &self.machine
+        } else {
+            &self.user
+        }
+    }
+
+    fn slot_mut(&mut self) -> &mut ScopeSlot {
+        if self.is_machine {
+            &mut self.machine
+        } else {
+            &mut self.user
+        }
+    }
+
+    /// 整台電腦範圍：以 `runas` 啟動寫檔程式，由 `elevated::drive` 驅動。
+    fn start_machine(&mut self, notify: Notifier) {
+        let exe = self.exe.clone();
+        let install_dir = self.machine.install_dir.clone();
+        let test = self.test.clone();
+        let launcher = self.launcher;
+        let cancel = self.cancel.clone();
+        let main_exe = self.main_exe.clone();
+        let for_thread = notify.clone();
+        // HWND 不能跨執行緒傳，所以先換成整數。
+        let owner = notify.hwnd().0 as usize;
+        let spawned = thread::Builder::new()
+            .name("elevate".into())
+            .spawn(move || {
+                let owner = HWND(owner as _);
+                let mut launch = |pipe: &str| {
+                    let args = worker_args(pipe, std::process::id(), &install_dir, test.as_ref());
+                    launcher(&exe, &args, Some(owner))
+                };
+                let (outcome, installed) = drive_install(
+                    &mut launch,
+                    &mut |p| for_thread.progress(p),
+                    &mut || for_thread.foreground(),
+                    &cancel,
+                );
+                if let (Some(path), Ok(mut slot)) = (installed, main_exe.lock()) {
+                    *slot = Some(path);
+                }
+                for_thread.done(outcome);
+            });
+        if spawned.is_err() {
+            // 執行緒開不起來：什麼都還沒動。
+            notify.done(UiOutcome::InstallNotStarted);
+        }
+    }
+}
+
 impl Worker for InstallWorker {
     fn start(&mut self, notify: Notifier) {
-        let env = self.env.clone();
+        if self.is_machine {
+            self.start_machine(notify);
+            return;
+        }
+        let env = self.user.env.clone();
         let exe = self.exe.clone();
-        let install_dir = self.install_dir.clone();
+        let install_dir = self.user.install_dir.clone();
         let cancel = self.cancel.clone();
         let main_exe = self.main_exe.clone();
         let for_thread = notify.clone();
@@ -627,13 +813,18 @@ impl Worker for InstallWorker {
         }
     }
 
+    fn set_scope(&mut self, machine: bool) {
+        self.is_machine = machine;
+    }
+
     fn cancel(&mut self) {
         self.cancel.store(true, Ordering::Release);
     }
 
     fn use_proposed(&mut self) {
-        if let Some(p) = &self.proposed {
-            self.install_dir = p.clone();
+        let slot = self.slot_mut();
+        if let Some(p) = &slot.proposed {
+            slot.install_dir = p.clone();
         }
     }
 
@@ -648,7 +839,7 @@ impl Worker for InstallWorker {
                 w!("open"),
                 &HSTRING::from(path.as_os_str()),
                 PCWSTR::null(),
-                &HSTRING::from(self.install_dir.as_os_str()),
+                &HSTRING::from(self.slot().install_dir.as_os_str()),
                 SW_SHOWNORMAL,
             );
         }
@@ -660,12 +851,143 @@ impl Worker for InstallWorker {
             ShellExecuteW(
                 None,
                 w!("open"),
-                &HSTRING::from(self.install_dir.as_os_str()),
+                &HSTRING::from(self.slot().install_dir.as_os_str()),
                 PCWSTR::null(),
                 PCWSTR::null(),
                 SW_SHOWNORMAL,
             );
         }
+    }
+}
+
+/// 寫檔程式的參數，不含程式本身的路徑。順序固定，`--worker` 一定是第一個。
+fn worker_args(
+    pipe: &str,
+    ui_pid: u32,
+    install_to: &Path,
+    test: Option<&WorkerTest>,
+) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "--worker".into(),
+        pipe.into(),
+        ui_pid.to_string().into(),
+        "--install-to".into(),
+        install_to.as_os_str().to_owned(),
+    ];
+    if let Some((root, reg, log)) = test {
+        args.push("--test-env".into());
+        args.push(root.as_os_str().to_owned());
+        args.push(reg.into());
+        if let Some(log) = log {
+            args.push("--log".into());
+            args.push(log.as_os_str().to_owned());
+        }
+    }
+    args
+}
+
+/// 把參數接成一行命令列，引號和反斜線照 `CommandLineToArgvW` 的規則處理。
+fn join_args(args: &[OsString]) -> OsString {
+    const BACKSLASH: u16 = b'\\' as u16;
+    const QUOTE: u16 = b'"' as u16;
+    let mut out: Vec<u16> = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        if i > 0 {
+            out.push(u16::from(b' '));
+        }
+        let units: Vec<u16> = arg.encode_wide().collect();
+        let bare = !units.is_empty()
+            && !units
+                .iter()
+                .any(|&u| matches!(u, 0x20 | 0x09 | 0x0A) || u == QUOTE);
+        if bare {
+            out.extend(units);
+            continue;
+        }
+        out.push(QUOTE);
+        let mut backslashes = 0usize;
+        for u in units {
+            match u {
+                BACKSLASH => backslashes += 1,
+                QUOTE => {
+                    out.extend(std::iter::repeat_n(BACKSLASH, backslashes * 2 + 1));
+                    out.push(QUOTE);
+                    backslashes = 0;
+                }
+                other => {
+                    out.extend(std::iter::repeat_n(BACKSLASH, backslashes));
+                    out.push(other);
+                    backslashes = 0;
+                }
+            }
+        }
+        out.extend(std::iter::repeat_n(BACKSLASH, backslashes * 2));
+        out.push(QUOTE);
+    }
+    OsString::from_wide(&out)
+}
+
+/// 以 `runas` 啟動寫檔程式。權限確認視窗在這裡出現，這個呼叫會等到使用者回應。
+fn runas_worker(exe: &Path, args: &[OsString], owner: Option<HWND>) -> io::Result<WorkerProcess> {
+    let file = HSTRING::from(exe.as_os_str());
+    let params = HSTRING::from(join_args(args).as_os_str());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd: owner.unwrap_or_default(),
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: info 與裡面的字串在呼叫期間都有效。
+    if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
+        let c = e.code().0 as u32;
+        return Err(if c >> 16 == 0x8007 {
+            io::Error::from_raw_os_error((c & 0xffff) as i32)
+        } else {
+            io::Error::other(e)
+        });
+    }
+    if info.hProcess.is_invalid() {
+        return Err(io::Error::other("沒有取得寫檔程式的行程"));
+    }
+    // SAFETY: hProcess 是 ShellExecuteExW 剛交給我們的行程 handle，之後只由這個 OwnedHandle 擁有。
+    let handle = unsafe { OwnedHandle::from_raw_handle(info.hProcess.0) };
+    WorkerProcess::from_handle(handle)
+}
+
+/// 驅動寫檔程式，回傳畫面的結果和裝好的主程式位置。
+fn drive_install(
+    launch: &mut dyn FnMut(&str) -> io::Result<WorkerProcess>,
+    progress: &mut dyn FnMut(f32),
+    foreground: &mut dyn FnMut(),
+    cancel: &AtomicBool,
+) -> (UiOutcome, Option<PathBuf>) {
+    let mut on_event = |e: Event| match e {
+        Event::Foreground => foreground(),
+        Event::Progress { done, total } => {
+            if total > 0 {
+                progress(done as f32 / total as f32);
+            }
+        }
+    };
+    drive_outcome(elevated::drive(launch, &mut on_event, cancel))
+}
+
+/// `drive` 的結果對到畫面的結果。
+fn drive_outcome(r: Result<Finished, DriveError>) -> (UiOutcome, Option<PathBuf>) {
+    match r {
+        Ok(f) => ui_outcome(f),
+        // ERROR_CANCELLED：使用者在權限確認視窗按了「否」。
+        Err(DriveError::Launch(e)) if e.raw_os_error() == Some(1223) => {
+            (UiOutcome::ElevationDenied, None)
+        }
+        Err(DriveError::Launch(_) | DriveError::Pipe(_) | DriveError::NotConnected(_)) => {
+            (UiOutcome::InstallNotStarted, None)
+        }
+        Err(DriveError::Lost(_)) => (UiOutcome::InstallInterrupted, None),
     }
 }
 
@@ -2195,5 +2517,322 @@ mod tests {
         ] {
             assert_eq!(o(e), UiOutcome::UninstallFailed { removed: false });
         }
+    }
+
+    // ---------- 100：安裝流程的兩種範圍 ----------
+
+    use stub::env::testing::{TestEnv, fake_exe, manifest_for, write_installer};
+
+    fn os(a: &[&str]) -> Vec<OsString> {
+        a.iter().map(OsString::from).collect()
+    }
+
+    fn lossy(a: &[OsString]) -> String {
+        a.iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("\u{0}")
+    }
+
+    #[test]
+    fn 命令列_一般的參數原樣放入() {
+        let line = join_args(&os(&["--worker", r"C:\t\Foo"]));
+        assert_eq!(line, OsString::from(r"--worker C:\t\Foo"));
+    }
+
+    #[test]
+    fn 命令列_空白和引號() {
+        let line = join_args(&os(&["a b", "a\"b", ""]));
+        assert_eq!(line, OsString::from(r#""a b" "a\"b" """#));
+    }
+
+    #[test]
+    fn 命令列_結尾的反斜線加倍() {
+        let line = join_args(&os(&[r"C:\a b\"]));
+        assert_eq!(line, OsString::from(r#""C:\a b\\""#));
+    }
+
+    #[test]
+    fn 命令列_和_commandlinetoargvw_讀回一致() {
+        use windows::Win32::Foundation::{HLOCAL, LocalFree};
+        use windows::Win32::UI::Shell::CommandLineToArgvW;
+
+        let args = os(&[
+            r"--worker",
+            r"C:\t\Foo",
+            "a b",
+            "a\"b",
+            "",
+            r"C:\a b\",
+            r"C:\x\\y z\\",
+            r"C:\測試 資料夾\中文",
+            r#"反斜線接引號\"這樣"#,
+        ]);
+        let mut cmd: Vec<u16> = "x ".encode_utf16().collect();
+        cmd.extend(join_args(&args).encode_wide());
+        cmd.push(0);
+        let mut n = 0;
+        // SAFETY: cmd 以 0 結尾；回傳的陣列用 LocalFree 釋放。
+        let got: Vec<OsString> = unsafe {
+            let argv = CommandLineToArgvW(PCWSTR(cmd.as_ptr()), &mut n);
+            assert!(!argv.is_null());
+            let out = (0..n as usize)
+                .map(|i| OsString::from_wide((*argv.add(i)).as_wide()))
+                .collect();
+            let _ = LocalFree(Some(HLOCAL(argv as *mut _)));
+            out
+        };
+        assert_eq!(got[0], OsString::from("x"));
+        assert_eq!(lossy(&got[1..]), lossy(&args));
+        assert_eq!(got.len(), args.len() + 1);
+    }
+
+    fn strings(a: &[OsString]) -> Vec<String> {
+        a.iter().map(|s| s.to_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn 寫檔程式參數_正式環境() {
+        let dir = PathBuf::from(r"C:\Program Files\Foo");
+        let args = worker_args(PIPE, 1234, &dir, None);
+        assert_eq!(args.len(), 5);
+        assert_eq!(args[0], OsString::from("--worker"));
+        let Ok(Launch::Worker(a)) = launch(&strings(&args)) else {
+            panic!("應該是 Worker");
+        };
+        let b = parse_worker(&strings(&args[1..])).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(b.pipe, PIPE);
+        assert_eq!(b.ui_pid, 1234);
+        assert_eq!(b.install_to, dir);
+        assert_eq!(b.test, None);
+        assert_eq!(b.log, None);
+    }
+
+    #[test]
+    fn 寫檔程式參數_測試環境() {
+        let root = PathBuf::from(r"C:\t");
+        let reg = r"Software\DewTest\abc".to_string();
+        let log = PathBuf::from(r"C:\t\log.worker.txt");
+        let dir = PathBuf::from(r"C:\t\Machine\Programs\Foo");
+        let test = (root.clone(), reg.clone(), Some(log.clone()));
+        let args = worker_args(PIPE, 77, &dir, Some(&test));
+        let a = parse_worker(&strings(&args[1..])).unwrap();
+        assert_eq!(a.test, Some((root.clone(), reg.clone())));
+        assert_eq!(a.log, Some(log));
+        assert_eq!(a.install_to, dir);
+        // 沒有記錄檔時不接 --log。
+        let test = (root, reg, None);
+        let args = worker_args(PIPE, 77, &dir, Some(&test));
+        assert_eq!(args.len(), 8);
+        assert_eq!(parse_worker(&strings(&args[1..])).unwrap().log, None);
+    }
+
+    /// 在 `t.root` 底下寫一個測試安裝檔。
+    fn scoped_installer(
+        t: &TestEnv,
+        default: InstallScope,
+        locked: bool,
+        version: &str,
+    ) -> PathBuf {
+        let exe = t.root.join("setup.exe");
+        let files: [(&str, &[u8]); 1] = [("app.exe", b"MZ-fake-main")];
+        let mut m = manifest_for(&files);
+        m.scope_default = default;
+        m.scope_locked = locked;
+        m.app_version = version.into();
+        write_installer(
+            &exe,
+            &fake_exe(),
+            &m,
+            &[b"MZ-fake-main"],
+            payload::Codec::Xz,
+        );
+        exe
+    }
+
+    fn scopes_of(t: &TestEnv, exe: &Path) -> ScopeCheck {
+        install::check_scopes(&t.env, &t.env_all_users, exe).unwrap()
+    }
+
+    /// 以指定的環境用預設位置安裝一次。
+    fn install_default(env: &Env, exe: &Path) {
+        std::fs::create_dir_all(&env.start_menu_dir).unwrap();
+        std::fs::create_dir_all(&env.programs_dir).unwrap();
+        let dir = install::check(env, exe).unwrap().install_dir;
+        install::install_watched(env, exe, &dir, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    }
+
+    #[test]
+    fn 畫面_可以切換時預設目前使用者() {
+        let t = TestEnv::new();
+        let exe = scoped_installer(&t, InstallScope::User, false, "1.2.3");
+        let sc = scopes_of(&t, &exe);
+        let s = screen_for(&sc);
+        let opt = s.scope.unwrap();
+        assert!(!opt.machine && opt.enabled);
+        assert_eq!(s.install_path, sc.user.install_dir.display().to_string());
+        let other = opt.other.unwrap();
+        assert_eq!(
+            other.install_path,
+            sc.machine.install_dir.display().to_string()
+        );
+        assert_eq!(s.blocked, None);
+    }
+
+    #[test]
+    fn 畫面_預設整台電腦時一開始勾選() {
+        let t = TestEnv::new();
+        let exe = scoped_installer(&t, InstallScope::Machine, false, "1.2.3");
+        let sc = scopes_of(&t, &exe);
+        let s = screen_for(&sc);
+        let opt = s.scope.unwrap();
+        assert!(opt.machine && opt.enabled);
+        assert_eq!(s.install_path, sc.machine.install_dir.display().to_string());
+        assert_eq!(
+            opt.other.unwrap().install_path,
+            sc.user.install_dir.display().to_string()
+        );
+        assert_eq!(s.blocked, None);
+    }
+
+    #[test]
+    fn 畫面_鎖定時灰色() {
+        let t = TestEnv::new();
+        let exe = scoped_installer(&t, InstallScope::Machine, true, "1.2.3");
+        let s = screen_for(&scopes_of(&t, &exe));
+        let opt = s.scope.unwrap();
+        assert!(opt.machine && !opt.enabled);
+        assert_eq!(opt.other, None);
+    }
+
+    #[test]
+    fn 畫面_上次裝在整台電腦時沿用() {
+        let t = TestEnv::new();
+        let old = scoped_installer(&t, InstallScope::User, false, "1.0.0");
+        install_default(&t.env_all_users, &old);
+        let exe = scoped_installer(&t, InstallScope::User, false, "1.2.3");
+        let sc = scopes_of(&t, &exe);
+        let s = screen_for(&sc);
+        let opt = s.scope.unwrap();
+        assert!(opt.machine && !opt.enabled);
+        assert!(matches!(s.kind, InstallKind::Upgrade { .. }));
+        assert_eq!(s.install_path, sc.machine.install_dir.display().to_string());
+    }
+
+    #[test]
+    fn 畫面_三種不安裝() {
+        // 已裝給目前使用者，此版本鎖定整台電腦。
+        let t = TestEnv::new();
+        let old = scoped_installer(&t, InstallScope::User, false, "1.0.0");
+        install_default(&t.env, &old);
+        let exe = scoped_installer(&t, InstallScope::Machine, true, "1.2.3");
+        let s = screen_for(&scopes_of(&t, &exe));
+        assert_eq!(s.blocked, Some(Blocked::LockedToMachine));
+        assert_eq!(s.scope, None);
+
+        // 已裝給整台電腦，此版本鎖定目前使用者。
+        let t = TestEnv::new();
+        let old = scoped_installer(&t, InstallScope::User, false, "1.0.0");
+        install_default(&t.env_all_users, &old);
+        let exe = scoped_installer(&t, InstallScope::User, true, "1.2.3");
+        let s = screen_for(&scopes_of(&t, &exe));
+        assert_eq!(s.blocked, Some(Blocked::LockedToUser));
+        assert_eq!(s.scope, None);
+
+        // 兩種範圍都裝過。
+        let t = TestEnv::new();
+        let old = scoped_installer(&t, InstallScope::User, false, "1.0.0");
+        install_default(&t.env, &old);
+        install_default(&t.env_all_users, &old);
+        let exe = scoped_installer(&t, InstallScope::User, false, "1.2.3");
+        let s = screen_for(&scopes_of(&t, &exe));
+        assert_eq!(s.blocked, Some(Blocked::InstalledInBoth));
+        assert_eq!(s.scope, None);
+    }
+
+    fn never_launch(_: &Path, _: &[OsString], _: Option<HWND>) -> io::Result<WorkerProcess> {
+        panic!("測試不能啟動寫檔程式");
+    }
+
+    #[test]
+    fn 寫檔工作_切換範圍換位置() {
+        let t = TestEnv::new();
+        let slot = |env: &Env, dir: &str, proposed: &str| ScopeSlot {
+            env: env.clone(),
+            install_dir: PathBuf::from(dir),
+            proposed: Some(PathBuf::from(proposed)),
+        };
+        let mut w = InstallWorker {
+            user: slot(&t.env, r"C:\t\u\Foo", r"C:\t\u\Foo 2"),
+            machine: slot(&t.env_all_users, r"C:\t\m\Foo", r"C:\t\m\Foo 2"),
+            is_machine: false,
+            exe: PathBuf::from(r"C:\t\setup.exe"),
+            test: None,
+            launcher: never_launch,
+            cancel: Arc::new(AtomicBool::new(false)),
+            main_exe: Arc::new(Mutex::new(None)),
+        };
+        w.set_scope(true);
+        w.use_proposed();
+        w.set_scope(false);
+        assert_eq!(w.user.install_dir, PathBuf::from(r"C:\t\u\Foo"));
+        assert_eq!(w.machine.install_dir, PathBuf::from(r"C:\t\m\Foo 2"));
+        assert_eq!(w.slot().install_dir, PathBuf::from(r"C:\t\u\Foo"));
+    }
+
+    #[test]
+    fn 提升_按否是_elevationdenied() {
+        let mut progress = 0;
+        let mut foreground = 0;
+        let r = drive_install(
+            &mut |_| Err(io::Error::from_raw_os_error(1223)),
+            &mut |_| progress += 1,
+            &mut || foreground += 1,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(r, (UiOutcome::ElevationDenied, None));
+        assert_eq!((progress, foreground), (0, 0));
+    }
+
+    #[test]
+    fn 提升_其他啟動錯誤() {
+        let r = drive_install(
+            &mut |_| Err(io::Error::from_raw_os_error(2)),
+            &mut |_| {},
+            &mut || {},
+            &AtomicBool::new(false),
+        );
+        assert_eq!(r, (UiOutcome::InstallNotStarted, None));
+    }
+
+    #[test]
+    fn 驅動結果_對應畫面() {
+        let e = || io::Error::other("x");
+        assert_eq!(
+            drive_outcome(Err(DriveError::Pipe(e()))),
+            (UiOutcome::InstallNotStarted, None)
+        );
+        assert_eq!(
+            drive_outcome(Err(DriveError::NotConnected(e()))),
+            (UiOutcome::InstallNotStarted, None)
+        );
+        assert_eq!(
+            drive_outcome(Err(DriveError::Lost(e()))),
+            (UiOutcome::InstallInterrupted, None)
+        );
+        let (o, exe) = drive_outcome(Ok(Finished::Installed {
+            kept: vec![],
+            left_behind: false,
+            main_exe: PathBuf::from(r"C:\t\Foo\a.exe"),
+        }));
+        assert_eq!(
+            o,
+            UiOutcome::Installed {
+                kept: vec![],
+                left_behind: false
+            }
+        );
+        assert_eq!(exe, Some(PathBuf::from(r"C:\t\Foo\a.exe")));
     }
 }

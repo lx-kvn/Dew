@@ -46,6 +46,11 @@ pub struct Notifier {
 }
 
 impl Notifier {
+    /// 安裝畫面的視窗。給 `ShellExecuteExW` 當擁有者用，不要拿來直接操作視窗。
+    pub fn hwnd(&self) -> HWND {
+        HWND(self.hwnd as _)
+    }
+
     /// 回報進度，`fraction` 是 0.0～1.0。進度條只會往前。
     pub fn progress(&self, fraction: f32) {
         let permille = (fraction.clamp(0.0, 1.0) * 1000.0).round() as usize;
