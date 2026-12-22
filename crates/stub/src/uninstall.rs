@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 
 use crate::env::Env;
 use crate::journal::{self, JournalError, Op, Run};
+use crate::pending;
 use crate::roots::{AllowedRoots, Reject, Rule};
 use crate::undo::{
     Mode, Outcome, Report, Why, remove_install_dir_if_ours, remove_uninstall_dir_if_empty, undo,
@@ -275,7 +276,10 @@ fn uninstall_with(
         }));
     }
 
-    // 6. 收尾：刪日誌 → 安裝目錄（第一段建的、而且空了）→ 解除安裝資料夾（空了）。
+    // 6. 收尾：刪日誌 → 安裝目錄（第一段建的、而且空了）→ 未完成標記 → 解除安裝資料夾（空了）。
+    //    未完成標記在解除安裝資料夾裡（ADR-0016），所以要先刪標記，資料夾才會空。
+    //    能走到這裡，標記只可能是已 commit 的安裝沒來得及刪的，或升級剛寫完標記就停了，
+    //    兩種情況下解除安裝都會拆掉全部的東西，標記已經沒有用處。
     //    「是不是我們建的」只看第一段：後面的段裝的時候目錄早就在了。
     fs::remove_file(journal_path)
         .map_err(|e| UninstallError::Cleanup(format!("刪解除安裝紀錄失敗：{e}")))?;
@@ -290,6 +294,8 @@ fn uninstall_with(
         }
         _ => {}
     }
+    pending::remove_in(&roots.uninstall_dir())
+        .map_err(|e| UninstallError::Cleanup(format!("刪未完成標記失敗：{e}")))?;
     match remove_uninstall_dir_if_empty(&roots) {
         Outcome::Done | Outcome::Skipped(_) => {}
         o => {

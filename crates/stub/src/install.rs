@@ -1167,13 +1167,14 @@ fn make_dirs(ctx: &mut Ctx, prog: &mut Made) -> Result<(), InstallError> {
     match fs::create_dir(&udir) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            // 原本就在：必須是空的資料夾（第 2 步已經確認沒有日誌）。
-            let empty = fs::symlink_metadata(&udir).is_ok_and(|m| m.is_dir())
+            // 原本就在：必須是資料夾，而且裡面除了這次剛寫的未完成標記之外沒有別的東西
+            // （第 2 步已經確認沒有日誌）。標記在解除安裝資料夾裡（ADR-0016），
+            // 所以第 1 步寫標記時就已經建好這個資料夾。
+            let usable = fs::symlink_metadata(&udir).is_ok_and(|m| m.is_dir())
                 && fs::read_dir(&udir)
                     .map_err(step("建解除安裝資料夾"))?
-                    .next()
-                    .is_none();
-            if !empty {
+                    .all(|e| e.is_ok_and(|e| e.file_name() == pending::FILE_NAME));
+            if !usable {
                 return Err(step_msg(
                     "建解除安裝資料夾",
                     format!("已經存在而且不是空的：{}", udir.display()),
@@ -1722,6 +1723,7 @@ fn roll_back(ctx: &mut Ctx, prog: &Made, cause: InstallError) -> InstallError {
                 rewind::Stop::JournalRefused(r) => Some(format!("日誌位置不被允許：{r}")),
                 rewind::Stop::RemoveJournal(e) => Some(format!("刪日誌失敗：{e}")),
                 rewind::Stop::InstallDir(dir) => Some(format!("安裝資料夾：{dir}")),
+                rewind::Stop::RemoveMarker(e) => Some(format!("刪未完成標記失敗：{e}")),
                 rewind::Stop::UninstallDir(note) => Some(note),
                 rewind::Stop::WriteAbort(_) => unreachable!("Whole 不寫 abort"),
             };
@@ -1787,6 +1789,7 @@ fn roll_back_upgrade(ctx: &mut Ctx, base: usize, cause: InstallError) -> Install
                         rewind::Stop::JournalRefused(_)
                         | rewind::Stop::RemoveJournal(_)
                         | rewind::Stop::InstallDir(_)
+                        | rewind::Stop::RemoveMarker(_)
                         | rewind::Stop::UninstallDir(_) => {
                             unreachable!("Last 只還原和寫 abort")
                         }
@@ -1827,10 +1830,10 @@ fn cleanup_previous(
     roots
         .check_in_uninstall_dir(&journal_path)
         .map_err(InstallError::Roots)?;
-    // 解除安裝資料夾（空了才刪）和標記，最後一起收。
+    // 先刪標記，解除安裝資料夾空了才刪。標記在解除安裝資料夾裡，所以順序不能對調。
     let drop_marker = || {
-        rewind::drop_uninstall_dir(&roots).map_err(|n| step_msg("收拾上次的解除安裝資料夾", n))?;
-        pending::remove(env, app_id).map_err(step("刪未完成標記"))
+        pending::remove(env, app_id).map_err(step("刪未完成標記"))?;
+        rewind::drop_uninstall_dir(&roots).map_err(|n| step_msg("收拾上次的解除安裝資料夾", n))
     };
 
     match fs::symlink_metadata(&journal_path) {
@@ -1895,6 +1898,7 @@ fn cleanup_previous(
                 rewind::Stop::JournalRefused(_)
                 | rewind::Stop::RemoveJournal(_)
                 | rewind::Stop::InstallDir(_)
+                | rewind::Stop::RemoveMarker(_)
                 | rewind::Stop::UninstallDir(_) => unreachable!("Last 只還原和寫 abort"),
             },
         )?;
@@ -1916,6 +1920,7 @@ fn cleanup_previous(
         rewind::Stop::JournalRefused(r) => InstallError::Roots(r),
         rewind::Stop::RemoveJournal(e) => step("刪上次的日誌")(e),
         rewind::Stop::InstallDir(dir) => step_msg("收拾上次的安裝資料夾", dir.to_string()),
+        rewind::Stop::RemoveMarker(e) => step("刪未完成標記")(e),
         rewind::Stop::UninstallDir(n) => step_msg("收拾上次的解除安裝資料夾", n),
         rewind::Stop::WriteAbort(_) => unreachable!("Whole 不寫 abort"),
     })?;

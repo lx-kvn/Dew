@@ -1,11 +1,11 @@
 //! 未完成標記（ADR-0007）：安裝一開始、動任何東西之前先寫，整個安裝成功後最後一步才刪。
-//! 位置 `<data_dir>\pending\<App ID>.json`。標記本身不記進日誌，它是用來找日誌的。
+//! 位置 `<data_dir>\<App ID>\pending.json`，也就是解除安裝資料夾裡（ADR-0016）。標記本身不記進日誌，它是用來找日誌的。
 
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Storage::FileSystem::{
@@ -15,9 +15,12 @@ use windows::core::PCWSTR;
 
 use crate::env::Env;
 use crate::journal::RunScope;
+use crate::roots;
 
 /// 目前的標記格式版本。
 pub const SCHEMA: u32 = 1;
+/// 標記檔在解除安裝資料夾裡的檔名（ADR-0016 第 3 點）。
+pub const FILE_NAME: &str = "pending.json";
 /// 標記大小上限，擋掉亂塞的檔案。
 const MAX_LEN: u64 = 1 << 20;
 
@@ -69,7 +72,7 @@ pub fn marker_path(env: &Env, app_id: &str) -> io::Result<PathBuf> {
     if app_id.is_empty() || !app_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(invalid("App ID 只能是英數字"));
     }
-    Ok(env.data_dir.join("pending").join(format!("{app_id}.json")))
+    Ok(roots::uninstall_dir(env, app_id).join(FILE_NAME))
 }
 
 /// 寫標記：先寫同資料夾的暫存檔並 flush，再用 `MoveFileExW` 換上去（寫穿）。
@@ -78,7 +81,7 @@ pub fn write(env: &Env, app_id: &str, marker: &Marker) -> io::Result<()> {
     let path = marker_path(env, app_id)?;
     let dir = path.parent().ok_or_else(|| invalid("標記路徑沒有上層"))?;
     fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{app_id}.json.tmp"));
+    let tmp = dir.join(format!("{FILE_NAME}.tmp"));
     let json = serde_json::to_vec_pretty(marker).map_err(io::Error::other)?;
     {
         let mut f = File::create(&tmp)?;
@@ -136,7 +139,16 @@ pub fn read(env: &Env, app_id: &str) -> Result<Option<Marker>, PendingError> {
 /// 刪標記。本來就沒有也算成功。
 pub fn remove(env: &Env, app_id: &str) -> io::Result<()> {
     let path = marker_path(env, app_id)?;
-    match fs::remove_file(&path) {
+    remove_file_if_present(&path)
+}
+
+/// 刪除 `uninstall_dir` 直接底下的標記檔。檔案不存在時回傳 `Ok(())`。
+pub fn remove_in(uninstall_dir: &Path) -> io::Result<()> {
+    remove_file_if_present(&uninstall_dir.join(FILE_NAME))
+}
+
+fn remove_file_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -145,4 +157,29 @@ pub fn remove(env: &Env, app_id: &str) -> io::Result<()> {
 /// 標記檔存在嗎（給測試和日誌用）。
 pub fn exists(env: &Env, app_id: &str) -> bool {
     marker_path(env, app_id).is_ok_and(|p| p.exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::testing::TestEnv;
+
+    const APP: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn 標記_放在解除安裝資料夾裡() {
+        let t = TestEnv::new();
+        assert_eq!(
+            marker_path(&t.env, APP).unwrap(),
+            roots::uninstall_dir(&t.env, APP).join("pending.json")
+        );
+    }
+
+    #[test]
+    fn remove_in_檔案不在也算成功() {
+        let t = TestEnv::new();
+        let dir = t.root.join("empty");
+        fs::create_dir_all(&dir).unwrap();
+        assert!(remove_in(&dir).is_ok());
+    }
 }

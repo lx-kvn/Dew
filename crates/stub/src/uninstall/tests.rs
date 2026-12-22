@@ -43,8 +43,26 @@ fn 正常拆_跟裝之前一樣() {
     assert!(r.report.is_clean());
     assert!(r.kept_files.is_empty() && r.kept_dirs.is_empty(), "{r:?}");
     assert_gone(&s, &before);
-    // `<data_dir>\Uninstall` 這層可以留著。
+    // 本程式自己的資料夾（`data_dir`）可以留著。
     assert!(s.udir().parent().unwrap().is_dir());
+}
+
+#[test]
+fn 解除安裝_有已完成安裝留下的標記_一起刪掉() {
+    let (s, before) = installed();
+    // 模擬安裝 commit 之後沒來得及刪標記。
+    let marker = crate::pending::Marker {
+        schema: crate::pending::SCHEMA,
+        run: None,
+        scope: s.env().run_scope(),
+        install_dir: s.dir.clone(),
+        journal: journal_of(&s),
+    };
+    crate::pending::write(s.env(), crate::install::tests::APP_ID, &marker).unwrap();
+    assert!(s.marker());
+    go(&s).unwrap();
+    assert!(!s.udir().exists());
+    assert_gone(&s, &before);
 }
 
 #[test]

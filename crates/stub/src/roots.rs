@@ -126,7 +126,7 @@ pub struct AllowedRoots {
     reg_root: RegRoot,
     /// 本程式自己的資料夾（`data_dir`）。重新導向點從這層開始查。
     data_dir: Comps,
-    /// 解除安裝資料夾 `<data_dir>\Uninstall\<App ID>`（ADR-0009）：只允許它直接底下的檔案。
+    /// 解除安裝資料夾 `<data_dir>\<App ID>`（ADR-0009、ADR-0016）：只允許它直接底下的檔案。
     uninstall_dir: Comps,
 }
 
@@ -135,13 +135,10 @@ pub fn backup_dir_name(run: &str) -> String {
     format!("{BACKUP_PREFIX}{run}")
 }
 
-/// 解除安裝資料夾的上層名稱（在 `data_dir` 底下）。
-pub const UNINSTALL_DIR_NAME: &str = "Uninstall";
-
-/// 解除安裝資料夾：`<data_dir>\Uninstall\<App ID>`（ADR-0009），放 uninstall.exe 和日誌。
+/// 解除安裝資料夾：`<data_dir>\<App ID>`（ADR-0009、ADR-0016），放 uninstall.exe、日誌和未完成標記。
 /// 這裡不檢查 App ID；要動裡面的東西前一律先過 `AllowedRoots`。
 pub fn uninstall_dir(env: &Env, app_id: &str) -> PathBuf {
-    env.data_dir.join(UNINSTALL_DIR_NAME).join(app_id)
+    env.data_dir.join(app_id)
 }
 
 const BACKSLASH: u16 = b'\\' as u16;
@@ -386,8 +383,8 @@ impl AllowedRoots {
         let shortcut = norm(&env.start_menu_dir)?;
         let data = norm(&env.data_dir)?;
         let uninstall = norm(&uninstall_dir(env, app_id))?;
-        // App ID 經過正規化後必須還是剛好多兩層（Uninstall、App ID），不然就是寫法有問題。
-        if uninstall.len() != data.len() + 2 || !starts_with(&uninstall, &data) {
+        // App ID 經過正規化後必須還是剛好多一層（App ID），不然就是寫法有問題。
+        if uninstall.len() != data.len() + 1 || !starts_with(&uninstall, &data) {
             return Err(Reject {
                 rule: Rule::BadAppId,
                 target: app_id.to_string(),

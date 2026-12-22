@@ -460,7 +460,7 @@ fn 長路徑也查得到重新導向點() {
 #[test]
 fn 解除安裝資料夾_只認直接底下的檔案() {
     let r = roots();
-    let ud = format!(r"{LOCAL}\Data\Dew\Uninstall\{APP}");
+    let ud = format!(r"{LOCAL}\Data\Installer Cache\{APP}");
     assert_eq!(r.uninstall_dir(), PathBuf::from(&ud));
     assert_eq!(uninstall_dir(&fake_env(), APP), PathBuf::from(&ud));
     let file = |p: &str| Op::CreateFile {
@@ -473,13 +473,18 @@ fn 解除安裝資料夾_只認直接底下的檔案() {
     r.check_op(&file(&format!(r"{ud}\uninstall.exe")), RUN)
         .unwrap();
     r.check_op(
-        &file(&format!(r"{LOCAL}\DATA\dew\UNINSTALL\{APP}\uninstall.exe")),
+        &file(&format!(
+            r"{LOCAL}\DATA\INSTALLER CACHE\{APP}\uninstall.exe"
+        )),
         RUN,
     )
     .unwrap();
     r.check_in_uninstall_dir(Path::new(&format!(r"{ud}\uninstall-journal.jsonl")))
         .unwrap();
     r.check_is_uninstall_dir(Path::new(&ud)).unwrap();
+    // 未完成標記是解除安裝資料夾直接底下的檔案，所以放行（ADR-0016）。
+    r.check_op(&file(&format!(r"{ud}\pending.json")), RUN)
+        .unwrap();
 
     let cases: &[(Op, Rule)] = &[
         // 子資料夾裡的檔案
@@ -488,16 +493,12 @@ fn 解除安裝資料夾_只認直接底下的檔案() {
         (file(&ud), Rule::IsRoot),
         // 上層、本程式自己的資料夾裡別的東西、別的程式的解除安裝資料夾
         (
-            file(&format!(r"{LOCAL}\Data\Dew\Uninstall\x.exe")),
-            Rule::OutsideRoots,
-        ),
-        (
-            file(&format!(r"{LOCAL}\Data\Dew\pending\{APP}.json")),
+            file(&format!(r"{LOCAL}\Data\Installer Cache\x.exe")),
             Rule::OutsideRoots,
         ),
         (
             file(&format!(
-                r"{LOCAL}\Data\Dew\Uninstall\other.app\uninstall.exe"
+                r"{LOCAL}\Data\Installer Cache\other.app\uninstall.exe"
             )),
             Rule::OutsideRoots,
         ),
@@ -525,7 +526,7 @@ fn 解除安裝資料夾_只認直接底下的檔案() {
         Rule::OutsideRoots
     );
     assert_eq!(
-        rule_of(r.check_is_uninstall_dir(Path::new(&format!(r"{LOCAL}\Data\Dew\Uninstall")))),
+        rule_of(r.check_is_uninstall_dir(Path::new(&format!(r"{LOCAL}\Data\Installer Cache")))),
         Rule::OutsideRoots
     );
 }
@@ -534,10 +535,10 @@ fn 解除安裝資料夾_只認直接底下的檔案() {
 fn 安裝目錄不能在本程式自己的資料夾裡() {
     let env = fake_env();
     for dir in [
-        format!(r"{LOCAL}\Data\Dew\Uninstall\{APP}"),
-        format!(r"{LOCAL}\Data\Dew\Uninstall\{APP}\Foo"),
-        format!(r"{LOCAL}\Data\Dew\Foo"),
-        format!(r"{LOCAL}\Data\Dew"),
+        format!(r"{LOCAL}\Data\Installer Cache\{APP}"),
+        format!(r"{LOCAL}\Data\Installer Cache\{APP}\Foo"),
+        format!(r"{LOCAL}\Data\Installer Cache\Foo"),
+        format!(r"{LOCAL}\Data\Installer Cache"),
         format!(r"{LOCAL}\Data"),
     ] {
         let err = AllowedRoots::for_run(&env, Path::new(&dir), APP).unwrap_err();
@@ -561,7 +562,7 @@ fn 解除安裝資料夾被換成_junction_擋() {
     );
     fs::remove_dir(&ud).unwrap();
 
-    // 上層 Uninstall 是 junction 也一樣擋。
+    // 上層（本程式自己的資料夾）是 junction 也一樣擋。
     let parent = ud.parent().unwrap().to_path_buf();
     fs::remove_dir(&parent).unwrap();
     junction(&parent, &elsewhere);
@@ -576,7 +577,7 @@ fn 解除安裝資料夾被換成_junction_擋() {
 fn 取代和移除檔案_備份只能在這一段自己的備份資料夾() {
     let r = roots();
     let foo = format!(r"{LOCAL}\Programs\Foo");
-    let ud = format!(r"{LOCAL}\Data\Dew\Uninstall\{APP}");
+    let ud = format!(r"{LOCAL}\Data\Installer Cache\{APP}");
     let replace = |p: &str, b: &str| Op::ReplaceFile {
         path: PathBuf::from(p),
         backup: PathBuf::from(b),
@@ -812,4 +813,10 @@ fn 整台電腦的測試環境建得出允許的根() {
     r.check_key("HKCU", &own).unwrap();
     let other = format!(r"{}\{APP}", t.env.uninstall_key_parent);
     assert_eq!(rule_of(r.check_key("HKCU", &other)), Rule::KeyOutsideRoots);
+}
+
+#[test]
+fn 解除安裝資料夾_在本程式自己的資料夾直接底下() {
+    let env = fake_env();
+    assert_eq!(uninstall_dir(&env, APP), env.data_dir.join(APP));
 }

@@ -13,7 +13,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::GUID;
 
 use crate::journal::{RegRoot, RunScope};
-use crate::product::PRODUCT_NAME;
+use crate::product::{DATA_DIR_NAME, PRODUCT_NAME};
 
 /// 安裝範圍。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub struct Env {
     pub programs_dir: PathBuf,
     /// 開始功能表的「程式集」資料夾，例如 %APPDATA%\Microsoft\Windows\Start Menu\Programs
     pub start_menu_dir: PathBuf,
-    /// 放未完成標記等本專案自己資料的地方，例如 %LOCALAPPDATA%\<PRODUCT_NAME>
+    /// 放未完成標記等本專案自己資料的地方，例如 %LOCALAPPDATA%\Installer Cache
     pub data_dir: PathBuf,
     /// 解除安裝資訊的上層機碼，是 `reg_root` 底下的相對路徑，
     /// 正式是 Software\Microsoft\Windows\CurrentVersion\Uninstall
@@ -76,7 +76,7 @@ impl Env {
             reg_root: RegRoot::Hkcu,
             programs_dir: known_folder(&FOLDERID_UserProgramFiles)?,
             start_menu_dir: known_folder(&FOLDERID_Programs)?,
-            data_dir: known_folder(&FOLDERID_LocalAppData)?.join(PRODUCT_NAME),
+            data_dir: known_folder(&FOLDERID_LocalAppData)?.join(DATA_DIR_NAME),
             uninstall_key_parent: r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
                 .to_string(),
             // std 用的是 GetTempPath2W（Windows 自己的 API），不是自己讀環境變數拼。
@@ -91,7 +91,7 @@ impl Env {
             reg_root: RegRoot::Hklm,
             programs_dir: known_folder(&FOLDERID_ProgramFiles)?,
             start_menu_dir: known_folder(&FOLDERID_CommonPrograms)?,
-            data_dir: known_folder(&FOLDERID_ProgramFilesCommon)?.join(PRODUCT_NAME),
+            data_dir: known_folder(&FOLDERID_ProgramFilesCommon)?.join(DATA_DIR_NAME),
             uninstall_key_parent: r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
                 .to_string(),
             temp_dir: std::env::temp_dir(),
@@ -105,7 +105,7 @@ impl Env {
             reg_root: RegRoot::Hkcu,
             programs_dir: root.join("Programs"),
             start_menu_dir: root.join("StartMenu").join("Programs"),
-            data_dir: root.join("Data").join(PRODUCT_NAME),
+            data_dir: root.join("Data").join(DATA_DIR_NAME),
             uninstall_key_parent: format!(r"{reg_root}\Uninstall"),
             temp_dir: root.join("Temp"),
         }
@@ -121,7 +121,7 @@ impl Env {
             reg_root: RegRoot::Hkcu,
             programs_dir: m.join("Programs"),
             start_menu_dir: m.join("StartMenu").join("Programs"),
-            data_dir: m.join("Data").join(PRODUCT_NAME),
+            data_dir: m.join("Data").join(DATA_DIR_NAME),
             uninstall_key_parent: format!(r"{reg_root}\Machine\Uninstall"),
             temp_dir: m.join("Temp"),
         }
@@ -389,8 +389,12 @@ mod tests {
         assert!(env.programs_dir.is_absolute());
         assert!(env.programs_dir.parent().is_some_and(|p| p.is_dir()));
         assert!(env.start_menu_dir.is_absolute() && env.start_menu_dir.is_dir());
-        // data_dir 是 LocalAppData\Dew，不一定已經建立，所以檢查它的上層。
+        // data_dir 是 LocalAppData\Installer Cache，不一定已經建立，所以檢查它的上層。
         assert!(env.data_dir.is_absolute());
+        assert_eq!(
+            env.data_dir.file_name(),
+            Some(std::ffi::OsStr::new(DATA_DIR_NAME))
+        );
         assert!(env.data_dir.parent().is_some_and(|p| p.is_dir()));
     }
 
@@ -402,8 +406,12 @@ mod tests {
         assert_eq!(env.run_scope(), RunScope::Machine);
         assert!(env.programs_dir.is_absolute() && env.programs_dir.is_dir());
         assert!(env.start_menu_dir.is_absolute() && env.start_menu_dir.is_dir());
-        // data_dir 是 Common Files\Dew，不一定已經建立，所以檢查它的上層。
+        // data_dir 是 Common Files\Installer Cache，不一定已經建立，所以檢查它的上層。
         assert!(env.data_dir.is_absolute());
+        assert_eq!(
+            env.data_dir.file_name(),
+            Some(std::ffi::OsStr::new(DATA_DIR_NAME))
+        );
         assert!(env.data_dir.parent().is_some_and(|p| p.is_dir()));
     }
 

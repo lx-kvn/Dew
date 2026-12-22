@@ -3,7 +3,7 @@
 //! 014 量到：正在跑的 exe 在 Windows 11 上怎麼刪都不行，所以照 Inno Setup 的做法：
 //!
 //! 1. 原檔（解除安裝資料夾裡的 `uninstall.exe`）把自己複製到
-//!    `<temp_dir>\Dew-<32 hex>\uninstall.exe`，啟動那份，自己結束（[`hand_off`]）。
+//!    `<temp_dir>\Uninstall-<32 hex>\uninstall.exe`（ADR-0016），啟動那份，自己結束（[`hand_off`]）。
 //! 2. 暫存那份等原檔的行程結束（[`wait_for_parent`]），由呼叫的人跑 013 的 `uninstall`。
 //!    原檔這時沒在跑，照一般檔案刪。
 //! 3. 暫存那份刪不掉自己，留著；之後任何一支 Dew 程式啟動時清掉（[`sweep`]）。
@@ -38,7 +38,7 @@ use windows::core::{PCWSTR, PWSTR};
 
 use crate::env::Env;
 use crate::ops::remove::{final_path, mark_delete};
-use crate::product::PRODUCT_NAME;
+use crate::product::UNINSTALL_COPY_PREFIX;
 
 #[cfg(test)]
 mod tests;
@@ -95,12 +95,11 @@ pub struct HandOff {
     pub pid: u32,
 }
 
-/// 名字是不是 `Dew-` 加 32 個小寫十六進位。
+/// 名字是不是 `Uninstall-` 加 32 個小寫十六進位。
 fn is_copy_dir_name(name: &OsStr) -> bool {
     let Some(rest) = name
         .to_str()
-        .and_then(|s| s.strip_prefix(PRODUCT_NAME))
-        .and_then(|s| s.strip_prefix('-'))
+        .and_then(|s| s.strip_prefix(UNINSTALL_COPY_PREFIX))
     else {
         return false;
     };
@@ -170,7 +169,7 @@ pub fn hand_off(
     }
     fs::create_dir_all(&env.temp_dir).map_err(SelfDeleteError::Prepare)?;
     let hex = random_hex().map_err(SelfDeleteError::Prepare)?;
-    let dir = env.temp_dir.join(format!("{PRODUCT_NAME}-{hex}"));
+    let dir = env.temp_dir.join(format!("{UNINSTALL_COPY_PREFIX}{hex}"));
     // create_dir：已經存在就失敗，不會用到別人放的資料夾。
     fs::create_dir(&dir).map_err(SelfDeleteError::Prepare)?;
     let copy = dir.join(COPY_NAME);
@@ -303,7 +302,7 @@ fn eq_ignore_ascii_case(a: &[u16], b: &[u16]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| low(*x) == low(*y))
 }
 
-/// 暫存那份這邊：`exe` 是不是剛好是 `<env.temp_dir>\Dew-<32 hex>\uninstall.exe`。
+/// 暫存那份這邊：`exe` 是不是剛好是 `<env.temp_dir>\Uninstall-<32 hex>\uninstall.exe`。
 /// 看到 [`ARG_FROM`] 時一定要先過這關，不然有人可以叫解除安裝資料夾裡的原檔自己拆自己。
 pub fn is_handed_off_copy(env: &Env, exe: &Path) -> bool {
     let named_ok = exe

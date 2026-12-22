@@ -205,10 +205,10 @@ fn 裝好再拆_全部不見_暫存資料夾可清() {
     assert!(!hkcu_key_exists(&f.uninstall_key()), "機碼還在");
     assert!(f.shortcuts().is_empty(), "捷徑還在");
 
-    // 暫存那份刪不掉自己：留下一個 Dew-… 資料夾。
+    // 暫存那份刪不掉自己：留下一個 Uninstall-… 資料夾。
     let left = temp_entries(&f.t);
     assert_eq!(left.len(), 1, "暫存資料夾：{left:?}");
-    assert!(left[0].starts_with("Dew-"), "{left:?}");
+    assert!(left[0].starts_with("Uninstall-"), "{left:?}");
 
     // 再跑一支 Dew 程式（空殼自己，會因為沒有身分結束碼 2，但啟動時會先清殘留）。
     // 暫存那份的行程可能還沒完全結束，重試幾次。

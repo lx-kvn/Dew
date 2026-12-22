@@ -1,12 +1,14 @@
 //! 倒回：依照日誌倒著還原一次沒完成的安裝，再收掉這次留下的痕跡（ADR-0007、ADR-0013 第 3 點）。
 //! 安裝失敗時的回滾，與下次開啟安裝檔時收拾上一次，都呼叫這裡。
-//! 未完成標記不在這裡刪，由呼叫的人在 `rewind` 成功之後刪。
+//! 未完成標記放在解除安裝資料夾裡（ADR-0016），所以 `Target::Whole` 會在刪解除安裝資料夾之前先刪標記。
+//! `Target::Last` 不刪標記，由呼叫的人處理。
 
 use std::fs;
 use std::io;
 use std::path::Path;
 
 use crate::journal::{self, Run, RunBegin};
+use crate::pending;
 use crate::roots::{AllowedRoots, Reject};
 use crate::undo::{
     Mode, Outcome, Report, remove_install_dir_if_ours, remove_uninstall_dir_if_empty, undo,
@@ -14,7 +16,8 @@ use crate::undo::{
 
 /// 要倒回的範圍。
 pub(super) enum Target<'a> {
-    /// 全新安裝：倒著還原 `runs` 全部的段，刪日誌，安裝目錄是這次建的就刪，解除安裝資料夾空了就刪。
+    /// 全新安裝：倒著還原 `runs` 全部的段，刪日誌，安裝目錄是這次建的就刪，
+    /// 再刪未完成標記，最後解除安裝資料夾空了就刪。
     /// `runs` 可以是空的（日誌還沒寫）。`begin` 決定安裝目錄要不要刪。
     Whole {
         runs: &'a [Run],
@@ -36,6 +39,8 @@ pub(super) enum Stop {
     RemoveJournal(io::Error),
     /// 刪安裝目錄有問題（`Outcome::is_problem` 是 `true`）。
     InstallDir(Outcome),
+    /// 刪未完成標記失敗。
+    RemoveMarker(io::Error),
     /// 解除安裝資料夾刪不掉，內容是 `drop_uninstall_dir` 的訊息。
     UninstallDir(String),
     /// 寫 `abort` 失敗。
@@ -51,7 +56,7 @@ pub(super) struct Failed {
 
 /// 倒回。成功時回傳倒著還原的結果。
 ///
-/// 任何一步失敗就立刻回傳，後面的步驟都不做。這裡不寫任何記錄訊息，也不刪未完成標記。
+/// 任何一步失敗就立刻回傳，後面的步驟都不做。這裡不寫任何記錄訊息。`Target::Whole` 會刪未完成標記，`Target::Last` 不刪。
 pub(super) fn rewind(
     journal_path: &Path,
     roots: &AllowedRoots,
@@ -85,6 +90,12 @@ pub(super) fn rewind(
                 return Err(Failed {
                     report,
                     stop: Stop::InstallDir(dir),
+                });
+            }
+            if let Err(e) = pending::remove_in(&roots.uninstall_dir()) {
+                return Err(Failed {
+                    report,
+                    stop: Stop::RemoveMarker(e),
                 });
             }
             if let Err(note) = drop_uninstall_dir(roots) {

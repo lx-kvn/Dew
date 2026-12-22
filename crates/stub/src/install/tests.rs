@@ -206,10 +206,19 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Option<(u64, u32)>>)
     for e in fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
         let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
-        // 本程式自己的資料夾：未完成標記另外檢查；`Data`、`Data\Dew`、`Data\Dew\Uninstall`
-        // 這幾層是本程式自己的，留著沒關係，只看裡面（解除安裝資料夾）。
-        let own = ["Data", r"Data\Dew", r"Data\Dew\Uninstall"];
-        if rel == r"Data\Dew\pending" {
+        // 本程式自己的資料夾：`Data`、`Data\Installer Cache` 這兩層是本程式自己的，
+        // 留著沒關係，只看裡面（解除安裝資料夾）。未完成標記在解除安裝資料夾直接底下，
+        // 由各測試另外檢查，這裡跳過。
+        let own = ["Data", r"Data\Installer Cache"];
+        let is_marker = p.file_name().is_some_and(|n| n == pending::FILE_NAME)
+            && p.parent()
+                .and_then(Path::parent)
+                .and_then(|g| g.strip_prefix(root).ok())
+                .is_some_and(|g| {
+                    g == Path::new(r"Data\Installer Cache")
+                        || g == Path::new(r"Machine\Data\Installer Cache")
+                });
+        if is_marker {
             continue;
         }
         if own.contains(&rel.as_str()) {
@@ -727,10 +736,11 @@ fn 標記壞掉_回傳錯誤_不動任何東西() {
         Vec::new(),
     ] {
         let s = Setup::new();
-        let before = look(&s);
         let path = pending::marker_path(&s.t.env, APP_ID).unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, &content).unwrap();
+        // 標記在解除安裝資料夾裡，資料夾要先建好才寫得進去，所以寫完標記才記錄環境的樣子。
+        let before = look(&s);
         let err = s.plain().unwrap_err();
         assert!(matches!(err, InstallError::PendingCorrupt(_)), "{err:?}");
         assert_eq!(fs::read(&path).unwrap(), content, "標記不該被動");
@@ -741,11 +751,12 @@ fn 標記壞掉_回傳錯誤_不動任何東西() {
 #[test]
 fn 標記太大_回傳錯誤_不動任何東西() {
     let s = Setup::new();
-    let before = look(&s);
     let path = pending::marker_path(&s.t.env, APP_ID).unwrap();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let size = (1u64 << 20) + 1;
     fs::write(&path, vec![b' '; size as usize]).unwrap();
+    // 標記在解除安裝資料夾裡，所以寫完標記才記錄環境的樣子。
+    let before = look(&s);
     let err = s.plain().unwrap_err();
     assert!(matches!(err, InstallError::PendingCorrupt(_)), "{err:?}");
     assert_eq!(fs::metadata(&path).unwrap().len(), size, "標記不該被動");
@@ -755,7 +766,6 @@ fn 標記太大_回傳錯誤_不動任何東西() {
 #[test]
 fn 標記的日誌路徑跟安裝資料夾對不起來_不動() {
     let s = Setup::new();
-    let before = look(&s);
     let other = s.t.root.join("elsewhere.jsonl");
     let marker = Marker {
         schema: pending::SCHEMA,
@@ -765,6 +775,8 @@ fn 標記的日誌路徑跟安裝資料夾對不起來_不動() {
         journal: other,
     };
     pending::write(&s.t.env, APP_ID, &marker).unwrap();
+    // 標記在解除安裝資料夾裡，所以寫完標記才記錄環境的樣子。
+    let before = look(&s);
     let err = s.plain().unwrap_err();
     assert!(matches!(err, InstallError::PendingCorrupt(_)), "{err:?}");
     assert!(s.marker());
@@ -774,7 +786,6 @@ fn 標記的日誌路徑跟安裝資料夾對不起來_不動() {
 #[test]
 fn 標記指到不被允許的位置_不動() {
     let s = Setup::new();
-    let before = look(&s);
     let bad = PathBuf::from(r"C:\Windows");
     let marker = Marker {
         schema: pending::SCHEMA,
@@ -784,6 +795,8 @@ fn 標記指到不被允許的位置_不動() {
         journal: bad.join(journal::FILE_NAME),
     };
     pending::write(&s.t.env, APP_ID, &marker).unwrap();
+    // 標記在解除安裝資料夾裡，所以寫完標記才記錄環境的樣子。
+    let before = look(&s);
     let err = s.plain().unwrap_err();
     assert!(matches!(err, InstallError::Roots(_)), "{err:?}");
     assert!(s.marker());
@@ -1032,7 +1045,6 @@ fn 解除安裝資料夾裡有沒_commit_的日誌_機碼不在_算裝過_不動
 fn 標記的日誌指到舊位置_安裝目錄裡_不動() {
     let s = Setup::new();
     fs::create_dir_all(&s.dir).unwrap();
-    let before = look(&s);
     let marker = Marker {
         schema: pending::SCHEMA,
         run: None,
@@ -1041,6 +1053,8 @@ fn 標記的日誌指到舊位置_安裝目錄裡_不動() {
         journal: s.dir.join(journal::FILE_NAME),
     };
     pending::write(&s.t.env, APP_ID, &marker).unwrap();
+    // 標記在解除安裝資料夾裡，所以寫完標記才記錄環境的樣子。
+    let before = look(&s);
     let err = s.plain().unwrap_err();
     assert!(matches!(err, InstallError::PendingCorrupt(_)), "{err:?}");
     assert!(s.marker());
@@ -3509,4 +3523,46 @@ fn 整台電腦的測試環境裝得起來也拆得掉() {
     assert!(!s.udir().exists());
     assert!(!user.programs_dir.exists());
     assert!(!user.data_dir.exists());
+}
+
+#[test]
+fn 回滾_解除安裝資料夾和標記都刪掉() {
+    let s = Setup::new();
+    let hooks = Hooks {
+        fail_point: Some("after_files"),
+        ..Hooks::default()
+    };
+    let e = s.go(&hooks).unwrap_err();
+    assert!(matches!(e, InstallError::RolledBack { .. }), "{e:?}");
+    assert!(!s.udir().exists(), "解除安裝資料夾還在");
+    assert!(!pending::exists(s.env(), APP_ID), "未完成標記還在");
+}
+
+#[test]
+fn 只剩標記_下次安裝收乾淨() {
+    let s = Setup::new();
+    fs::create_dir_all(s.udir()).unwrap();
+    let marker = pending::Marker {
+        schema: pending::SCHEMA,
+        run: None,
+        scope: s.env().run_scope(),
+        install_dir: s.dir.clone(),
+        journal: s.udir().join(journal::FILE_NAME),
+    };
+    pending::write(s.env(), APP_ID, &marker).unwrap();
+    assert!(s.udir().join(pending::FILE_NAME).exists());
+    s.plain().unwrap();
+    assert!(!s.udir().join(pending::FILE_NAME).exists());
+    assert!(!s.marker());
+}
+
+#[test]
+fn 空的解除安裝資料夾_當成沒裝過() {
+    let s = Setup::new();
+    fs::create_dir_all(s.udir()).unwrap();
+    let c = check(s.env(), &s.exe).unwrap();
+    assert!(c.installed.is_none());
+    assert!(!c.previous_unfinished);
+    assert!(!c.uninstall_unfinished);
+    s.plain().unwrap();
 }

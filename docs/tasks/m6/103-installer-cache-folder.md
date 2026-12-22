@@ -1,6 +1,6 @@
 # 103：本程式自己的資料夾改名為「Installer Cache」，每個程式各有一個資料夾
 
-- 狀態：待做
+- 狀態：完成（commit 訊息開頭為「feat(stub)!: 本程式自己的資料夾改名為 Installer Cache」）
 - 危險區：是（`roots.rs`、`pending.rs`、`install.rs`、`install/rewind.rs`、`uninstall.rs`、`self_delete.rs`）
 - 建議模型：Sonnet
 - 審查：Opus
@@ -211,3 +211,12 @@ cargo test --locked -p stub -- --test-threads=1
 - 「`pending::write` 建立了資料夾，但標記還沒寫入」時原本怎麼處理。
 - 修改了哪些測試的預期結果。只改路徑的不用列。
 - 單子沒有寫到、自行判斷的每一個地方。
+
+## 實作時的調整
+
+- `make_dirs` 原本只接受空的解除安裝資料夾。未完成標記搬進這個資料夾之後，第 1 步寫入標記時就會建立資料夾並放入 `pending.json`，所以每一次安裝都會失敗。實作改為資料夾裡只有 `pending.json` 時也可以沿用，有其他檔案時仍然擋下。這一項單子沒有寫到，Opus 審查後同意。
+- 標記暫存檔的檔名從 `<App ID>.json.tmp` 改為 `pending.json.tmp`。
+- 五個「標記有問題時不動任何東西」的測試，原本在寫入標記之前記錄環境的樣子。標記所在的資料夾現在會出現在記錄裡，所以這五個測試改為寫入標記之後才記錄。預期結果沒有改變。
+- `install/tests.rs` 的 `walk` 也跳過整台電腦測試環境 `Machine\Data\Installer Cache` 底下的標記。
+- 四個檢查都通過。stub 的測試是 426 個加上整合測試 61 個，跑完後沒有留下測試機碼和暫存資料夾。
+

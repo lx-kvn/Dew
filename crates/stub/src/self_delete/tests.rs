@@ -28,7 +28,7 @@ fn temp(t: &TestEnv) -> PathBuf {
 }
 
 fn copy_dir(t: &TestEnv, hex: &str) -> PathBuf {
-    let d = temp(t).join(format!("Dew-{hex}"));
+    let d = temp(t).join(format!("Uninstall-{hex}"));
     fs::create_dir(&d).unwrap();
     d
 }
@@ -47,20 +47,21 @@ fn junction(link: &Path, target: &Path) {
 
 #[test]
 fn 名字規則() {
-    for ok in [format!("Dew-{HEX_A}"), format!("Dew-{HEX_B}")] {
+    for ok in [format!("Uninstall-{HEX_A}"), format!("Uninstall-{HEX_B}")] {
         assert!(is_copy_dir_name(OsStr::new(&ok)), "{ok}");
     }
     for bad in [
-        format!("Dew-{}", HEX_A.to_uppercase()),
-        format!("dew-{HEX_A}"),
-        format!("Dew-{}", &HEX_A[1..]),
-        format!("Dew-{HEX_A}0"),
-        format!("Dew-{HEX_A}.tmp"),
+        format!("Uninstall-{}", HEX_A.to_uppercase()),
+        format!("uninstall-{HEX_A}"),
+        format!("Uninstall-{}", &HEX_A[1..]),
+        format!("Uninstall-{HEX_A}0"),
+        format!("Uninstall-{HEX_A}.tmp"),
         format!("DewTest-{HEX_A}"),
         format!("Foo-{HEX_A}"),
-        format!("Dew{HEX_A}"),
-        format!("Dew-{}g", &HEX_A[1..]),
-        "Dew-".to_string(),
+        format!("Dew-{HEX_A}"),
+        format!("Uninstall{HEX_A}"),
+        format!("Uninstall-{}g", &HEX_A[1..]),
+        "Uninstall-".to_string(),
     ] {
         assert!(!is_copy_dir_name(OsStr::new(&bad)), "{bad}");
     }
@@ -88,10 +89,10 @@ fn 清殘留_名字不對的不碰_連提都不提() {
     let t = TestEnv::new();
     let base = temp(&t);
     let names = [
-        format!("Dew-{}", HEX_A.to_uppercase()),
+        format!("Uninstall-{}", HEX_A.to_uppercase()),
         format!("DewTest-{HEX_A}"),
-        format!("Dew-{HEX_A}x"),
-        "Dew-abc".to_string(),
+        format!("Uninstall-{HEX_A}x"),
+        "Uninstall-abc".to_string(),
         "Other".to_string(),
     ];
     for n in &names {
@@ -129,7 +130,7 @@ fn 清殘留_裡面有別的東西就整個不碰() {
 #[test]
 fn 清殘留_名字像的不是資料夾_跳過() {
     let t = TestEnv::new();
-    let f = temp(&t).join(format!("Dew-{HEX_A}"));
+    let f = temp(&t).join(format!("Uninstall-{HEX_A}"));
     fs::write(&f, b"x").unwrap();
     let rep = sweep(&t.env, Path::new(NOT_A_COPY));
     assert!(rep.removed.is_empty());
@@ -143,7 +144,7 @@ fn 清殘留_junction_拒絕_外面的東西還在() {
     let outside = t.root.join("outside");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join(COPY_NAME), b"keep").unwrap();
-    let link = temp(&t).join(format!("Dew-{HEX_A}"));
+    let link = temp(&t).join(format!("Uninstall-{HEX_A}"));
     junction(&link, &outside);
 
     let rep = sweep(&t.env, Path::new(NOT_A_COPY));
@@ -220,7 +221,7 @@ fn 是不是暫存那份() {
     assert!(!is_handed_off_copy(&t.env, &un.join(COPY_NAME)));
     // temp_dir 本身、多一層、名字不對、檔名不對
     assert!(!is_handed_off_copy(&t.env, &t.env.temp_dir.join(COPY_NAME)));
-    let deeper = a.join(format!("Dew-{HEX_B}"));
+    let deeper = a.join(format!("Uninstall-{HEX_B}"));
     fs::create_dir(&deeper).unwrap();
     assert!(!is_handed_off_copy(&t.env, &deeper.join(COPY_NAME)));
     let bad = temp(&t).join(format!("DewTest-{HEX_A}"));
@@ -228,7 +229,7 @@ fn 是不是暫存那份() {
     assert!(!is_handed_off_copy(&t.env, &bad.join(COPY_NAME)));
     assert!(!is_handed_off_copy(&t.env, &a.join("setup.exe")));
     // 名字對、但上層是別的 temp
-    let other = t.root.join("OtherTemp").join(format!("Dew-{HEX_A}"));
+    let other = t.root.join("OtherTemp").join(format!("Uninstall-{HEX_A}"));
     fs::create_dir_all(&other).unwrap();
     assert!(!is_handed_off_copy(&t.env, &other.join(COPY_NAME)));
 }
@@ -250,7 +251,7 @@ fn split(cmd: &[u16]) -> Vec<OsString> {
 #[test]
 fn 命令列拆得回原樣() {
     let args: Vec<OsString> = [
-        r"C:\Users\x\AppData\Local\Dew\Uninstall\abc\uninstall-journal.jsonl",
+        r"C:\Users\x\AppData\Local\Installer Cache\abc\uninstall-journal.jsonl",
         r"C:\有 空白\資料夾\",
         r"C:\結尾兩個\\",
         r#"有"引號"的"#,
@@ -261,7 +262,7 @@ fn 命令列拆得回原樣() {
     .iter()
     .map(OsString::from)
     .collect();
-    let program = OsStr::new(r"C:\Users\x\AppData\Local\Temp\Dew-abc\uninstall.exe");
+    let program = OsStr::new(r"C:\Users\x\AppData\Local\Temp\Uninstall-abc\uninstall.exe");
     let got = split(&command_line(program, &args));
     assert_eq!(got[0], program);
     assert_eq!(&got[1..], &args[..]);
