@@ -45,7 +45,7 @@ ADR-0006 決定 M1 只裝給目前使用者，最終要支援裝給整台電腦�
 | 安裝目錄的預設上層 | `FOLDERID_UserProgramFiles`（`%LOCALAPPDATA%\Programs`） | `FOLDERID_ProgramFiles`（`%ProgramFiles%`） |
 | 開始功能表捷徑 | `FOLDERID_Programs` | `FOLDERID_CommonPrograms` |
 | 解除安裝資訊 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall` | `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall`，一律以 `KEY_WOW64_64KEY` 開啟 |
-| 本程式自己的資料夾（`data_dir`） | `FOLDERID_LocalAppData\Dew` | `FOLDERID_ProgramFilesCommon\Dew`（`%ProgramFiles%\Common Files\Dew`） |
+| 本程式自己的資料夾（`data_dir`，2026-12-22 改名為 `Installer Cache`，這一列和下面兩列以 ADR-0016 為準） | `FOLDERID_LocalAppData\Dew` | `FOLDERID_ProgramFilesCommon\Dew`（`%ProgramFiles%\Common Files\Dew`） |
 | 解除安裝資料夾 | `<data_dir>\Uninstall\<App ID>` | 同左 |
 | 未完成標記 | `<data_dir>\pending\<App ID>` | 同左 |
 

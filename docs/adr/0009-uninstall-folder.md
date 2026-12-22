@@ -15,7 +15,7 @@ ADR-0001 讓 `uninstall.exe` 和日誌（ADR-0002）都放在安裝目錄最上�
 
 ## 決定
 
-1. **解除安裝資料夾**：`<data_dir>\Uninstall\<App ID>\`，正式環境是 `%LOCALAPPDATA%\Dew\Uninstall\<App ID>\`（`Dew` 從 `product.rs` 拿；整台電腦範圍之後另訂，見 ADR-0006）。裡面只放兩個檔案：
+1. **解除安裝資料夾**：`<data_dir>\Uninstall\<App ID>\`，正式環境是 `%LOCALAPPDATA%\Dew\Uninstall\<App ID>\`（`Dew` 從 `product.rs` 拿；整台電腦範圍之後另訂，見 ADR-0006）（2026-12-22 改為 `<data_dir>\<App ID>\`，`data_dir` 改名為 `Installer Cache`，見 ADR-0016）。裡面只放兩個檔案：
    - `uninstall.exe`（空殼段，ADR-0001 第 3 點的內容不變，只是位置變了）
    - `uninstall-journal.jsonl`（日誌）
    - 2026-12-13 補（任務單 026）：打包時有放圖示的話，多一個 `icon.png`（記日誌，跟 `uninstall.exe` 一樣是直接底下的檔案），給解除安裝畫面用
