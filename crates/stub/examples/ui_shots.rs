@@ -293,6 +293,10 @@ fn main() -> ExitCode {
             Scene::Initial,
         ),
         ("44-blocked-both", &blocked_both, Scene::Initial),
+        ("45-scope-off-hover", &scope_off, Scene::ScopeHover),
+        ("46-scope-off-pressed", &scope_off, Scene::ScopePressed),
+        ("47-scope-on-hover", &scope_on, Scene::ScopeHover),
+        ("48-scope-on-pressed", &scope_on, Scene::ScopePressed),
     ];
 
     let shooter = match Shooter::new() {

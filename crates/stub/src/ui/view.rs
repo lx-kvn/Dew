@@ -286,6 +286,17 @@ fn btn(label: &str, act: Act, primary: bool) -> Btn {
     }
 }
 
+/// 兩個顏色之間以 `t` 線性混合，`t` 先夾在 0 到 1 之間。
+fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
+    let t = t.clamp(0.0, 1.0);
+    D2D1_COLOR_F {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
 /// 倒數前檢查的結果放的地方：（第幾次倒數，開著的程式名稱）。檢查的執行緒放好才送訊息。
 pub type InUseSlot = Arc<Mutex<Option<(u32, Vec<String>)>>>;
 
@@ -320,6 +331,10 @@ pub struct App {
     pub mode: Mode,
     pub hover: Hit,
     pub pressed: Option<Hit>,
+    /// 滑鼠在勾選框上的程度，0 是不在上面，1 是在上面。
+    scope_hot: Spring,
+    /// 勾選框被按住的程度，0 是沒按，1 是按住。
+    scope_down: Spring,
     /// 用 Tab 移到的按鈕；用滑鼠就清掉（焦點框只在用鍵盤時出現）
     focus: Option<usize>,
     pub tracking: bool,
@@ -368,6 +383,8 @@ impl App {
             mode,
             hover: Hit::None,
             pressed: None,
+            scope_hot: Spring::new(0.0, 0.15, 1.0),
+            scope_down: Spring::new(0.0, 0.15, 1.0),
             focus: None,
             tracking: false,
             last_tick: Instant::now(),
@@ -407,6 +424,7 @@ impl App {
         self.fade.target = 1.0;
         self.hover = Hit::None;
         self.pressed = None;
+        self.update_scope_targets();
         self.focus = None;
     }
 
@@ -710,6 +728,7 @@ impl App {
         self.fade.settle();
         self.hover = Hit::None;
         self.pressed = None;
+        self.update_scope_targets();
         self.page = Page::Info(self.info_for(outcome));
     }
 
@@ -720,6 +739,7 @@ impl App {
         self.fade.settle();
         self.hover = Hit::None;
         self.pressed = None;
+        self.update_scope_targets();
         self.page = Page::Info(self.conflict_info());
     }
 
@@ -785,10 +805,30 @@ impl App {
         self.tab();
     }
 
+    /// 截圖用：滑鼠在勾選框上。
+    pub fn shot_scope_hover(&mut self) {
+        self.hover = Hit::Scope;
+        self.update_scope_targets();
+        self.scope_hot.settle();
+        self.scope_down.settle();
+    }
+
+    /// 截圖用：滑鼠在勾選框上並按住。
+    pub fn shot_scope_pressed(&mut self) {
+        self.hover = Hit::Scope;
+        self.pressed = Some(Hit::Scope);
+        self.update_scope_targets();
+        self.scope_hot.settle();
+        self.scope_down.settle();
+    }
+
     // ---------- 動畫 ----------
 
     pub fn animating(&self) -> bool {
         if self.prev.is_some() {
+            return true;
+        }
+        if !self.scope_hot.at_rest(0.002) || !self.scope_down.at_rest(0.002) {
             return true;
         }
         match &self.page {
@@ -841,6 +881,9 @@ impl App {
                 self.prev = None;
             }
         }
+
+        self.scope_hot.run(dt, 0.002, instant);
+        self.scope_down.run(dt, 0.002, instant);
 
         let mut finish: Option<Outcome> = None;
         let mut start = false;
@@ -1131,6 +1174,7 @@ impl App {
         self.focus = None;
         self.hover = Hit::None;
         self.pressed = None;
+        self.update_scope_targets();
         self.last_tick = Instant::now();
     }
 
@@ -1183,6 +1227,24 @@ impl App {
             std::mem::swap(&mut s.conflict, &mut other.conflict);
         }
         self.actions.push(Action::SetScope(machine));
+        self.update_scope_targets();
+    }
+
+    /// 依目前狀態設定勾選框兩個彈簧的目標值。
+    fn update_scope_targets(&mut self) {
+        let was_animating = self.animating();
+        let hot = self.scope_ready() && self.hover == Hit::Scope;
+        let down = hot && self.pressed == Some(Hit::Scope);
+        let hot_target = if hot { 1.0 } else { 0.0 };
+        let down_target = if down { 1.0 } else { 0.0 };
+        let changed = self.scope_hot.target != hot_target || self.scope_down.target != down_target;
+        self.scope_hot.target = hot_target;
+        self.scope_down.target = down_target;
+        // 畫面睡著時 last_tick 是舊的，要把時間重設，避免第一格的時間太長。
+        // 正在動畫時不能重設，否則會把經過的時間吃掉，進行中的動畫和解除安裝倒數會停住。
+        if !was_animating && changed {
+            self.last_tick = Instant::now();
+        }
     }
 
     // ---------- 輸入 ----------
@@ -1265,6 +1327,7 @@ impl App {
             self.last_tick = Instant::now();
             return true;
         }
+        self.update_scope_targets();
         false
     }
 
@@ -1316,6 +1379,7 @@ impl App {
     /// 放開滑鼠（或滑鼠被搶走）。
     pub fn mouse_up(&mut self, x: f32, y: f32, cancelled: bool) {
         let pressed = self.pressed.take();
+        self.update_scope_targets();
         let mut absorb = None;
         if let Page::Drag(d) = &mut self.page
             && d.phase == Phase::Dragging
@@ -1468,9 +1532,13 @@ impl App {
         if let Page::Drag(d) = &mut self.page
             && matches!(d.phase, Phase::Idle | Phase::Returning)
         {
-            d.path.target = if h == Hit::Target { 1.0 } else { 0.0 };
-            self.last_tick = Instant::now();
+            let target = if h == Hit::Target { 1.0 } else { 0.0 };
+            if d.path.target != target {
+                d.path.target = target;
+                self.last_tick = Instant::now();
+            }
         }
+        self.update_scope_targets();
     }
 
     pub fn mouse_leave(&mut self) {
@@ -1883,7 +1951,8 @@ impl App {
         }
         let dim = if sc.enabled { 1.0 } else { 0.45 };
         let a = base * dim;
-        let hot = sc.enabled && self.hover == Hit::Scope;
+        let h = self.scope_hot.x.clamp(0.0, 1.0);
+        let p = self.scope_down.x.clamp(0.0, 1.0);
         let l = self.scope_rect().left + 6.0;
         let rr = D2D1_ROUNDED_RECT {
             rect: rect(l, OPT_Y - 8.0, l + 16.0, OPT_Y + 8.0),
@@ -1893,23 +1962,31 @@ impl App {
         // SAFETY: 一般 Direct2D 呼叫
         unsafe {
             if sc.machine {
-                let fill = if hot { t.accent_hover } else { t.accent };
+                // 深色模式的 accent 和 accent_hover 兩種藍色太接近，滑鼠移上去時看不出變化。
+                // 因此深色模式改成往白色混合，讓滑鼠移上去時變亮，按住時再變暗。
+                let hot_fill = if self.dark {
+                    mix(t.accent, rgba(0xffffff, 1.0), 0.20 * h)
+                } else {
+                    mix(t.accent, t.accent_hover, h)
+                };
+                let fill = mix(hot_fill, rgba(0x000000, 1.0), 0.18 * p);
                 g.rt.FillRoundedRectangle(&rr, g.color(fill, a));
                 let w = g.color(rgba(0xffffff, 1.0), a);
-                let p = |x: f32, y: f32| Vector2 {
+                let pt = |x: f32, y: f32| Vector2 {
                     X: l + x,
                     Y: OPT_Y + y,
                 };
-                g.rt.DrawLine(p(4.0, 0.5), p(7.0, 3.5), w, 2.0, &g.round);
-                g.rt.DrawLine(p(7.0, 3.5), p(12.0, -3.5), w, 2.0, &g.round);
+                g.rt.DrawLine(pt(4.0, 0.5), pt(7.0, 3.5), w, 2.0, &g.round);
+                g.rt.DrawLine(pt(7.0, 3.5), pt(12.0, -3.5), w, 2.0, &g.round);
             } else {
-                g.rt.FillRoundedRectangle(&rr, g.color(t.box_bg, a));
+                let fill = mix(t.box_bg, t.accent, 0.10 * h + 0.10 * p);
+                g.rt.FillRoundedRectangle(&rr, g.color(fill, a));
                 let inset = D2D1_ROUNDED_RECT {
                     rect: rect(l + 0.5, OPT_Y - 7.5, l + 15.5, OPT_Y + 7.5),
                     radiusX: 3.5,
                     radiusY: 3.5,
                 };
-                let border = if hot { t.sub } else { t.tertiary };
+                let border = mix(t.tertiary, t.accent, h);
                 g.rt.DrawRoundedRectangle(&inset, g.color(border, a), 1.2, None);
             }
             if let Some(s) = &g.shield {
@@ -3220,6 +3297,91 @@ mod grace_tests {
             r.top
         );
         assert!(r.bottom + 33.0 <= H, "bottom = {}", r.bottom);
+    }
+
+    #[test]
+    fn 勾選框_滑鼠移上去時目標是一() {
+        let mut a = app_scope(switchable(false, "C:\\Program Files\\Haze", None));
+        let (x, y) = scope_center(&a);
+        a.mouse_move(x, y);
+        assert_eq!(a.scope_hot.target, 1.0);
+        assert_eq!(a.scope_down.target, 0.0);
+    }
+
+    #[test]
+    fn 勾選框_按住時兩個目標都是一() {
+        let mut a = app_scope(switchable(false, "C:\\Program Files\\Haze", None));
+        let (x, y) = scope_center(&a);
+        a.mouse_move(x, y);
+        a.mouse_down(x, y);
+        assert_eq!(a.scope_hot.target, 1.0);
+        assert_eq!(a.scope_down.target, 1.0);
+    }
+
+    #[test]
+    fn 勾選框_移開後目標回到零() {
+        let mut a = app_scope(switchable(false, "C:\\Program Files\\Haze", None));
+        let (x, y) = scope_center(&a);
+        a.mouse_move(x, y);
+        a.mouse_leave();
+        assert_eq!(a.scope_hot.target, 0.0);
+        assert_eq!(a.scope_down.target, 0.0);
+    }
+
+    #[test]
+    fn 勾選框_灰色時沒有變化() {
+        let mut a = app_scope(ScopeOption {
+            machine: true,
+            enabled: false,
+            other: None,
+        });
+        let (x, y) = scope_center(&a);
+        a.mouse_move(x, y);
+        a.mouse_down(x, y);
+        assert_eq!(a.scope_hot.target, 0.0);
+        assert_eq!(a.scope_down.target, 0.0);
+    }
+
+    #[test]
+    fn 勾選框_滑鼠移上去時要畫動畫() {
+        let mut a = app_scope(switchable(false, "C:\\Program Files\\Haze", None));
+        let (x, y) = scope_center(&a);
+        a.mouse_move(x, y);
+        assert!(a.animating());
+    }
+
+    #[test]
+    fn 勾選框_動畫中移動滑鼠不重設時間() {
+        let mut a = app_scope(switchable(false, "C:\\Program Files\\Haze", None));
+        a.last_tick = Instant::now() - std::time::Duration::from_millis(50);
+        a.scope_hot.target = 1.0;
+        a.scope_hot.x = 0.0;
+        let before = a.last_tick;
+        let (x, y) = scope_center(&a);
+        a.mouse_move(x, y);
+        assert_eq!(a.last_tick, before);
+    }
+
+    #[test]
+    fn 顏色_mix_的兩端和中間() {
+        let a = rgba(0x000000, 1.0);
+        let b = rgba(0xffffff, 1.0);
+        let close = |c: D2D1_COLOR_F, want: D2D1_COLOR_F| {
+            (c.r - want.r).abs() < 1e-6
+                && (c.g - want.g).abs() < 1e-6
+                && (c.b - want.b).abs() < 1e-6
+                && (c.a - want.a).abs() < 1e-6
+        };
+        assert!(close(mix(a, b, 0.0), a));
+        assert!(close(mix(a, b, 1.0), b));
+        let half = D2D1_COLOR_F {
+            r: (a.r + b.r) / 2.0,
+            g: (a.g + b.g) / 2.0,
+            b: (a.b + b.b) / 2.0,
+            a: (a.a + b.a) / 2.0,
+        };
+        assert!(close(mix(a, b, 0.5), half));
+        assert!(close(mix(a, b, 2.0), b));
     }
 
     #[test]

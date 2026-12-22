@@ -37,6 +37,10 @@ pub enum Scene {
     ResultKeyboard(Outcome),
     /// 撞名時的頁面（詢問頁，或找不到可用名稱時無法安裝的頁面）
     Conflict,
+    /// 滑鼠在勾選框上
+    ScopeHover,
+    /// 滑鼠在勾選框上並按住
+    ScopePressed,
 }
 
 /// 畫截圖用的工具組。建好之後可以拍很多張。
@@ -107,6 +111,8 @@ impl Shooter {
                 app.shot_focus();
             }
             Scene::Conflict => app.shot_conflict(),
+            Scene::ScopeHover => app.shot_scope_hover(),
+            Scene::ScopePressed => app.shot_scope_pressed(),
         }
         let icons = IconSources::load(&self.wic, &screen.icon);
         let g = Gfx::new(
