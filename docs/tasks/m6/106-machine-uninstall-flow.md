@@ -20,6 +20,7 @@
 - `crates/stub/src/ui/view.rs`
 - `crates/stub/examples/ui_shots.rs`
 - `crates/stub/tests/uninstall_worker.rs`：新增測試。
+- `crates/stub/src/secure.rs`：只改錯誤文字。`check_owner` 和 `dir_exists` 也用在 `_trash`，所以錯誤文字要包含實際的路徑，並把「解除安裝資料夾」改為「資料夾」。
 
 ## 1. 判斷範圍（`main.rs`）
 
@@ -115,6 +116,7 @@ struct MachineUninstall {
 
 - 不在解除安裝畫面預先顯示盾牌圖示。這一點還沒有決定，之後再問使用者。
 - 兩種範圍都安裝了同一個程式時，各自的解除安裝程式只拆自己的範圍，不需要額外處理。
+- `journal` 的路徑以 8.3 短檔名或 `\\?\` 開頭表示時，`uninstall_env` 會選到目前使用者的環境，核心會因為允許的根檢查而停下來，不會刪除任何東西。這個情況不另外處理。
 - 不改 `elevated/`、`uninstall.rs`、`self_delete.rs`、`window.rs`。
 
 ## 測試
