@@ -9,6 +9,7 @@ pub mod pending;
 pub use ::ui::product;
 pub mod role;
 pub mod roots;
+pub mod secure;
 pub mod self_delete;
 pub mod ui;
 pub mod undo;

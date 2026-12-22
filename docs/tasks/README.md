@@ -195,8 +195,8 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [102](m6/102-scope-fixed-when-unfinished.md) | 有上次沒做完的安裝或解除安裝時，範圍固定在那個範圍 | 是 | Sonnet | Opus | 完成 |
 | [103](m6/103-installer-cache-folder.md) | 本程式自己的資料夾改名為「Installer Cache」，每個程式各有一個資料夾 | 是 | Sonnet | Opus | 完成 |
 | [104](m6/104-exp14-machine-self-delete.md) | 實驗 14，確認整台電腦範圍的解除安裝程式能刪除自己 | 否 | Sonnet | Opus＋使用者手測 | 完成 |
-| [105](m6/105-machine-cache-permissions.md) | 整台電腦範圍的解除安裝資料夾自行設定存取權限 | 是 | Sonnet | Opus | 待做 |
-| 106 | 解除安裝程式判斷範圍，整台電腦範圍以權限確認視窗啟動寫檔程式，並新增對應的畫面 | 是 | Sonnet | Opus＋使用者看截圖 | 待寫細 |
+| [105](m6/105-machine-cache-permissions.md) | 整台電腦範圍的解除安裝資料夾自行設定存取權限 | 是 | Sonnet | Opus | 完成 |
+| [106](m6/106-machine-uninstall-flow.md) | 解除安裝程式判斷範圍，整台電腦範圍以權限確認視窗啟動寫檔程式，並新增對應的畫面 | 是 | Sonnet | Opus＋使用者看截圖 | 待做 |
 
 依賴關係如下。090 → 091 → 092。090、091 → 093。090 → 094 → 095。092 以外的單都要在 096 之前完成。096 → 100 → 102。096 → 101。102 → 103 → 104 → 105 → 097 → 106 → 098。092 → 099。
 

@@ -47,6 +47,7 @@ use crate::ops::registry::{self, RegistryWriter};
 use crate::ops::shortcut::{create_shortcut, shortcut_path};
 use crate::pending::{self, Marker, PendingError};
 use crate::roots::{AllowedRoots, Reject, backup_dir_name, uninstall_dir};
+use crate::secure;
 use crate::undo::Report;
 // 測試用：`install/tests.rs` 透過 `super::*` 取用。
 #[cfg(test)]
@@ -789,6 +790,9 @@ fn install_with(
         .ok_or(InstallError::NoPayload)?;
     let app_id = payload.manifest().app_id.clone();
 
+    // 0. 整台電腦範圍：讀取上次留下的標記和日誌之前，先確認資料夾只有系統管理員寫得進去（ADR-0016）。
+    secure::secure_existing(env, &app_id).map_err(step("設定解除安裝資料夾的存取權限"))?;
+
     // 1. 先收拾上次的。
     let previous_cleanup = cleanup_previous(env, &app_id, log)?;
 
@@ -910,6 +914,12 @@ fn install_with(
         log("已取消，什麼都沒做");
         return Err(InstallError::Cancelled);
     }
+
+    // 整台電腦範圍：寫未完成標記之前，先建好只有系統管理員寫得進去的資料夾（ADR-0016）。
+    // 這個呼叫不能放進 `run_steps`。`run_steps` 失敗時的回滾會讀取解除安裝資料夾裡的日誌並照著還原，
+    // 而這個呼叫失敗代表資料夾可能不可信，回滾就會以系統管理員權限執行不可信的日誌。
+    // 這時還沒有寫標記和日誌，沒有東西要還原，所以直接回傳錯誤。
+    secure::create(env, &app_id).map_err(step("設定解除安裝資料夾的存取權限"))?;
 
     let total = payload.manifest().total_size().unwrap_or(0);
     let mut ctx = Ctx {
