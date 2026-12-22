@@ -17,14 +17,14 @@ Windows 不允許刪除正在執行的 exe，但允許在同一顆磁碟裡改�
 
 ## 要改的檔案（不在這裡的不要碰）
 
-- `crates/stub/src/product.rs`：新增常數。
+- `crates/ui/src/product.rs`：新增常數。`stub` 以 `pub use ::ui::product;` 轉出這個模組。
 - `crates/stub/src/self_delete.rs` 和 `crates/stub/src/self_delete/tests.rs`：改名搬走、放回原位、清除暫存資料夾。
 - `crates/stub/src/uninstall.rs` 和 `crates/stub/src/uninstall/tests.rs`：新增由正在執行的解除安裝程式自己拆的入口。
 - `crates/stub/src/elevated/msg.rs` 和 `crates/stub/src/elevated/tests.rs`：新增結果種類。
 - `crates/stub/src/main.rs`：寫檔程式的參數和流程。
 - 新增 `crates/stub/tests/uninstall_worker.rs`。`crates/stub/tests/worker.rs` 只在編譯失敗或參數錯誤的案例需要時才改。
 
-## 1. `product.rs`
+## 1. `crates/ui/src/product.rs`
 
 ```rust
 /// 整台電腦範圍的解除安裝程式把自己改名搬走時使用的資料夾，在 `data_dir` 底下（任務單 097）。
@@ -99,7 +99,7 @@ pub fn uninstall_running(env: &Env, journal: &Path, exe: &Path, log: &mut dyn Fn
 1. 在步驟 2、3 的檢查之後，確認 `exe` 就是這個程式的解除安裝程式。條件是 `roots.check_in_uninstall_dir(exe)` 成功，而且檔名不分大小寫等於 `uninstall.exe`。不符合時回傳 `UninstallError::Roots` 或 `UninstallError::Mismatch`，這時什麼都沒有動。
 2. 步驟 4 檢查使用中的程式時，從要查的檔案裡排除 `exe`。比對時不分大小寫。不排除的話，Windows 會回報寫檔程式自己正在使用這個檔案，解除安裝永遠無法開始。
 3. 步驟 5 的本體拆完而且沒有問題之後，呼叫 `self_delete::move_away(env, exe)`。
-   - 失敗時回傳 `UninstallError::Cleanup`，訊息包含原因。這時入口和日誌都還在，可以再解除安裝一次。
+   - 失敗時回傳新的錯誤 `UninstallError::MoveAway(io::Error)`。這時入口和日誌都還在，可以再解除安裝一次。`Display` 的文字是「無法移走正在執行的解除安裝程式：<原因>。再執行一次解除安裝會接著拆」。不能使用 `Cleanup`，因為它代表全部都拆完了，畫面會顯示程式已經移除。
    - 成功時接著拆入口。日誌裡 `uninstall.exe` 的項目會因為檔案不在而回傳 `Skipped(NotFound)`，這不算問題。
 4. 入口拆完後，如果報告裡有問題，呼叫 `self_delete::put_back`，讓使用者還能再解除安裝一次，再照原本的方式回傳 `Incomplete`。放回失敗時只寫 log。
 5. 入口沒有問題時，呼叫 `self_delete::delete_on_reboot`。失敗時只寫 log，不影響結果，因為下次有整台電腦範圍的安裝或解除安裝時，`sweep_trash` 會再刪除。
@@ -164,8 +164,8 @@ enum WorkerJob {
 3. 建立整台電腦範圍的環境，做法與安裝相同。
 4. 取得自己的位置，以 `role::detect` 確認身分是 `Role::Uninstall { journal }`。
 5. 把目前的工作資料夾改到 `env.data_dir`，失敗時忽略。工作資料夾是解除安裝資料夾時，資料夾會刪不掉。
-6. 從 `journal` 讀出最後一段的 App ID 和安裝資料夾。做法是 `journal::read` 之後呼叫 `uninstall::installed(&env, &runs)`，與 `uninstall_screen` 相同。失敗時停下來。
-7. 呼叫 `secure::secure_existing(&env, app_id)`。失敗時停下來。
+6. 以 `exe` 上層資料夾的名稱當作 App ID，確認 `roots::uninstall_dir(&env, app_id)` 就是 `exe` 的上層資料夾，比對時不分大小寫。名稱不是英數字，或位置不同時停下來。接著呼叫 `secure::secure_existing(&env, app_id)`，失敗時停下來。這一步一定要在讀取日誌之前，因為它會檢查資料夾的擁有者。
+7. 從 `journal` 讀出安裝資料夾。做法是 `journal::read` 之後呼叫 `uninstall::installed(&env, &runs)`，與 `uninstall_screen` 相同。日誌最後一段的 App ID 與資料夾名稱不同時停下來，比對時不分大小寫。
 8. 呼叫 `self_delete::sweep_trash(&env)`，結果只寫 log。
 9. 呼叫 `uninstall::uninstall_running(&env, &journal, &exe, …)`。
 10. 以 `log_uninstall` 寫 log，再把結果轉成 `Finished` 送出。
@@ -178,7 +178,7 @@ enum WorkerJob {
 
 ### 結果的轉換
 
-新增 `uninstall_finished(result: &Result<UninstallReport, UninstallError>, install_dir: &Path) -> Finished`，內容照現在 `uninstall_outcome` 的對應。`uninstall_outcome` 改為呼叫它再經過 `ui_outcome`，既有測試的預期值不變。`ui_outcome` 新增四種結果的對應，對到 `UiOutcome` 的 `Uninstalled`、`UninstallIncomplete`、`UninstallInUse`、`UninstallFailed`，第二個值是 `None`。
+新增 `uninstall_finished(result: &Result<UninstallReport, UninstallError>, install_dir: &Path) -> Finished`，內容照現在 `uninstall_outcome` 的對應，另外 `MoveAway` 對到 `UninstallIncomplete { left: ["uninstall.exe"] }`，因為入口還在，可以再解除安裝一次。`uninstall_outcome` 改為呼叫它再經過 `ui_outcome`，既有測試的預期值不變。`ui_outcome` 新增四種結果的對應，對到 `UiOutcome` 的 `Uninstalled`、`UninstallIncomplete`、`UninstallInUse`、`UninstallFailed`，第二個值是 `None`。
 
 管道上一則訊息最多 64 KB，留下的檔案很多時會超過，結果就送不出去，畫面會誤以為解除安裝中斷。因此 `run_uninstall_worker` 送出之前，先以 `fit_list(list: Vec<String>) -> Vec<String>` 縮短 `kept`、`left` 和 `apps`。規則是從頭開始累加每一項的 `len() * 2 + 4`，總和超過 48 × 1024 時，捨去這一項和後面全部的項目。`*2` 是因為 JSON 會把反斜線寫成兩個字元。`uninstall_finished` 本身不縮短，因為目前使用者範圍不經過管道。
 
@@ -218,7 +218,7 @@ enum WorkerJob {
 | `自己拆_exe_不在解除安裝資料夾_什麼都不動` | `exe` 傳入安裝目錄的主程式 | 回傳錯誤，前後的狀態相同 |
 | `自己拆_exe_檔名不對_什麼都不動` | `exe` 傳入解除安裝資料夾裡的 `icon.png` 或日誌 | 回傳 `Mismatch`，前後的狀態相同 |
 | `自己拆_本體沒拆乾淨_不搬走` | 以 `skip_in_use_check` 跳過檢查並鎖住主程式 | 回傳 `Incomplete`，`uninstall.exe` 還在，`_trash` 不存在。放開後再拆一次會拆乾淨 |
-| `自己拆_搬不走_入口和日誌都還在` | `_trash` 的位置放一個檔案 | 回傳 `Cleanup`，機碼、日誌、`uninstall.exe` 都在。移開那個檔案後再拆一次會拆乾淨 |
+| `自己拆_搬不走_入口和日誌都還在` | `_trash` 的位置放一個檔案 | 回傳 `MoveAway`，機碼、日誌、`uninstall.exe` 都在。移開那個檔案後再拆一次會拆乾淨 |
 | `自己拆_入口沒拆乾淨_放回原位` | 以 `skip_in_use_check` 跳過檢查並鎖住 `icon.png` | 回傳 `Incomplete`，`uninstall.exe` 回到原位，`_trash` 不存在，日誌還在。放開後再拆一次會拆乾淨 |
 | `自己拆_三段日誌_拆乾淨` | `three_runs()` | 與第一個測試相同 |
 
@@ -226,7 +226,7 @@ enum WorkerJob {
 
 - 四種新結果編碼後再解碼，內容相同。
 - `parse_worker`：只有 `--uninstall`、`--uninstall` 加 `--test-env` 和 `--log`、與 `--install-to` 同時出現、出現兩次、兩個都沒有。
-- `ui_outcome` 四種新結果的對應。
+- `ui_outcome` 四種新結果的對應，以及 `MoveAway` 對到 `UninstallIncomplete`。
 - `fit_list`：短的清單不變；很長的清單縮短後，`Finished::Uninstalled` 編碼成功；反斜線很多的清單編碼成功；空的清單不變。
 
 ### `tests/uninstall_worker.rs`
