@@ -44,6 +44,17 @@ fn all_to_ui() -> Vec<ToUi> {
         finished(Finished::InUse {
             apps: vec!["Foo".to_string()],
         }),
+        finished(Finished::Uninstalled {
+            kept: vec!["data\\readme.txt".to_string()],
+        }),
+        finished(Finished::UninstallIncomplete {
+            left: vec!["uninstall.exe".to_string()],
+        }),
+        finished(Finished::UninstallInUse {
+            apps: vec!["Foo".to_string()],
+        }),
+        finished(Finished::UninstallFailed { removed: true }),
+        finished(Finished::UninstallFailed { removed: false }),
     ]
 }
 

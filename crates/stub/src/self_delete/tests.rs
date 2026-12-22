@@ -360,3 +360,213 @@ fn 交棒_啟動失敗_剛建的東西收掉() {
     assert!(matches!(r, Err(SelfDeleteError::Launch(_))), "{r:?}");
     assert_eq!(fs::read_dir(&t.env.temp_dir).unwrap().count(), 0);
 }
+
+// 任務單 097：整台電腦範圍的解除安裝程式把自己改名搬走。
+
+const APP_ID: &str = "0123456789abcdef0123456789abcdef";
+
+/// 測試啟動的行程。離開範圍時結束它。
+struct Running(std::process::Child);
+
+impl Running {
+    /// 把 `ping.exe` 複製到 `exe` 並執行，模擬正在執行的解除安裝程式。
+    fn start(exe: &Path) -> Running {
+        let system = std::env::var_os("SystemRoot").unwrap();
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::copy(Path::new(&system).join("System32").join("ping.exe"), exe).unwrap();
+        let child = Command::new(exe)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        Running(child)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn udir(env: &Env) -> PathBuf {
+    crate::roots::uninstall_dir(env, APP_ID)
+}
+
+fn trash(env: &Env) -> PathBuf {
+    env.data_dir.join(TRASH_DIR_NAME)
+}
+
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect()
+}
+
+#[test]
+fn 正在執行的程式搬得走_原資料夾刪得掉() {
+    let t = TestEnv::new();
+    let exe = udir(&t.env_all_users).join(COPY_NAME);
+    let mut running = Running::start(&exe);
+    let moved = move_away(&t.env_all_users, &exe).unwrap();
+    assert!(running.0.try_wait().unwrap().is_none(), "行程要還在執行");
+    assert!(!exe.exists());
+    assert_eq!(moved.from, exe);
+    assert_eq!(
+        entries(&trash(&t.env_all_users)),
+        std::slice::from_ref(&moved.to)
+    );
+    assert!(is_trash_name(moved.to.file_name().unwrap()));
+    fs::remove_dir(udir(&t.env_all_users)).unwrap();
+}
+
+#[test]
+fn 搬走後放回原位() {
+    let t = TestEnv::new();
+    let exe = udir(&t.env_all_users).join(COPY_NAME);
+    let _running = Running::start(&exe);
+    let original = fs::read(&exe).unwrap();
+    let moved = move_away(&t.env_all_users, &exe).unwrap();
+    put_back(&moved).unwrap();
+    assert_eq!(fs::read(&exe).unwrap(), original);
+    assert!(!trash(&t.env_all_users).exists());
+}
+
+#[test]
+fn 放回時原位已有檔案_不覆蓋() {
+    let t = TestEnv::new();
+    let exe = udir(&t.env_all_users).join(COPY_NAME);
+    let _running = Running::start(&exe);
+    let moved = move_away(&t.env_all_users, &exe).unwrap();
+    fs::write(&exe, b"other").unwrap();
+    assert!(put_back(&moved).is_err());
+    assert_eq!(fs::read(&exe).unwrap(), b"other");
+    assert!(moved.to.is_file());
+}
+
+#[test]
+fn 暫存資料夾是重新導向點_不搬() {
+    let t = TestEnv::new();
+    let exe = udir(&t.env_all_users).join(COPY_NAME);
+    let _running = Running::start(&exe);
+    let outside = t.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let link = trash(&t.env_all_users);
+    junction(&link, &outside);
+    assert!(move_away(&t.env_all_users, &exe).is_err());
+    assert!(exe.is_file());
+    assert!(entries(&outside).is_empty());
+    fs::remove_dir(&link).unwrap(); // 只刪 junction 本身
+}
+
+/// 重新開機時要刪除或改名的清單（只讀取，不寫入 HKLM）。沒有這個值時是空字串。
+fn pending_renames() -> String {
+    let value = crate::ops::registry::read_value(
+        RegRoot::Hklm,
+        r"SYSTEM\CurrentControlSet\Control\Session Manager",
+        "PendingFileRenameOperations",
+    )
+    .unwrap();
+    let units: Vec<u16> = value
+        .map(|v| v.data)
+        .unwrap_or_default()
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    String::from_utf16_lossy(&units).to_ascii_lowercase()
+}
+
+#[test]
+fn 測試環境不登記重新開機刪除() {
+    let t = TestEnv::new();
+    let exe = udir(&t.env_all_users).join(COPY_NAME);
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"exe").unwrap();
+    let moved = move_away(&t.env_all_users, &exe).unwrap();
+    // 測試根目錄的最後一段是隨機名稱。
+    let mark = t
+        .root
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_ascii_lowercase();
+    assert!(!pending_renames().contains(&mark));
+    delete_on_reboot(&t.env_all_users, &moved).unwrap();
+    assert!(!pending_renames().contains(&mark));
+    assert!(moved.to.is_file());
+}
+
+/// 暫存資料夾裡放一個名稱符合規則的檔案。
+fn trash_file(env: &Env, hex: &str) -> PathBuf {
+    fs::create_dir_all(trash(env)).unwrap();
+    let p = trash(env).join(format!("{hex}.exe"));
+    fs::write(&p, b"exe").unwrap();
+    p
+}
+
+#[test]
+fn 清除暫存資料夾_只刪符合名稱的() {
+    let t = TestEnv::new();
+    let a = trash_file(&t.env_all_users, HEX_A);
+    let keep = trash(&t.env_all_users).join("keep.txt");
+    fs::write(&keep, b"x").unwrap();
+    let upper = trash_file(&t.env_all_users, &HEX_B.to_uppercase());
+    let rep = sweep_trash(&t.env_all_users);
+    assert_eq!(rep.removed, std::slice::from_ref(&a), "{rep:?}");
+    assert!(rep.skipped.is_empty(), "{rep:?}");
+    assert!(!a.exists());
+    assert!(keep.is_file() && upper.is_file());
+}
+
+#[test]
+fn 清除暫存資料夾_空了就刪() {
+    let t = TestEnv::new();
+    let a = trash_file(&t.env_all_users, HEX_A);
+    let rep = sweep_trash(&t.env_all_users);
+    assert_eq!(rep.removed, std::slice::from_ref(&a), "{rep:?}");
+    assert!(!a.exists());
+    assert!(!trash(&t.env_all_users).exists());
+}
+
+#[test]
+fn 清除暫存資料夾_正在執行的留著() {
+    let t = TestEnv::new();
+    let exe = trash(&t.env_all_users).join(format!("{HEX_A}.exe"));
+    let _running = Running::start(&exe);
+    let rep = sweep_trash(&t.env_all_users);
+    assert!(rep.removed.is_empty(), "{rep:?}");
+    assert_eq!(rep.skipped.len(), 1, "{rep:?}");
+    assert_eq!(rep.skipped[0].0, exe);
+    assert!(exe.is_file());
+}
+
+#[test]
+fn 清除暫存資料夾_是重新導向點_不進去() {
+    let t = TestEnv::new();
+    let outside = t.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let file = outside.join(format!("{HEX_A}.exe"));
+    fs::write(&file, b"keep").unwrap();
+    fs::create_dir_all(&t.env_all_users.data_dir).unwrap();
+    let link = trash(&t.env_all_users);
+    junction(&link, &outside);
+    let rep = sweep_trash(&t.env_all_users);
+    assert!(rep.removed.is_empty(), "{rep:?}");
+    assert_eq!(rep.skipped.len(), 1, "{rep:?}");
+    assert_eq!(fs::read(&file).unwrap(), b"keep");
+    assert!(link.exists());
+    fs::remove_dir(&link).unwrap(); // 只刪 junction 本身
+}
+
+#[test]
+fn 清除暫存資料夾_目前使用者範圍不處理() {
+    let t = TestEnv::new();
+    let a = trash_file(&t.env, HEX_A);
+    let rep = sweep_trash(&t.env);
+    assert!(rep.removed.is_empty() && rep.skipped.is_empty(), "{rep:?}");
+    assert!(a.is_file());
+}

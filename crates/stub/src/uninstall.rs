@@ -1,7 +1,9 @@
 //! 解除安裝核心（任務單 013）：照日誌拆掉一次已經裝好的安裝，最後說留下了什麼。
 //!
-//! 這裡不管自我刪除（014、015）和畫面。呼叫的時候，解除安裝資料夾裡的 uninstall.exe
-//! 不能是正在跑的那支（015 會先把自己交給暫存資料夾裡的副本），這裡把它當一般檔案刪。
+//! 這裡不管自我刪除（014、015）和畫面。呼叫 [`uninstall`] 的時候，解除安裝資料夾裡的
+//! uninstall.exe 不能是正在跑的那支（015 會先把自己交給暫存資料夾裡的副本），這裡把它當
+//! 一般檔案刪。例外是 [`uninstall_running`]（任務單 097）：整台電腦範圍的寫檔程式就是那支
+//! uninstall.exe，所以它拆完本體之後先把自己改名搬走，再拆入口。
 //!
 //! 程式還開著（任務單 024）：
 //! - 動手前先問 Windows 哪些程式開著會被刪的檔案（`in_use`），有的話什麼都不動，回 `InUse`。
@@ -26,9 +28,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::env::Env;
+use crate::install::UNINSTALL_EXE;
 use crate::journal::{self, JournalError, Op, Run};
 use crate::pending;
 use crate::roots::{AllowedRoots, Reject, Rule};
+use crate::self_delete;
 use crate::undo::{
     Mode, Outcome, Report, Why, remove_install_dir_if_ours, remove_uninstall_dir_if_empty, undo,
 };
@@ -64,6 +68,8 @@ pub enum UninstallError {
     Incomplete(UninstallReport),
     /// 項目都拆了，但收尾（刪日誌、刪資料夾）失敗：日誌如果還在，重跑會接著收。
     Cleanup(String),
+    /// 本體拆完了，但正在執行的解除安裝程式搬不走：入口和日誌都還在，重跑會接著拆。
+    MoveAway(io::Error),
 }
 
 impl fmt::Display for UninstallError {
@@ -84,6 +90,10 @@ impl fmt::Display for UninstallError {
                 r.report.problems().count()
             ),
             Self::Cleanup(why) => write!(f, "都拆完了，但收尾失敗：{why}"),
+            Self::MoveAway(e) => write!(
+                f,
+                "無法移走正在執行的解除安裝程式：{e}。再執行一次解除安裝會接著拆"
+            ),
         }
     }
 }
@@ -163,13 +173,33 @@ pub fn installed(env: &Env, runs: &[Run]) -> Result<Installed, UninstallError> {
 
 /// 照 `journal` 解除安裝。`journal` 必須是這個程式的解除安裝資料夾裡的日誌。
 pub fn uninstall(env: &Env, journal: &Path) -> Result<UninstallReport, UninstallError> {
-    uninstall_with(env, journal, &Hooks::default())
+    uninstall_with(env, journal, &Hooks::default(), None)
+}
+
+/// 由解除安裝資料夾裡正在執行的 `exe` 自己解除安裝（整台電腦範圍的寫檔程式，任務單 097）。
+/// 與 [`uninstall`] 的差別是拆完本體之後，先把 `exe` 改名搬走，再拆入口。
+pub fn uninstall_running(
+    env: &Env,
+    journal: &Path,
+    exe: &Path,
+    log: &mut dyn FnMut(&str),
+) -> Result<UninstallReport, UninstallError> {
+    let running = Running { exe, log };
+    uninstall_with(env, journal, &Hooks::default(), Some(running))
+}
+
+/// [`uninstall_running`] 才有的資料。
+struct Running<'a> {
+    /// 正在執行的解除安裝程式。
+    exe: &'a Path,
+    log: &'a mut dyn FnMut(&str),
 }
 
 fn uninstall_with(
     env: &Env,
     journal_path: &Path,
     hooks: &Hooks,
+    mut running: Option<Running<'_>>,
 ) -> Result<UninstallReport, UninstallError> {
     // 1. 讀日誌：跳過回滾完的段，剩下的每一段都 commit 了，而且是同一次安裝。
     match fs::symlink_metadata(journal_path) {
@@ -203,6 +233,22 @@ fn uninstall_with(
             journal_path.display()
         )));
     }
+    // 自己拆的時候，搬走的一定要是這個程式的解除安裝程式。
+    if let Some(r) = &running {
+        roots
+            .check_in_uninstall_dir(r.exe)
+            .map_err(UninstallError::Roots)?;
+        let is_uninstaller = r
+            .exe
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(UNINSTALL_EXE));
+        if !is_uninstaller {
+            return Err(UninstallError::Mismatch(format!(
+                "{} 不是解除安裝程式",
+                r.exe.display()
+            )));
+        }
+    }
 
     // 4. 有程式開著會被刪的檔案：什麼都不動。
     //    問不到（Restart Manager 自己失敗）就照常拆：入口最後才拆，拆不掉也還能再拆一次。
@@ -211,7 +257,11 @@ fn uninstall_with(
     #[cfg(not(test))]
     let check = true;
     if check {
-        let files = files_to_check(&runs);
+        let mut files = files_to_check(&runs);
+        // 不排除的話，Windows 會回報寫檔程式自己正在使用這個檔案。
+        if let Some(r) = &running {
+            files.retain(|f| !f.as_os_str().eq_ignore_ascii_case(r.exe.as_os_str()));
+        }
         if let Ok(names) = in_use::who_uses(&files)
             && !names.is_empty()
         {
@@ -238,10 +288,25 @@ fn uninstall_with(
     }
     let _ = hooks;
     let mut report = undo(&body, Mode::Uninstall, &roots);
+    let mut moved = None;
     if report.is_clean() {
+        // 正在執行的 exe 刪不掉，先搬走。搬不走時入口還沒動。
+        if let Some(r) = &running {
+            moved = Some(self_delete::move_away(env, r.exe).map_err(UninstallError::MoveAway)?);
+        }
         report
             .items
             .extend(undo(&entry, Mode::Uninstall, &roots).items);
+    }
+    if let (Some(moved), Some(r)) = (&moved, running.as_mut()) {
+        if !report.is_clean() {
+            // 放回原位，使用者才能再解除安裝一次。
+            if let Err(e) = self_delete::put_back(moved) {
+                (r.log)(&format!("無法把解除安裝程式放回原位：{e}"));
+            }
+        } else if let Err(e) = self_delete::delete_on_reboot(env, moved) {
+            (r.log)(&format!("無法登記重新開機時刪除：{e}"));
+        }
     }
 
     let mut kept_files = Vec::new();

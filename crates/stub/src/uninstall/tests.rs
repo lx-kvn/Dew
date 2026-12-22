@@ -172,7 +172,7 @@ fn 檢查完才被鎖住_入口還在_放開後再拆會拆乾淨() {
         skip_in_use_check: true,
         ..Hooks::default()
     };
-    let err = uninstall_with(&s.t.env, &journal_of(&s), &hooks).unwrap_err();
+    let err = uninstall_with(&s.t.env, &journal_of(&s), &hooks, None).unwrap_err();
     assert!(matches!(err, UninstallError::Incomplete(_)), "{err:?}");
     // 「設定 → 應用程式」的項目和 uninstall.exe 都還在：使用者還找得到地方再拆一次。
     assert!(
@@ -344,7 +344,7 @@ fn 拆到一半停下_重跑會拆完() {
             stop_after: Some(n),
             ..Hooks::default()
         };
-        uninstall_with(&s.t.env, &journal_of(&s), &hooks).unwrap_err();
+        uninstall_with(&s.t.env, &journal_of(&s), &hooks, None).unwrap_err();
         go(&s).unwrap_or_else(|e| panic!("第 {n} 項之後停：{e:?}"));
         assert_gone(&s, &before);
     }
@@ -365,7 +365,7 @@ fn 拆到一半停下_直接跑安裝檔_還看得到就修復_看不到就先�
             stop_after: Some(n),
             ..Hooks::default()
         };
-        uninstall_with(&s.t.env, &journal_of(&s), &hooks).unwrap_err();
+        uninstall_with(&s.t.env, &journal_of(&s), &hooks, None).unwrap_err();
         let listed = registry::read_value(RegRoot::Hkcu, &s.key(), "DisplayName")
             .unwrap()
             .is_some();
@@ -451,6 +451,7 @@ fn 接著拆沒拆乾淨_不裝() {
             stop_after: Some(body.ops.len() + entry.ops.len() - i),
             ..Hooks::default()
         },
+        None,
     )
     .unwrap_err();
     assert!(
@@ -663,7 +664,7 @@ fn 三段日誌_拆到一半停下_重跑會拆完() {
             stop_after: Some(n),
             ..Hooks::default()
         };
-        uninstall_with(&s.t.env, &journal_of(&s), &hooks).unwrap_err();
+        uninstall_with(&s.t.env, &journal_of(&s), &hooks, None).unwrap_err();
         go(&s).unwrap_or_else(|e| panic!("第 {n} 項之後停：{e:?}"));
         assert_gone(&s, &before);
     }
@@ -713,6 +714,7 @@ fn 三段日誌_拆到只剩入口時停下_直接跑安裝檔_先收完再裝()
             stop_after: Some(total - 1),
             ..Hooks::default()
         },
+        None,
     )
     .unwrap_err();
     assert!(!registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
@@ -721,4 +723,134 @@ fn 三段日誌_拆到只剩入口時停下_直接跑安裝檔_先收完再裝()
     let report = s.plain().unwrap();
     assert_installed(&s, &report);
     assert_eq!(look(&s), fresh);
+}
+
+// 任務單 097：由解除安裝資料夾裡正在執行的解除安裝程式自己拆。
+// 這裡的 uninstall.exe 沒有真的在執行，搬走正在執行的程式另由 `self_delete` 的測試驗證。
+
+fn exe_of(s: &Setup) -> PathBuf {
+    s.udir().join(crate::install::UNINSTALL_EXE)
+}
+
+fn trash_of(s: &Setup) -> PathBuf {
+    s.t.env.data_dir.join(crate::product::TRASH_DIR_NAME)
+}
+
+fn go_running(s: &Setup, exe: &Path) -> Result<UninstallReport, UninstallError> {
+    uninstall_running(&s.t.env, &journal_of(s), exe, &mut |_| {})
+}
+
+fn go_running_unchecked(s: &Setup) -> Result<UninstallReport, UninstallError> {
+    let hooks = Hooks {
+        skip_in_use_check: true,
+        ..Hooks::default()
+    };
+    let exe = exe_of(s);
+    let mut log = |_: &str| {};
+    let running = Running {
+        exe: &exe,
+        log: &mut log,
+    };
+    uninstall_with(&s.t.env, &journal_of(s), &hooks, Some(running))
+}
+
+/// 暫存資料夾裡剛好一個搬走的檔案。確認後清掉，再比對其他東西跟裝之前一樣。
+fn assert_gone_after_moving(s: &Setup, before: &Look) {
+    let files: Vec<PathBuf> = fs::read_dir(trash_of(s))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    fs::remove_file(&files[0]).unwrap();
+    fs::remove_dir(trash_of(s)).unwrap();
+    assert_gone(s, before);
+}
+
+#[test]
+fn 自己拆_全部拆乾淨_搬走的檔案留在暫存資料夾() {
+    let (s, before) = installed();
+    let r = go_running(&s, &exe_of(&s)).unwrap();
+    assert!(r.report.is_clean(), "{r:?}");
+    assert!(r.kept_files.is_empty() && r.kept_dirs.is_empty(), "{r:?}");
+    assert_gone_after_moving(&s, &before);
+}
+
+/// `exe` 不對時回傳的錯誤，並確認前後的狀態相同。
+fn refused(exe: impl FnOnce(&Setup) -> PathBuf) -> UninstallError {
+    let (s, _) = installed();
+    let exe = exe(&s);
+    assert!(exe.is_file(), "{}", exe.display());
+    let snap = look(&s);
+    let err = go_running(&s, &exe).unwrap_err();
+    assert_eq!(look(&s), snap, "不該動任何東西");
+    assert!(exe_of(&s).is_file());
+    assert!(!trash_of(&s).exists());
+    err
+}
+
+#[test]
+fn 自己拆_exe_不在解除安裝資料夾_什麼都不動() {
+    let err = refused(|s| s.dir.join("app.exe"));
+    assert!(matches!(err, UninstallError::Roots(_)), "{err:?}");
+}
+
+#[test]
+fn 自己拆_exe_檔名不對_什麼都不動() {
+    for name in [crate::install::ICON_PNG, journal::FILE_NAME] {
+        let err = refused(|s| s.udir().join(name));
+        assert!(matches!(err, UninstallError::Mismatch(_)), "{err:?}");
+    }
+}
+
+#[test]
+fn 自己拆_本體沒拆乾淨_不搬走() {
+    let (s, before) = installed();
+    let locked = lock(&s.dir.join("app.exe"));
+    let err = go_running_unchecked(&s).unwrap_err();
+    assert!(matches!(err, UninstallError::Incomplete(_)), "{err:?}");
+    assert!(exe_of(&s).is_file());
+    assert!(!trash_of(&s).exists());
+    assert!(journal_of(&s).exists());
+    drop(locked);
+    go_running(&s, &exe_of(&s)).unwrap();
+    assert_gone_after_moving(&s, &before);
+}
+
+#[test]
+fn 自己拆_搬不走_入口和日誌都還在() {
+    let (s, before) = installed();
+    fs::write(trash_of(&s), b"not a directory").unwrap();
+    let err = go_running(&s, &exe_of(&s)).unwrap_err();
+    assert!(matches!(err, UninstallError::MoveAway(_)), "{err:?}");
+    assert!(registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
+    assert!(journal_of(&s).exists());
+    assert!(exe_of(&s).is_file());
+    assert_eq!(fs::read(trash_of(&s)).unwrap(), b"not a directory");
+    fs::remove_file(trash_of(&s)).unwrap();
+    go_running(&s, &exe_of(&s)).unwrap();
+    assert_gone_after_moving(&s, &before);
+}
+
+#[test]
+fn 自己拆_入口沒拆乾淨_放回原位() {
+    let (s, before) = installed();
+    let original = fs::read(exe_of(&s)).unwrap();
+    let locked = lock(&s.udir().join(crate::install::ICON_PNG));
+    let err = go_running_unchecked(&s).unwrap_err();
+    assert!(matches!(err, UninstallError::Incomplete(_)), "{err:?}");
+    assert_eq!(fs::read(exe_of(&s)).unwrap(), original);
+    assert!(!trash_of(&s).exists());
+    assert!(journal_of(&s).exists());
+    drop(locked);
+    go_running(&s, &exe_of(&s)).unwrap();
+    assert_gone_after_moving(&s, &before);
+}
+
+#[test]
+fn 自己拆_三段日誌_拆乾淨() {
+    let (s, before) = three_runs();
+    let r = go_running(&s, &exe_of(&s)).unwrap();
+    assert!(r.report.is_clean(), "{r:?}");
+    assert!(r.kept_files.is_empty() && r.kept_dirs.is_empty(), "{r:?}");
+    assert_gone_after_moving(&s, &before);
 }

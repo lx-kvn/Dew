@@ -3,6 +3,8 @@
 //! 整台電腦範圍的解除安裝程式以系統管理員權限從這個資料夾啟動，所以一般權限的程式不能寫入它。
 //! `Installer Cache` 是通用的名稱，可能由別的程式先建立，存取權限也可能比較寬鬆，
 //! 因此這裡自行設定擁有者和 DACL，不依賴上層資料夾的設定。
+//!
+//! 解除安裝程式改名搬走時使用的暫存資料夾也用相同的方式處理（任務單 097，[`create_trash`]）。
 
 use std::fs;
 use std::io;
@@ -32,6 +34,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR};
 use crate::env::{Env, Scope};
 use crate::journal::RegRoot;
 use crate::ops::remove::to_io;
+use crate::product::TRASH_DIR_NAME;
 use crate::roots;
 
 /// 擁有者是 Administrators，不繼承上層。SYSTEM 和 Administrators 有完整權限，Users 只能讀取和執行。
@@ -57,6 +60,20 @@ pub fn create(env: &Env, app_id: &str) -> io::Result<()> {
     enable_privileges();
     let sd = Descriptor::parse(SDDL)?;
     create_with(&env.data_dir, &roots::uninstall_dir(env, app_id), &sd)
+}
+
+/// 把解除安裝程式搬進 `<data_dir>\_trash` 之前呼叫。資料夾不存在時建立並設定權限，存在時檢查
+/// 擁有者之後重新設定權限。
+///
+/// 搬不完時，這個資料夾裡的檔案會搬回受保護的解除安裝資料夾，之後以系統管理員權限執行。
+/// 一般權限的程式寫得進這個資料夾的話，可以先把檔案掉包。
+pub fn create_trash(env: &Env) -> io::Result<()> {
+    if !applies(env) {
+        return Ok(());
+    }
+    enable_privileges();
+    let sd = Descriptor::parse(SDDL)?;
+    create_with(&env.data_dir, &env.data_dir.join(TRASH_DIR_NAME), &sd)
 }
 
 /// 只有正式的整台電腦範圍需要設定權限。
@@ -469,6 +486,7 @@ mod tests {
             assert!(!applies(env));
             create(env, APP).unwrap();
             secure_existing(env, APP).unwrap();
+            create_trash(env).unwrap();
             assert!(!env.data_dir.exists());
         }
     }
@@ -524,6 +542,20 @@ mod tests {
             assert!(!read_dacl(dir).contains(";WD)"));
             assert_applied(dir, &sd);
         }
+    }
+
+    #[test]
+    fn 暫存資料夾原本寬鬆_重新設定() {
+        let t = TestEnv::new();
+        let data = t.root.join("Cache");
+        let trash = data.join(TRASH_DIR_NAME);
+        loose_dir(&data);
+        loose_dir(&trash);
+        assert!(read_dacl(&trash).contains(";WD)"));
+        let sd = user_descriptor();
+        create_with(&data, &trash, &sd).unwrap();
+        assert!(!read_dacl(&trash).contains(";WD)"));
+        assert_applied(&trash, &sd);
     }
 
     #[test]

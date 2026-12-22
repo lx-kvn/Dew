@@ -7,6 +7,11 @@
 //! 2. 暫存那份等原檔的行程結束（[`wait_for_parent`]），由呼叫的人跑 013 的 `uninstall`。
 //!    原檔這時沒在跑，照一般檔案刪。
 //! 3. 暫存那份刪不掉自己，留著；之後任何一支 Dew 程式啟動時清掉（[`sweep`]）。
+//!
+//! 整台電腦範圍不能使用 `%TEMP%`，因為一般權限的程式寫得進去（任務單 097）。這個範圍的
+//! 解除安裝程式在拆完本體之後把自己改名搬到 `<data_dir>\_trash`（[`move_away`]），拆不完時
+//! 放回原位（[`put_back`]）。搬走的檔案登記為重新開機時刪除（[`delete_on_reboot`]），之後
+//! 整台電腦範圍的寫檔程式也會清除（[`sweep_trash`]）。
 
 use std::ffi::{OsStr, OsString, c_void};
 use std::fmt;
@@ -25,7 +30,8 @@ use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BC
 use windows::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, SYNCHRONIZE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, MOVEFILE_DELAY_UNTIL_REBOOT,
+    MoveFileExW, SYNCHRONIZE,
 };
 use windows::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
@@ -36,9 +42,12 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
-use crate::env::Env;
-use crate::ops::remove::{final_path, mark_delete};
-use crate::product::UNINSTALL_COPY_PREFIX;
+use crate::env::{Env, Scope};
+use crate::journal::RegRoot;
+use crate::ops::files::rename_new;
+use crate::ops::remove::{Outcome, delete_empty_dir, delete_file, final_path, mark_delete, to_io};
+use crate::product::{TRASH_DIR_NAME, UNINSTALL_COPY_PREFIX};
+use crate::secure;
 
 #[cfg(test)]
 mod tests;
@@ -103,7 +112,19 @@ fn is_copy_dir_name(name: &OsStr) -> bool {
     else {
         return false;
     };
-    rest.len() == HEX_LEN && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    is_hex_name(rest)
+}
+
+/// 剛好是 32 個小寫十六進位字元。
+fn is_hex_name(s: &str) -> bool {
+    s.len() == HEX_LEN && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// 名字是不是 32 個小寫十六進位字元加上 `.exe`（[`move_away`] 搬走的檔案）。
+fn is_trash_name(name: &OsStr) -> bool {
+    name.to_str()
+        .and_then(|s| s.strip_suffix(".exe"))
+        .is_some_and(is_hex_name)
 }
 
 fn random_hex() -> io::Result<String> {
@@ -358,10 +379,127 @@ pub fn wait_for_parent(value: &str) -> Result<(), SelfDeleteError> {
     }
 }
 
+/// 正在執行的解除安裝程式改名搬走的結果。
+#[derive(Debug)]
+pub struct MovedAway {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+/// 確認 `trash` 是資料夾，而且不是重新導向點。
+fn check_trash_dir(trash: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(trash)?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Err(io::Error::other("暫存資料夾是重新導向點"));
+    }
+    if !meta.is_dir() {
+        return Err(io::Error::other("暫存資料夾的路徑不是資料夾"));
+    }
+    Ok(())
+}
+
+/// 把正在執行的 `exe` 改名搬到 `<data_dir>\_trash\<32 hex>.exe`。呼叫前要先通過允許的根檢查。
+pub fn move_away(env: &Env, exe: &Path) -> io::Result<MovedAway> {
+    let trash = env.data_dir.join(TRASH_DIR_NAME);
+    // 正式的整台電腦範圍在這裡建立資料夾、檢查擁有者並設定權限。測試環境和目前使用者範圍
+    // 不設定權限，資料夾由下面的 `create_dir` 建立。
+    secure::create_trash(env)?;
+    match fs::create_dir(&trash) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    check_trash_dir(&trash)?;
+    let moved = random_hex().and_then(|hex| {
+        let to = trash.join(format!("{hex}.exe"));
+        rename_new(exe, &to)?;
+        Ok(MovedAway {
+            from: exe.to_path_buf(),
+            to,
+        })
+    });
+    if moved.is_err() {
+        // 只刪空的資料夾。裡面有之前留下的檔案時會留著。
+        let _ = delete_empty_dir(&trash);
+    }
+    moved
+}
+
+/// 把搬走的檔案放回原位。原位已經有檔案時失敗，不覆蓋。
+pub fn put_back(moved: &MovedAway) -> io::Result<()> {
+    rename_new(&moved.to, &moved.from)?;
+    if let Some(trash) = moved.to.parent() {
+        let _ = delete_empty_dir(trash);
+    }
+    Ok(())
+}
+
+/// 登記搬走的檔案和暫存資料夾在重新開機時刪除。只有正式環境的整台電腦範圍才登記。
+pub fn delete_on_reboot(env: &Env, moved: &MovedAway) -> io::Result<()> {
+    if !(env.scope == Scope::AllUsers && env.reg_root == RegRoot::Hklm) {
+        return Ok(());
+    }
+    // 重新開機時依照登記的順序刪除，所以檔案要在資料夾之前。
+    register_delete(&moved.to)?;
+    match moved.to.parent() {
+        Some(trash) => register_delete(trash),
+        None => Ok(()),
+    }
+}
+
+/// 請 Windows 在重新開機時刪除 `p`。這個函式會寫入 HKLM。
+fn register_delete(p: &Path) -> io::Result<()> {
+    let p = wide(p.as_os_str());
+    // SAFETY: p 以 0 結尾，呼叫期間有效；目的地是空指標，代表刪除。
+    unsafe {
+        MoveFileExW(
+            PCWSTR(p.as_ptr()),
+            PCWSTR::null(),
+            MOVEFILE_DELAY_UNTIL_REBOOT,
+        )
+    }
+    .map_err(to_io)
+}
+
+/// 刪除 `<data_dir>\_trash` 裡之前留下的檔案，資料夾空了就一起刪除。
+pub fn sweep_trash(env: &Env) -> SweepReport {
+    let mut rep = SweepReport::default();
+    if env.scope != Scope::AllUsers {
+        return rep;
+    }
+    let trash = env.data_dir.join(TRASH_DIR_NAME);
+    if let Err(e) = check_trash_dir(&trash) {
+        if e.kind() != io::ErrorKind::NotFound {
+            rep.skipped.push((trash, e.to_string()));
+        }
+        return rep;
+    }
+    let entries = match fs::read_dir(&trash) {
+        Ok(entries) => entries,
+        Err(e) => {
+            rep.skipped.push((trash, format!("列不出內容：{e}")));
+            return rep;
+        }
+    };
+    for entry in entries.flatten() {
+        if !is_trash_name(&entry.file_name()) {
+            continue;
+        }
+        let p = entry.path();
+        match delete_file(&p, None) {
+            Outcome::Done => rep.removed.push(p),
+            Outcome::Skipped(_) => {}
+            other => rep.skipped.push((p, other.to_string())),
+        }
+    }
+    let _ = delete_empty_dir(&trash);
+    rep
+}
+
 /// 清殘留的結果。
 #[derive(Debug, Default)]
 pub struct SweepReport {
-    /// 刪掉的暫存資料夾。
+    /// 刪掉的暫存資料夾（[`sweep`]）或搬走的檔案（[`sweep_trash`]）。
     pub removed: Vec<PathBuf>,
     /// 名字像我們的、但沒刪（附原因）。還在跑的那份也在這裡。
     pub skipped: Vec<(PathBuf, String)>,

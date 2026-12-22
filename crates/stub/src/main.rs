@@ -12,6 +12,7 @@
 //! ```
 //!
 //! 寫檔程式（任務單 095）：      stub.exe --worker <管道名稱> <畫面 pid> --install-to <資料夾> [--test-env <暫存根目錄> <測試機碼>] [--log <檔案>]
+//! 寫檔程式解除安裝（任務單 097）：uninstall.exe --worker <管道名稱> <畫面 pid> --uninstall [--test-env <暫存根目錄> <測試機碼>] [--log <檔案>]
 //!
 //! 解除安裝的原檔不開畫面：把自己複製到暫存資料夾、從那裡啟動並結束（任務單 015）。
 //! 暫存那份收到 `--uninstall-from <日誌> --parent <handle>`（只有 stub 自己會傳）才真的動手拆，
@@ -58,7 +59,8 @@ use stub::journal::{self, Op, RegRoot};
 use stub::ops::registry;
 use stub::product::PRODUCT_NAME;
 use stub::role::{self, Role};
-use stub::roots::AllowedRoots;
+use stub::roots::{self, AllowedRoots};
+use stub::secure;
 use stub::self_delete::{self, ARG_FROM, ARG_PARENT};
 use stub::ui::{
     self, AppIcon, Blocked, Cause, ConflictPrompt, InstallKind, Mode as UiMode, Notifier,
@@ -202,10 +204,20 @@ struct WorkerArgs {
     pipe: String,
     /// 安裝畫面的 pid。
     ui_pid: u32,
-    install_to: PathBuf,
+    job: WorkerJob,
     /// `--test-env` 的兩個值。沒有時是正式環境。
     test: Option<(PathBuf, String)>,
     log: Option<PathBuf>,
+}
+
+/// 寫檔程式要做的事。
+#[derive(Debug, PartialEq, Eq)]
+enum WorkerJob {
+    Install {
+        install_to: PathBuf,
+    },
+    /// 解除安裝自己所在的解除安裝資料夾對應的程式。
+    Uninstall,
 }
 
 /// 解析 `--worker` 後面的參數（不含 `--worker` 本身）。
@@ -220,6 +232,7 @@ fn parse_worker(args: &[String]) -> Result<WorkerArgs, String> {
     let mut install_to: Option<PathBuf> = None;
     let mut test: Option<(PathBuf, String)> = None;
     let mut log: Option<PathBuf> = None;
+    let mut uninstall = false;
     let mut it = args[2..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -245,21 +258,37 @@ fn parse_worker(args: &[String]) -> Result<WorkerArgs, String> {
                 }
                 log = Some(PathBuf::from(it.next().ok_or("--log 後面要接檔案")?));
             }
+            "--uninstall" => {
+                if uninstall {
+                    return Err("--uninstall 只能出現一次".into());
+                }
+                uninstall = true;
+            }
             other => return Err(format!("不認得的參數：{other}")),
         }
     }
-    let install_to = install_to.ok_or("缺 --install-to <資料夾>")?;
-    if !plain(&install_to) {
-        return Err("安裝資料夾要是絕對路徑，而且不能有 ..".into());
-    }
+    let job = if uninstall {
+        if install_to.is_some() {
+            return Err("--uninstall 和 --install-to 不能一起使用".into());
+        }
+        WorkerJob::Uninstall
+    } else {
+        let install_to = install_to.ok_or("缺 --install-to <資料夾>")?;
+        if !plain(&install_to) {
+            return Err("安裝資料夾要是絕對路徑，而且不能有 ..".into());
+        }
+        WorkerJob::Install { install_to }
+    };
     if let Some((root, reg)) = &test {
         check_test_env(root, reg)?;
-        check_install_in_root(&install_to, root)?;
+        if let WorkerJob::Install { install_to } = &job {
+            check_install_in_root(install_to, root)?;
+        }
     }
     Ok(WorkerArgs {
         pipe: pipe.clone(),
         ui_pid,
-        install_to,
+        job,
         test,
         log,
     })
@@ -1050,6 +1079,10 @@ fn ui_outcome(f: Finished) -> (UiOutcome, Option<PathBuf>) {
         Finished::AlreadyInstalled => (UiOutcome::AlreadyInstalled, None),
         Finished::Cancelled => (UiOutcome::Cancelled, None),
         Finished::InUse { apps } => (UiOutcome::InstallInUse(apps), None),
+        Finished::Uninstalled { kept } => (UiOutcome::Uninstalled { kept }, None),
+        Finished::UninstallIncomplete { left } => (UiOutcome::UninstallIncomplete(left), None),
+        Finished::UninstallInUse { apps } => (UiOutcome::UninstallInUse(apps), None),
+        Finished::UninstallFailed { removed } => (UiOutcome::UninstallFailed { removed }, None),
     }
 }
 
@@ -1124,17 +1157,45 @@ fn send_finished(sender: &Sender, finished: Finished, say: &mut dyn FnMut(&str))
     }
 }
 
-/// 寫檔程式還沒動手就停下來：寫 log，並告訴安裝畫面已經還原（什麼都沒有寫入）。
-fn worker_refuse(sender: &Sender, why: &str, say: &mut dyn FnMut(&str)) -> u8 {
+/// 寫檔程式還沒動手就停下來：寫 log，並把呼叫的人決定的結果告訴安裝畫面。
+fn worker_refuse(sender: &Sender, finished: Finished, why: &str, say: &mut dyn FnMut(&str)) -> u8 {
     say(why);
-    let finished = Finished::RolledBack {
-        cause: WireCause::Other,
-    };
     send_finished(sender, finished, say);
     1
 }
 
-/// 寫檔程式（任務單 095，ADR-0015 第 2 節）。結束碼：0 安裝完成、1 沒有裝好、
+/// 安裝的寫檔程式停下來時的結果：什麼都沒有寫入，等同已經還原。
+fn install_refused() -> Finished {
+    Finished::RolledBack {
+        cause: WireCause::Other,
+    }
+}
+
+/// 建立寫檔程式用的整台電腦範圍環境。
+fn worker_env(args: &WorkerArgs) -> Result<Env, String> {
+    match &args.test {
+        Some((root, reg)) => {
+            let env = Env::for_test_all_users(root, reg);
+            install::prepare_test_env(&env, reg).map_err(|e| format!("準備測試環境失敗：{e}"))?;
+            Ok(env)
+        }
+        None => Env::all_users().map_err(|e| format!("取得系統資料夾失敗：{e}")),
+    }
+}
+
+/// 清掉之前搬走、還沒刪除的解除安裝程式。結果只寫 log。
+fn sweep_trash(env: &Env, say: &mut dyn FnMut(&str)) {
+    let swept = self_delete::sweep_trash(env);
+    say(&format!(
+        "清除搬走的解除安裝程式：刪掉 {} 個",
+        swept.removed.len()
+    ));
+    for (p, why) in &swept.skipped {
+        say(&format!("  沒刪 {}：{why}", p.display()));
+    }
+}
+
+/// 寫檔程式（任務單 095、097，ADR-0015 第 2 節）。結束碼：0 安裝或解除安裝完成、1 沒有做完、
 /// 3 連不上安裝畫面（這時什麼都沒有寫入）。
 fn run_worker(args: &WorkerArgs, say: &mut dyn FnMut(&str)) -> u8 {
     // 1. 連上管道。在這之前不讀寫任何安裝相關的東西。
@@ -1152,6 +1213,19 @@ fn run_worker(args: &WorkerArgs, say: &mut dyn FnMut(&str)) -> u8 {
         say(&format!("送不出訊息：{e}"));
         return 3;
     }
+    match &args.job {
+        WorkerJob::Install { install_to } => run_install_worker(args, conn, install_to, say),
+        WorkerJob::Uninstall => run_uninstall_worker(args, conn, say),
+    }
+}
+
+/// 寫檔程式的安裝流程，接在 [`run_worker`] 連上管道之後。
+fn run_install_worker(
+    args: &WorkerArgs,
+    conn: elevated::Conn,
+    install_to: &Path,
+    say: &mut dyn FnMut(&str),
+) -> u8 {
     // 3. 開始接收取消。接收的執行緒拿走 conn，主執行緒之後只用 sender 送訊息。
     let sender = match conn.sender() {
         Ok(s) => s,
@@ -1185,53 +1259,75 @@ fn run_worker(args: &WorkerArgs, say: &mut dyn FnMut(&str)) -> u8 {
         return 3;
     }
     // 4. 建立環境。
-    let env = match &args.test {
-        Some((root, reg)) => {
-            let env = Env::for_test_all_users(root, reg);
-            if let Err(e) = install::prepare_test_env(&env, reg) {
-                return worker_refuse(&sender, &format!("準備測試環境失敗：{e}"), say);
-            }
-            env
-        }
-        None => match Env::all_users() {
-            Ok(env) => env,
-            Err(e) => {
-                return worker_refuse(&sender, &format!("取得系統資料夾失敗：{e}"), say);
-            }
-        },
+    let env = match worker_env(args) {
+        Ok(env) => env,
+        Err(why) => return worker_refuse(&sender, install_refused(), &why, say),
     };
     // 5. 取得自己的位置。
     let exe = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => {
-            return worker_refuse(&sender, &format!("找不到自己的位置：{e}"), say);
+            return worker_refuse(
+                &sender,
+                install_refused(),
+                &format!("找不到自己的位置：{e}"),
+                say,
+            );
         }
     };
     // 6. 核對身分和安裝資料夾。以下任何一項不成立，都還沒有寫入任何東西。
     match role::detect(&exe) {
         Ok(Role::Install) => {}
-        Ok(_) => return worker_refuse(&sender, "身分不對：這支程式不是安裝檔", say),
-        Err(e) => return worker_refuse(&sender, &format!("判斷不出身分：{e}"), say),
+        Ok(_) => {
+            return worker_refuse(
+                &sender,
+                install_refused(),
+                "身分不對：這支程式不是安裝檔",
+                say,
+            );
+        }
+        Err(e) => {
+            return worker_refuse(
+                &sender,
+                install_refused(),
+                &format!("判斷不出身分：{e}"),
+                say,
+            );
+        }
     }
     let check = match install::check(&env, &exe) {
         Ok(c) => c,
-        Err(e) => return worker_refuse(&sender, &format!("安裝前檢查失敗：{e}"), say),
+        Err(e) => {
+            return worker_refuse(
+                &sender,
+                install_refused(),
+                &format!("安裝前檢查失敗：{e}"),
+                say,
+            );
+        }
     };
     if check.manifest.scope_locked && check.manifest.scope_default == payload::InstallScope::User {
-        return worker_refuse(&sender, "這個安裝檔鎖定只安裝給目前使用者，不動手", say);
-    }
-    let proposed = check.conflict.as_ref().and_then(|c| c.proposed.as_ref());
-    if args.install_to != check.install_dir && Some(&args.install_to) != proposed {
         return worker_refuse(
             &sender,
+            install_refused(),
+            "這個安裝檔鎖定只安裝給目前使用者，不動手",
+            say,
+        );
+    }
+    let proposed = check.conflict.as_ref().and_then(|c| c.proposed.as_ref());
+    if install_to != check.install_dir && Some(install_to) != proposed.map(PathBuf::as_path) {
+        return worker_refuse(
+            &sender,
+            install_refused(),
             &format!(
                 "安裝資料夾不是安裝核心算出來的位置，不動手：{}",
-                args.install_to.display()
+                install_to.display()
             ),
             say,
         );
     }
-    say(&format!("安裝到：{}", args.install_to.display()));
+    say(&format!("安裝到：{}", install_to.display()));
+    sweep_trash(&env, say);
     // 7. 安裝。進度送不出去就算了，結果才重要。
     let mut progress = |p: Progress| {
         let _ = sender.send(&ToUi::Progress {
@@ -1239,12 +1335,12 @@ fn run_worker(args: &WorkerArgs, say: &mut dyn FnMut(&str)) -> u8 {
             total: p.total_bytes,
         });
     };
-    let result = install::install_watched(&env, &exe, &args.install_to, &mut progress, &cancel);
+    let result = install::install_watched(&env, &exe, install_to, &mut progress, &cancel);
     // 8. 送出結果。
     if let Err(e) = &result {
         say(&format!("失敗：{e}"));
     }
-    let finished = finished_of(result, &args.install_to);
+    let finished = finished_of(result, install_to);
     say(&format!("結果：{finished:?}"));
     let code = if matches!(finished, Finished::Installed { .. }) {
         0
@@ -1254,6 +1350,121 @@ fn run_worker(args: &WorkerArgs, say: &mut dyn FnMut(&str)) -> u8 {
     send_finished(&sender, finished, say);
     // 9. 不等接收執行緒。行程結束時管道自動關閉，已經寫入的資料仍然讀得到。
     code
+}
+
+/// 寫檔程式的解除安裝流程，接在 [`run_worker`] 連上管道之後（任務單 097）。
+///
+/// 解除安裝不能取消，所以不接收訊息。`conn` 保留到函式結束；安裝畫面中途關閉時照樣做完，
+/// 只是結果送不出去。
+fn run_uninstall_worker(args: &WorkerArgs, conn: elevated::Conn, say: &mut dyn FnMut(&str)) -> u8 {
+    let sender = match conn.sender() {
+        Ok(s) => s,
+        Err(e) => {
+            say(&format!("無法複製管道：{e}"));
+            return 3;
+        }
+    };
+    // 以下到呼叫解除安裝核心為止，任何一步失敗時都還沒有刪除任何東西。
+    let refused = Finished::UninstallFailed { removed: false };
+    let env = match worker_env(args) {
+        Ok(env) => env,
+        Err(why) => return worker_refuse(&sender, refused, &why, say),
+    };
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            return worker_refuse(&sender, refused, &format!("找不到自己的位置：{e}"), say);
+        }
+    };
+    let journal = match role::detect(&exe) {
+        Ok(Role::Uninstall { journal }) => journal,
+        Ok(_) => {
+            return worker_refuse(&sender, refused, "身分不對：這支程式不是解除安裝程式", say);
+        }
+        Err(e) => {
+            return worker_refuse(&sender, refused, &format!("判斷不出身分：{e}"), say);
+        }
+    };
+    // 工作資料夾是解除安裝資料夾時，那個資料夾會刪不掉。
+    let _ = std::env::set_current_dir(&env.data_dir);
+    let install_dir = match uninstall_target(&env, &exe, &journal) {
+        Ok(dir) => dir,
+        Err(why) => return worker_refuse(&sender, refused, &why, say),
+    };
+    sweep_trash(&env, say);
+    let result = uninstall::uninstall_running(&env, &journal, &exe, say);
+    log_uninstall(&result, say);
+    let finished = fit_finished(uninstall_finished(&result, &install_dir));
+    say(&format!("結果：{finished:?}"));
+    let code = if matches!(finished, Finished::Uninstalled { .. }) {
+        0
+    } else {
+        1
+    };
+    send_finished(&sender, finished, say);
+    code
+}
+
+/// 解除安裝前的檢查，回傳日誌記的安裝資料夾。這個函式不刪除任何東西。
+///
+/// 順序不能改變：先由 `exe` 上層資料夾的名稱取得 App ID，設定並檢查那個資料夾的存取權限，
+/// 之後才讀取日誌。
+fn uninstall_target(env: &Env, exe: &Path, journal_path: &Path) -> Result<PathBuf, String> {
+    let dir = exe.parent().ok_or("解除安裝程式沒有上層資料夾")?;
+    let app_id = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .ok_or("解除安裝資料夾的名稱不是 App ID")?;
+    if !roots::uninstall_dir(env, app_id)
+        .as_os_str()
+        .eq_ignore_ascii_case(dir.as_os_str())
+    {
+        return Err(format!(
+            "解除安裝程式不在這個範圍的解除安裝資料夾裡，不動手：{}",
+            exe.display()
+        ));
+    }
+    secure::secure_existing(env, app_id)
+        .map_err(|e| format!("無法設定解除安裝資料夾的存取權限：{e}"))?;
+    let runs = journal::read(journal_path).map_err(|e| format!("讀不懂解除安裝紀錄：{e}"))?;
+    let installed = uninstall::installed(env, &runs).map_err(|e| e.to_string())?;
+    let last = installed.runs.last().ok_or("紀錄裡沒有裝好的安裝")?;
+    if !last.begin.app_id.eq_ignore_ascii_case(app_id) {
+        return Err("解除安裝紀錄的 App ID 跟資料夾名稱不一樣".into());
+    }
+    Ok(last.begin.install_dir.clone())
+}
+
+/// 清單在管道訊息裡最多使用的大小。一則訊息的上限是 64 KB（`elevated::MAX_LINE`）。
+const LIST_LIMIT: usize = 48 * 1024;
+
+/// 縮短清單，讓結果放得進一則管道訊息。超過上限的那一項和後面全部的項目都捨去。
+fn fit_list(list: Vec<String>) -> Vec<String> {
+    let mut used = 0usize;
+    list.into_iter()
+        .take_while(|item| {
+            // JSON 會把反斜線寫成兩個字元，所以乘以 2。另外加上引號和逗號。
+            used += item.len() * 2 + 4;
+            used <= LIST_LIMIT
+        })
+        .collect()
+}
+
+/// 縮短解除安裝結果裡的清單。
+fn fit_finished(finished: Finished) -> Finished {
+    match finished {
+        Finished::Uninstalled { kept } => Finished::Uninstalled {
+            kept: fit_list(kept),
+        },
+        Finished::UninstallIncomplete { left } => Finished::UninstallIncomplete {
+            left: fit_list(left),
+        },
+        Finished::UninstallInUse { apps } => Finished::UninstallInUse {
+            apps: fit_list(apps),
+        },
+        other => other,
+    }
 }
 
 fn run_install(env: &Env, args: &Args, exe: &Path, say: &mut dyn FnMut(&str)) -> u8 {
@@ -1589,19 +1800,33 @@ fn uninstall_outcome(
     result: &Result<UninstallReport, UninstallError>,
     install_dir: &Path,
 ) -> UiOutcome {
+    ui_outcome(uninstall_finished(result, install_dir)).0
+}
+
+/// 解除安裝核心的結果轉成管道上的結果。
+fn uninstall_finished(
+    result: &Result<UninstallReport, UninstallError>,
+    install_dir: &Path,
+) -> Finished {
     match result {
-        Ok(r) => UiOutcome::Uninstalled {
+        Ok(r) => Finished::Uninstalled {
             kept: kept_list(r, install_dir),
         },
-        Err(UninstallError::Incomplete(r)) => {
-            UiOutcome::UninstallIncomplete(left_over(&r.report, None, install_dir))
-        }
+        Err(UninstallError::Incomplete(r)) => Finished::UninstallIncomplete {
+            left: left_over(&r.report, None, install_dir),
+        },
+        // 入口還在，可以再解除安裝一次。
+        Err(UninstallError::MoveAway(_)) => Finished::UninstallIncomplete {
+            left: vec![install::UNINSTALL_EXE.to_string()],
+        },
         // 有程式開著要刪的檔案：什麼都沒動，請使用者先結束它們（任務單 024）。
-        Err(UninstallError::InUse(names)) => UiOutcome::UninstallInUse(names.clone()),
+        Err(UninstallError::InUse(names)) => Finished::UninstallInUse {
+            apps: names.clone(),
+        },
         // 項目都拆了，只剩日誌或空資料夾沒收掉。
-        Err(UninstallError::Cleanup(_)) => UiOutcome::UninstallFailed { removed: true },
+        Err(UninstallError::Cleanup(_)) => Finished::UninstallFailed { removed: true },
         // 日誌讀不懂、對不起來、位置不允許：什麼都沒動。
-        Err(_) => UiOutcome::UninstallFailed { removed: false },
+        Err(_) => Finished::UninstallFailed { removed: false },
     }
 }
 
@@ -1965,7 +2190,9 @@ mod tests {
             WorkerArgs {
                 pipe: PIPE.into(),
                 ui_pid: 1234,
-                install_to: PathBuf::from(r"C:\t\Machine\Programs\Foo"),
+                job: WorkerJob::Install {
+                    install_to: PathBuf::from(r"C:\t\Machine\Programs\Foo"),
+                },
                 test: Some((PathBuf::from(r"C:\t"), r"Software\DewTest\abc".into())),
                 log: Some(PathBuf::from(r"C:\t\l.txt")),
             }
@@ -1974,7 +2201,12 @@ mod tests {
         let a = parse_worker(&v(&[PIPE, "7", "--install-to", r"C:\Program Files\Foo"])).unwrap();
         assert_eq!(a.test, None);
         assert_eq!(a.log, None);
-        assert_eq!(a.install_to, PathBuf::from(r"C:\Program Files\Foo"));
+        assert_eq!(
+            a.job,
+            WorkerJob::Install {
+                install_to: PathBuf::from(r"C:\Program Files\Foo")
+            }
+        );
     }
 
     #[test]
@@ -2043,6 +2275,114 @@ mod tests {
         assert!(launch(&v(&["--worker"])).is_err());
         // --worker 不是第一個參數時，不當成寫檔程式。
         assert!(launch(&v(&["--no-ui", "--worker", PIPE, "1"])).is_err());
+    }
+
+    #[test]
+    fn parse_worker_解除安裝() {
+        let a = parse_worker(&v(&[PIPE, "7", "--uninstall"])).unwrap();
+        assert_eq!(a.job, WorkerJob::Uninstall);
+        assert_eq!((a.test, a.log), (None, None));
+        let a = parse_worker(&v(&[
+            PIPE,
+            "7",
+            "--uninstall",
+            "--test-env",
+            r"C:\t",
+            r"Software\DewTest\abc",
+            "--log",
+            r"C:\t\log.txt",
+        ]))
+        .unwrap();
+        assert_eq!(a.job, WorkerJob::Uninstall);
+        assert_eq!(
+            a.test,
+            Some((PathBuf::from(r"C:\t"), r"Software\DewTest\abc".to_string()))
+        );
+        assert_eq!(a.log, Some(PathBuf::from(r"C:\t\log.txt")));
+    }
+
+    #[test]
+    fn parse_worker_解除安裝的錯誤() {
+        let err = |a: &[&str]| parse_worker(&v(a)).unwrap_err();
+        let both = "--uninstall 和 --install-to 不能一起使用";
+        assert_eq!(
+            err(&[PIPE, "1", "--uninstall", "--install-to", r"C:\t\Foo"]),
+            both
+        );
+        assert_eq!(
+            err(&[PIPE, "1", "--install-to", r"C:\t\Foo", "--uninstall"]),
+            both
+        );
+        assert_eq!(
+            err(&[PIPE, "1", "--uninstall", "--uninstall"]),
+            "--uninstall 只能出現一次"
+        );
+        assert_eq!(err(&[PIPE, "1"]), "缺 --install-to <資料夾>");
+    }
+
+    #[test]
+    fn 解除安裝的四種結果對到畫面() {
+        let list = vec!["a".to_string()];
+        for (finished, outcome) in [
+            (
+                Finished::Uninstalled { kept: list.clone() },
+                UiOutcome::Uninstalled { kept: list.clone() },
+            ),
+            (
+                Finished::UninstallIncomplete { left: list.clone() },
+                UiOutcome::UninstallIncomplete(list.clone()),
+            ),
+            (
+                Finished::UninstallInUse { apps: list.clone() },
+                UiOutcome::UninstallInUse(list.clone()),
+            ),
+            (
+                Finished::UninstallFailed { removed: true },
+                UiOutcome::UninstallFailed { removed: true },
+            ),
+            (
+                Finished::UninstallFailed { removed: false },
+                UiOutcome::UninstallFailed { removed: false },
+            ),
+        ] {
+            assert_eq!(
+                ui_outcome(finished.clone()),
+                (outcome, None),
+                "{finished:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn 搬不走時算沒有拆完() {
+        let dir = PathBuf::from(r"C:\t\Foo");
+        let result = Err(UninstallError::MoveAway(io::Error::from_raw_os_error(5)));
+        let left = vec!["uninstall.exe".to_string()];
+        assert_eq!(
+            uninstall_finished(&result, &dir),
+            Finished::UninstallIncomplete { left: left.clone() }
+        );
+        assert_eq!(
+            uninstall_outcome(&result, &dir),
+            UiOutcome::UninstallIncomplete(left)
+        );
+    }
+
+    #[test]
+    fn 縮短清單() {
+        assert_eq!(fit_list(vec![]), Vec::<String>::new());
+        let short = vec!["a.txt".to_string(), r"data\readme.txt".to_string()];
+        assert_eq!(fit_list(short.clone()), short);
+        for item in ["x".repeat(200), "\\".repeat(200)] {
+            let long = vec![item; 2000];
+            let cut = fit_list(long.clone());
+            assert!(!cut.is_empty() && cut.len() < long.len(), "{}", cut.len());
+            assert_eq!(cut[..], long[..cut.len()]);
+            let message = ToUi::Finished {
+                result: Finished::Uninstalled { kept: cut },
+            };
+            elevated::encode(&message).unwrap();
+        }
     }
 
     #[test]
@@ -2604,7 +2944,12 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(b.pipe, PIPE);
         assert_eq!(b.ui_pid, 1234);
-        assert_eq!(b.install_to, dir);
+        assert_eq!(
+            b.job,
+            WorkerJob::Install {
+                install_to: dir.clone()
+            }
+        );
         assert_eq!(b.test, None);
         assert_eq!(b.log, None);
     }
@@ -2620,7 +2965,12 @@ mod tests {
         let a = parse_worker(&strings(&args[1..])).unwrap();
         assert_eq!(a.test, Some((root.clone(), reg.clone())));
         assert_eq!(a.log, Some(log));
-        assert_eq!(a.install_to, dir);
+        assert_eq!(
+            a.job,
+            WorkerJob::Install {
+                install_to: dir.clone()
+            }
+        );
         // 沒有記錄檔時不接 --log。
         let test = (root, reg, None);
         let args = worker_args(PIPE, 77, &dir, Some(&test));

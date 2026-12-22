@@ -22,7 +22,7 @@ pub enum ToUi {
     Finished { result: Finished },
 }
 
-/// 安裝的結果，內容對應安裝畫面的結果頁。
+/// 安裝或解除安裝的結果，內容對應畫面的結果頁。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Finished {
@@ -43,6 +43,14 @@ pub enum Finished {
     Cancelled,
     /// 有程式開著升級要取代或搬走的檔案，什麼都沒動。`apps` 是程式名稱。
     InUse { apps: Vec<String> },
+    /// 解除安裝完成。`kept` 是留下的檔案和資料夾，內容是顯示用的文字。
+    Uninstalled { kept: Vec<String> },
+    /// 解除安裝沒有做完。`left` 是顯示用的項目，入口還在，可以再解除安裝一次。
+    UninstallIncomplete { left: Vec<String> },
+    /// 有程式開著要刪除的檔案，什麼都沒動。
+    UninstallInUse { apps: Vec<String> },
+    /// 解除安裝失敗。`removed` 是 `true` 時程式已經移除，只是收尾沒有做完。
+    UninstallFailed { removed: bool },
 }
 
 /// 安裝失敗的原因，對應畫面的 `Cause`。
