@@ -1,6 +1,6 @@
 # 102：有上次沒做完的安裝或解除安裝時，範圍固定在那個範圍
 
-- 狀態：待做
+- 狀態：完成（commit 訊息開頭為「feat(stub): 有上次沒做完的安裝或解除安裝時固定範圍」）
 - 危險區：是。改的是 `crates/stub/src/install.rs` 和 `crates/stub/src/install/` 底下的檔案
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查
@@ -128,3 +128,10 @@ cargo test --locked -p stub -- --test-threads=1
 - 改了哪些函式和欄位。
 - 每個新測試的名稱和結果，以及四個指令的結果。
 - 單子沒有寫到、自己判斷的地方。
+
+## 實作時的調整
+
+- `Setup::go` 只有 `install::tests` 用得到，所以 `scope/tests.rs` 另外寫了 `crash_after_files`，直接呼叫 `install_with` 做出未完成標記。
+- 解除安裝資訊機碼的路徑使用 `install::tests::APP_ID`，沒有從清單讀取。
+- 跑完全部測試後，測試機碼和暫存資料夾都沒有留下殘留。
+

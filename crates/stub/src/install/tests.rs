@@ -1366,6 +1366,24 @@ fn check_有未完成標記() {
 }
 
 #[test]
+fn check_解除安裝沒做完() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    // 只刪解除安裝資訊機碼，日誌留著，模擬解除安裝拆到登錄表之後就停了。
+    let key = s.key();
+    assert!(key.starts_with(&s.t.reg_root), "只能刪測試機碼底下的東西");
+    let name = HSTRING::from(key.as_str());
+    // SAFETY: 只刪測試機碼底下的解除安裝資訊機碼，name 以 0 結尾。
+    let err = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &name) };
+    assert_eq!(err, ERROR_SUCCESS);
+    let c = check_untouched(&s);
+    assert!(c.installed.is_none(), "{c:?}");
+    assert!(c.uninstall_unfinished, "{c:?}");
+    assert!(!c.previous_unfinished, "{c:?}");
+    assert_eq!(c.kind, Kind::Fresh);
+}
+
+#[test]
 fn check_裝完但標記沒刪掉_算裝過() {
     let s = Setup::new();
     let hooks = Hooks {

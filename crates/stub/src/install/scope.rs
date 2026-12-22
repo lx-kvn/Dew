@@ -77,8 +77,8 @@ pub fn check_scopes(user: &Env, machine: &Env, exe: &Path) -> Result<ScopeCheck,
     let decision = decide(
         user_check.manifest.scope_default,
         user_check.manifest.scope_locked,
-        user_check.installed.is_some(),
-        machine_check.installed.is_some(),
+        occupied(&user_check),
+        occupied(&machine_check),
     );
     Ok(ScopeCheck {
         user: user_check,
@@ -87,9 +87,15 @@ pub fn check_scopes(user: &Env, machine: &Env, exe: &Path) -> Result<ScopeCheck,
     })
 }
 
+/// 這個範圍是否要當成已經安裝過：裝好的、上次沒裝完的、上次沒拆完的都算（ADR-0015 第 5 節）。
+fn occupied(c: &Check) -> bool {
+    c.installed.is_some() || c.previous_unfinished || c.uninstall_unfinished
+}
+
 /// 依清單的預設範圍 `d`、是否鎖定，以及兩種範圍是否已經安裝過，決定這次安裝的範圍。
 ///
-/// 「已經安裝過」不看 `Kind`，包含 `Kind::Unrecognized`。
+/// 這裡的「已經安裝過」指已經安裝過，或有上次沒做完的安裝或解除安裝（見 [`occupied`]）。
+/// 不看 `Kind`，包含 `Kind::Unrecognized`。
 fn decide(
     d: InstallScope,
     locked: bool,

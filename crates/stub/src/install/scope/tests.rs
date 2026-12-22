@@ -1,11 +1,15 @@
 //! `check_scopes` 的測試。全部在 TestEnv 的暫存資料夾和測試機碼底下，不碰 HKLM。
 
 use std::fs;
+use std::sync::atomic::AtomicBool;
 
 use payload::InstallScope::{self, Machine, User};
+use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
+use windows::core::HSTRING;
 
-use super::super::tests::{Setup, look};
-use super::super::{Kind, install};
+use super::super::tests::{APP_ID, Setup, look};
+use super::super::{Hooks, Kind, TEST_REG_PREFIX, install, install_with};
 use super::*;
 use crate::env::testing::{fake_exe, manifest_for, write_installer};
 
@@ -44,6 +48,41 @@ fn install_in(s: &Setup, scope: InstallScope) {
         .folder_name
         .clone();
     install(env, &s.exe, &env.programs_dir.join(folder)).unwrap();
+}
+
+/// 讓 `s` 的環境在 `after_files` 當掉，留下未完成標記。
+/// `Setup::go` 只有 `install::tests` 看得到，所以這裡直接呼叫 `install_with`。
+fn crash_after_files(s: &Setup) {
+    let hooks = Hooks {
+        fail_point: Some("after_files"),
+        crash: true,
+        ..Hooks::default()
+    };
+    let cancel = AtomicBool::new(false);
+    let result = install_with(
+        s.env(),
+        &s.exe,
+        &s.dir,
+        &hooks,
+        &mut |_| {},
+        &mut |_| {},
+        &cancel,
+    );
+    assert!(result.is_err());
+    assert!(s.marker());
+}
+
+/// 先在整台電腦範圍正常安裝，再刪掉解除安裝資訊機碼，模擬上次解除安裝拆到登錄表之後就停了。
+fn uninstall_unfinished_in_machine(s: &Setup) {
+    install_in(s, Machine);
+    let key = format!(r"{}\{APP_ID}", s.t.env_all_users.uninstall_key_parent);
+    assert!(key.starts_with(TEST_REG_PREFIX), "只能刪測試機碼底下的東西");
+    let name = HSTRING::from(key.as_str());
+    // SAFETY: 只刪測試機碼底下的解除安裝資訊機碼，name 以 0 結尾。
+    let err = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &name) };
+    assert_eq!(err, ERROR_SUCCESS);
+    let c = check(&s.t.env_all_users, &s.exe).unwrap();
+    assert!(c.uninstall_unfinished, "{c:?}");
 }
 
 fn scopes(s: &Setup) -> ScopeCheck {
@@ -270,4 +309,92 @@ fn check_scopes_沒有副作用() {
 fn 兩個環境放反了_直接中止() {
     let s = Setup::new();
     let _ = check_scopes(&s.t.env_all_users, &s.t.env, &s.exe);
+}
+
+#[test]
+fn 目前使用者有未完成標記_固定在目前使用者() {
+    let s = Setup::new();
+    write_scoped(&s, User, false);
+    crash_after_files(&s);
+    let c = scopes(&s);
+    assert_eq!(
+        c.decision,
+        ScopeDecision::Fixed {
+            scope: User,
+            why: FixedWhy::InstalledBefore
+        }
+    );
+    assert!(c.user.installed.is_none());
+    assert!(c.user.previous_unfinished);
+}
+
+#[test]
+fn 整台電腦有未完成標記_固定在整台電腦() {
+    let s = Setup::all_users();
+    write_scoped(&s, User, false);
+    crash_after_files(&s);
+    let c = scopes(&s);
+    assert_eq!(
+        c.decision,
+        ScopeDecision::Fixed {
+            scope: Machine,
+            why: FixedWhy::InstalledBefore
+        }
+    );
+    assert!(c.machine.previous_unfinished);
+}
+
+#[test]
+fn 整台電腦解除安裝沒做完_固定在整台電腦() {
+    let s = Setup::new();
+    write_scoped(&s, User, false);
+    uninstall_unfinished_in_machine(&s);
+    let c = scopes(&s);
+    assert_eq!(
+        c.decision,
+        ScopeDecision::Fixed {
+            scope: Machine,
+            why: FixedWhy::InstalledBefore
+        }
+    );
+    assert!(c.machine.uninstall_unfinished);
+    assert!(!c.user.uninstall_unfinished);
+}
+
+#[test]
+fn 有未完成標記_鎖定另一個範圍_擋下來() {
+    let s = Setup::all_users();
+    write_scoped(&s, User, false);
+    crash_after_files(&s);
+    write_scoped(&s, User, true);
+    let c = scopes(&s);
+    assert_eq!(
+        c.decision,
+        ScopeDecision::Blocked(BlockedWhy::LockedToOther { installed: Machine })
+    );
+}
+
+#[test]
+fn 一邊已安裝_另一邊有未完成標記_擋下來() {
+    let s = Setup::all_users();
+    write_scoped(&s, User, false);
+    install_in(&s, User);
+    crash_after_files(&s);
+    let c = scopes(&s);
+    assert_eq!(
+        c.decision,
+        ScopeDecision::Blocked(BlockedWhy::InstalledInBoth)
+    );
+}
+
+#[test]
+fn 有未完成標記時_check_scopes_沒有副作用() {
+    let s = Setup::all_users();
+    write_scoped(&s, User, false);
+    crash_after_files(&s);
+    let before = look(&s);
+    let c = scopes(&s);
+    assert!(matches!(c.decision, ScopeDecision::Fixed { .. }));
+    assert_eq!(look(&s), before);
+    assert!(s.marker());
 }

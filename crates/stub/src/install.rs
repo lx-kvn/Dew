@@ -563,6 +563,9 @@ pub struct Check {
     pub version_order: Option<VersionOrder>,
     /// 有上次沒裝完的東西，真的開始安裝時會先還原它。
     pub previous_unfinished: bool,
+    /// 上次解除安裝拆到登錄表之後就停了（`state::Situation::UninstallUnfinished`）。
+    /// 真的開始安裝時會先接著做完那次解除安裝。
+    pub uninstall_unfinished: bool,
     /// 第一次安裝、預設位置又被別的資料夾使用時是 `Some`。其他情況都是 `None`。
     /// 這時 `install_dir` 仍然是預設位置，改裝的位置在 `Conflict::proposed`。
     pub conflict: Option<Conflict>,
@@ -627,6 +630,7 @@ pub fn check(env: &Env, exe: &Path) -> Result<Check, InstallError> {
         .unwrap_or_default();
     let (observed, previous_unfinished) = state::assume_cleaned(observed, marker.is_some());
     let situation = state::classify(env, &app_id, &observed);
+    let uninstall_unfinished = matches!(situation, state::Situation::UninstallUnfinished);
 
     let (installed, kind, version_order, install_dir) = match situation {
         state::Situation::Fresh | state::Situation::UninstallUnfinished => {
@@ -670,6 +674,7 @@ pub fn check(env: &Env, exe: &Path) -> Result<Check, InstallError> {
         kind,
         version_order,
         previous_unfinished,
+        uninstall_unfinished,
         conflict,
     })
 }
