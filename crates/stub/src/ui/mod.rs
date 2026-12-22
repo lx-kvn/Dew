@@ -44,7 +44,8 @@ pub struct Screen {
     pub new_version: String,
     /// 第一次安裝、預設位置被別的資料夾使用時是 `Some`。其他情況都是 `None`。
     pub conflict: Option<ConflictPrompt>,
-    /// 範圍的勾選框。解除安裝畫面一律是 `None`。
+    /// 範圍的勾選框。解除安裝畫面只有範圍是整台電腦時是 `Some`，用來決定要不要等待權限，
+    /// 不畫勾選框。
     pub scope: Option<ScopeOption>,
     /// 開啟時就不安裝。`Some` 時直接顯示不安裝的結果頁，優先於 `already_installed`。
     pub blocked: Option<Blocked>,
@@ -161,6 +162,8 @@ pub enum Outcome {
     /// 解除安裝失敗，沒有清單可列。`removed`：程式本身已經拆掉，只剩收尾沒做完
     /// （剩下空資料夾或紀錄）；`false` 是什麼都還沒動
     UninstallFailed { removed: bool },
+    /// 寫檔程式在解除安裝途中意外結束：有些項目可能已經移除，再解除安裝一次會接著做完
+    UninstallInterrupted,
 }
 
 /// 呼叫的人實際做事的地方。所有方法都在畫面執行緒被呼叫，要馬上回來，

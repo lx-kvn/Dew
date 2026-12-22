@@ -127,6 +127,13 @@ fn main() -> ExitCode {
         enabled: false,
         other: None,
     });
+    let mut uninstall_machine = screen(Mode::Uninstall, &icon, false);
+    uninstall_machine.install_path = "C:\\Program Files\\Haze".into();
+    uninstall_machine.scope = Some(ScopeOption {
+        machine: true,
+        enabled: false,
+        other: None,
+    });
     let mut blocked_locked_machine = screen(Mode::Install, &icon, false);
     blocked_locked_machine.blocked = Some(Blocked::LockedToMachine);
     let mut blocked_locked_user = screen(Mode::Install, &icon, false);
@@ -297,6 +304,22 @@ fn main() -> ExitCode {
         ("46-scope-off-pressed", &scope_off, Scene::ScopePressed),
         ("47-scope-on-hover", &scope_on, Scene::ScopeHover),
         ("48-scope-on-pressed", &scope_on, Scene::ScopePressed),
+        ("49-uninstall-machine", &uninstall_machine, Scene::Initial),
+        (
+            "50-uninstall-machine-waiting",
+            &uninstall_machine,
+            Scene::Waiting,
+        ),
+        (
+            "51-uninstall-machine-denied",
+            &uninstall_machine,
+            Scene::Denied,
+        ),
+        (
+            "52-uninstall-interrupted",
+            &uninstall_machine,
+            Scene::Result(Outcome::UninstallInterrupted),
+        ),
     ];
 
     let shooter = match Shooter::new() {

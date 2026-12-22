@@ -1,5 +1,6 @@
 //! 整合測試（任務單 097）：以一般權限啟動解除安裝的寫檔程式（`uninstall.exe --worker … --uninstall`）。
-//! 全部使用 `TestEnv` 的暫存位置（整台電腦範圍的測試環境），不寫入 HKLM，也不提升權限。
+//! 任務單 106 另外加上從解除安裝原檔開始、不開畫面的解除安裝。
+//! 全部使用 `TestEnv` 的暫存位置，不寫入 HKLM，也不提升權限。
 
 use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
@@ -7,7 +8,8 @@ use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
@@ -20,6 +22,9 @@ use stub::roots::uninstall_dir;
 const STUB: &str = env!("CARGO_BIN_EXE_stub");
 const APP_EXE: &[u8] = b"MZ fake app";
 const README: &[u8] = b"hello";
+/// 暫存那份寫在記錄檔的最後一行。
+const COPY_DONE: &str = "暫存那份結束";
+const WAIT: Duration = Duration::from_secs(30);
 
 struct Fixture {
     t: TestEnv,
@@ -108,6 +113,54 @@ impl Fixture {
         self.uninstall_with(&self.uninstaller())
     }
 
+    /// 安裝到目前使用者範圍的測試環境，回傳安裝資料夾。
+    fn install_current_user(&self) -> PathBuf {
+        fs::create_dir_all(&self.t.env.start_menu_dir).unwrap();
+        fs::create_dir_all(&self.t.env.programs_dir).unwrap();
+        let dir = self.t.env.programs_dir.join("Foo");
+        stub::install::install(&self.t.env, &self.installer, &dir).unwrap();
+        dir
+    }
+
+    /// 執行解除安裝的原檔（`--no-ui`），等暫存那份做完，回傳記錄。
+    /// 之後清掉暫存那份，讓 `TestEnv` 能刪除暫存根目錄。
+    fn uninstall_without_ui(&self, exe: &Path, log: &str) -> String {
+        let mut c = Command::new(exe);
+        self.test_args(&mut c, log);
+        let mut child = c.arg("--no-ui").spawn().unwrap();
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() >= WAIT {
+                // 只結束這個測試自己啟動的行程。
+                let _ = child.kill();
+                panic!("解除安裝的原檔沒有結束，log：\n{}", self.log_text(log));
+            }
+            sleep(Duration::from_millis(50));
+        };
+        assert!(status.success(), "log：\n{}", self.log_text(log));
+        while self.log_text(log).lines().last() != Some(COPY_DONE) {
+            assert!(
+                start.elapsed() < WAIT,
+                "等不到「{COPY_DONE}」，log：\n{}",
+                self.log_text(log)
+            );
+            sleep(Duration::from_millis(50));
+        }
+        // 暫存那份的行程可能還沒完全結束，所以重試。
+        loop {
+            let swept = stub::self_delete::sweep(&self.t.env, Path::new(STUB));
+            if swept.skipped.is_empty() {
+                break;
+            }
+            assert!(start.elapsed() < WAIT, "清不掉暫存那份：{swept:?}");
+            sleep(Duration::from_millis(100));
+        }
+        self.log_text(log)
+    }
+
     fn uninstall_key(&self) -> String {
         format!(
             r"{}\{}",
@@ -130,14 +183,14 @@ impl Fixture {
 
     fn assert_nothing_installed(&self) {
         let log = self.log_text("uninstall.log");
-        assert!(!self.install_dir.exists(), "安裝資料夾還在，log：\n{log}");
-        let mut shortcuts = Vec::new();
-        files_under(&self.t.env_all_users.start_menu_dir, &mut shortcuts);
-        assert!(shortcuts.is_empty(), "捷徑還在，log：\n{log}");
         assert!(
             !hkcu_key_exists(&self.uninstall_key()),
             "機碼還在，log：\n{log}"
         );
+        assert!(!self.install_dir.exists(), "安裝資料夾還在，log：\n{log}");
+        let mut shortcuts = Vec::new();
+        files_under(&self.t.env_all_users.start_menu_dir, &mut shortcuts);
+        assert!(shortcuts.is_empty(), "捷徑還在，log：\n{log}");
         assert!(!self.udir().exists(), "解除安裝資料夾還在，log：\n{log}");
     }
 
@@ -334,6 +387,46 @@ fn 畫面中途關閉也會拆完() {
     let code = exit_code(&proc);
     assert_eq!(code, 0, "log：\n{}", f.log_text("uninstall.log"));
     f.assert_nothing_installed();
+}
+
+#[test]
+fn 整台電腦範圍_沒有畫面_從原檔開始拆得乾淨() {
+    let f = Fixture::installed();
+    let log = f.uninstall_without_ui(&f.uninstaller(), "uninstall.log");
+    assert!(log.contains("完成：拆掉"), "log：\n{log}");
+    f.assert_nothing_installed();
+}
+
+#[test]
+fn 兩種範圍都安裝_只拆自己的範圍() {
+    // 拆整台電腦範圍，目前使用者範圍要留著。
+    let f = Fixture::installed();
+    let user_dir = f.install_current_user();
+    let user_udir = uninstall_dir(&f.t.env, &f.app_id);
+    let user_key = format!(r"{}\{}", f.t.env.uninstall_key_parent, f.app_id);
+    let log = f.uninstall_without_ui(&f.uninstaller(), "uninstall.log");
+    assert!(log.contains("完成：拆掉"), "log：\n{log}");
+    f.assert_nothing_installed();
+    assert!(user_dir.join("app.exe").is_file(), "log：\n{log}");
+    assert!(user_dir.join("data").join("readme.txt").is_file());
+    assert!(user_udir.join(stub::journal::FILE_NAME).is_file());
+    assert!(user_udir.join("uninstall.exe").is_file());
+    assert!(hkcu_key_exists(&user_key));
+
+    // 反過來拆目前使用者範圍，整台電腦範圍要留著。
+    let f = Fixture::installed();
+    let user_dir = f.install_current_user();
+    let user_udir = uninstall_dir(&f.t.env, &f.app_id);
+    let user_key = format!(r"{}\{}", f.t.env.uninstall_key_parent, f.app_id);
+    let log = f.uninstall_without_ui(&user_udir.join("uninstall.exe"), "uninstall.log");
+    assert!(log.contains("完成：拆掉"), "log：\n{log}");
+    assert!(!user_dir.exists(), "log：\n{log}");
+    assert!(!user_udir.exists(), "log：\n{log}");
+    assert!(!hkcu_key_exists(&user_key));
+    assert!(f.install_dir.join("app.exe").is_file(), "log：\n{log}");
+    assert!(f.udir().join(stub::journal::FILE_NAME).is_file());
+    assert!(f.uninstaller().is_file());
+    assert!(hkcu_key_exists(&f.uninstall_key()));
 }
 
 #[test]

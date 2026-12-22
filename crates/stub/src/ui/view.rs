@@ -66,6 +66,8 @@ const UNDO_TOP: f32 = 352.0;
 /// 拖曳頁下方範圍勾選框那一列的垂直中心
 const OPT_Y: f32 = 366.0;
 const OPT_LABEL: &str = "供此電腦的所有使用者使用";
+/// 使用者在權限確認視窗按了「否」之後的說明。安裝和解除安裝共用。
+const DENIED_TEXT: &str = "未取得系統管理員權限。";
 /// 完成頁最多有三個按鈕，另外兩個加間距約 270，視窗寬 600、左右各留 32 後剩 536，所以主要按鈕最多約 240。
 const OPEN_BTN_MAX_W: f32 = 240.0;
 
@@ -444,6 +446,10 @@ impl App {
         // 文字原則：標題只講結果，內文只放能幫上忙的資訊；按鈕用動詞；
         // 用詞跟 Windows 繁中一致（開啟、關閉、解除安裝、檔案總管），程式名稱用「」。
         match outcome {
+            // 解除安裝畫面不能出現安裝的文字。這時什麼都還沒有移除。
+            Outcome::ElevationDenied if self.mode == Mode::Uninstall => {
+                self.info_for(&Outcome::UninstallFailed { removed: false })
+            }
             Outcome::Installed { kept, left_behind } => {
                 let title = match &self.s.kind {
                     InstallKind::Fresh => format!("已安裝「{n}」"),
@@ -595,6 +601,13 @@ impl App {
                 Glyph::Bang,
                 format!("無法完整解除安裝「{n}」"),
                 format!("「{n}」已移除，但部分資料夾無法刪除。"),
+                vec![],
+                vec![btn("關閉", Act::Done, true)],
+            ),
+            Outcome::UninstallInterrupted => Info::new(
+                Glyph::Bang,
+                format!("無法完整解除安裝「{n}」"),
+                "解除安裝已中斷。再解除安裝一次，以移除其餘項目。".into(),
                 vec![],
                 vec![btn("關閉", Act::Done, true)],
             ),
@@ -1005,22 +1018,38 @@ impl App {
         }
     }
 
+    /// 目前的範圍是不是整台電腦。
+    fn is_machine(&self) -> bool {
+        self.s.scope.as_ref().is_some_and(|s| s.machine)
+    }
+
+    /// 解除安裝要不要先倒數。整台電腦範圍不倒數，權限確認視窗就是反悔的機會。
+    fn has_grace(&self) -> bool {
+        self.mode == Mode::Uninstall && !self.is_machine()
+    }
+
     /// 送出「開始」。範圍是整台電腦時，同時進入等待權限確認的狀態。
     fn push_start(&mut self) {
-        self.waiting = self.s.scope.as_ref().is_some_and(|s| s.machine);
+        self.waiting = self.is_machine();
         self.actions.push(Action::Start);
     }
 
     /// 寫檔程式已經交還前景的權利（`Notifier::foreground`）：結束等待狀態。
     pub fn elevation_ready(&mut self) {
         self.waiting = false;
+        // 解除安裝沒有逐項的進度，進度條會一直是空的，所以先填到和倒數結束時相同的位置。
+        if self.mode == Mode::Uninstall
+            && let Page::Drag(d) = &mut self.page
+        {
+            d.bar.target = GRACE_BAR;
+        }
         self.last_tick = Instant::now();
     }
 
     pub fn work_progress(&mut self, p: f32) {
         self.waiting = false;
-        // 解除安裝：前 25% 是倒數用掉的，真正的進度接在後面
-        let p = if self.mode == Mode::Uninstall {
+        // 有倒數的解除安裝：前 25% 是倒數用掉的，真正的進度接在後面
+        let p = if self.has_grace() {
             GRACE_BAR + p.clamp(0.0, 1.0) * (1.0 - GRACE_BAR)
         } else {
             p
@@ -1088,8 +1117,8 @@ impl App {
     }
 
     fn start_absorb(&mut self, v: (f32, f32)) {
-        // 解除安裝先倒數，倒數完才開始（任務單 025）；安裝馬上開始
-        let grace = self.mode == Mode::Uninstall;
+        // 目前使用者的解除安裝先倒數，倒數完才開始（任務單 025）；安裝和整台電腦的解除安裝馬上開始
+        let grace = self.has_grace();
         let Page::Drag(d) = &mut self.page else {
             return;
         };
@@ -1203,7 +1232,9 @@ impl App {
 
     /// 範圍勾選框現在能不能點。
     fn scope_ready(&self) -> bool {
-        self.prev.is_none()
+        // 解除安裝畫面不畫勾選框，所以也不能有可以點的範圍。
+        self.mode == Mode::Install
+            && self.prev.is_none()
             && !self.waiting
             && matches!(&self.page, Page::Drag(d)
                 if matches!(d.phase, Phase::Idle | Phase::Returning))
@@ -1819,7 +1850,7 @@ impl App {
         // 路徑平常收起來（畫面保持乾淨），滑到資料夾上或拖曳中才出現。
         // 範圍是整台電腦時，放進資料夾後改顯示正在等待權限，這時不畫路徑。
         let pa = d.path.x.clamp(0.0, 1.0) * a;
-        if install && self.waiting {
+        if self.waiting {
             self.text(
                 g,
                 "正在等待系統管理員權限…",
@@ -1911,9 +1942,11 @@ impl App {
             }
         }
 
-        // 範圍的勾選框和被拒絕的說明
+        // 範圍的勾選框和被拒絕的說明。解除安裝畫面只有說明。
         if install {
             self.draw_scope(g, t, d, a);
+        } else if self.denied {
+            self.draw_denied(g, t, 340.0, a * d.icon_alpha());
         }
 
         // 倒數期間的「復原」（倒數完淡出）
@@ -2009,15 +2042,20 @@ impl App {
             a,
         );
         if self.denied {
-            self.text(
-                g,
-                "未取得系統管理員權限。",
-                &self.fonts.sub,
-                rect(0.0, OPT_Y + 17.0, W, OPT_Y + 33.0),
-                t.danger_text,
-                a,
-            );
+            self.draw_denied(g, t, OPT_Y + 17.0, a);
         }
+    }
+
+    /// 沒有取得系統管理員權限的說明，置中畫在 `top` 開始的一列。
+    fn draw_denied(&self, g: &Gfx, t: &Theme, top: f32, a: f32) {
+        self.text(
+            g,
+            DENIED_TEXT,
+            &self.fonts.sub,
+            rect(0.0, top, W, top + 16.0),
+            t.danger_text,
+            a,
+        );
     }
 
     fn draw_info(&self, g: &Gfx, t: &Theme, i: &Info, a: f32) {
@@ -3513,6 +3551,116 @@ mod grace_tests {
             assert_eq!(i.buttons[0].label, "關閉");
             assert!(i.buttons[0].primary);
         }
+    }
+
+    // ---------- 106：整台電腦範圍的解除安裝 ----------
+
+    fn app_uninstall_machine() -> App {
+        let mut a = app(Mode::Uninstall, false);
+        a.s.scope = Some(ScopeOption {
+            machine: true,
+            enabled: false,
+            other: None,
+        });
+        a
+    }
+
+    #[test]
+    fn 解除安裝整台電腦_放下就開始_不倒數() {
+        let mut a = app_uninstall_machine();
+        drop_in(&mut a);
+        assert_eq!(a.actions, vec![Action::Start]);
+        assert!(a.waiting);
+        assert!(drag(&a).grace.is_none());
+        run(&mut a, 5.0);
+        assert_eq!(a.actions, vec![Action::Start]);
+    }
+
+    #[test]
+    fn 解除安裝整台電腦_沒有復原按鈕() {
+        let mut a = app_uninstall_machine();
+        drop_in(&mut a);
+        run(&mut a, 1.0);
+        assert!(!a.undo_ready());
+    }
+
+    #[test]
+    fn 解除安裝整台電腦_按否_回到拖曳頁可以再拖() {
+        let mut a = app_uninstall_machine();
+        drop_in(&mut a);
+        a.work_done(Outcome::ElevationDenied);
+        run(&mut a, 1.0);
+        assert_eq!(drag(&a).phase, Phase::Idle);
+        assert!(a.denied);
+        drop_in(&mut a);
+        assert!(!a.denied);
+        assert_eq!(starts(&a), 2);
+    }
+
+    #[test]
+    fn 解除安裝整台電腦_取得權限後進度條到四分之一() {
+        let mut a = app_uninstall_machine();
+        drop_in(&mut a);
+        a.elevation_ready();
+        assert!(!a.waiting);
+        assert_eq!(drag(&a).bar.target, GRACE_BAR);
+    }
+
+    #[test]
+    fn 解除安裝整台電腦_沒有可以點的勾選框() {
+        let mut a = app_uninstall_machine();
+        let (x, y) = scope_center(&a);
+        assert_ne!(a.hit(x, y), Hit::Scope);
+        // 即使範圍標成可以切換，解除安裝畫面也不能點。
+        if let Some(s) = a.s.scope.as_mut() {
+            s.enabled = true;
+        }
+        assert_ne!(a.hit(x, y), Hit::Scope);
+    }
+
+    #[test]
+    fn 解除安裝整台電腦_開始後不能關閉() {
+        let mut a = app_uninstall_machine();
+        drop_in(&mut a);
+        a.request_close();
+        assert!(!a.quit);
+        assert!(!a.actions.contains(&Action::Cancel));
+    }
+
+    #[test]
+    fn 解除安裝中斷_顯示再解除安裝一次() {
+        let mut a = app_uninstall_machine();
+        a.show_result(&Outcome::UninstallInterrupted);
+        let Page::Info(i) = &a.page else {
+            panic!("應該顯示結果頁");
+        };
+        assert!(i.glyph == Glyph::Bang);
+        assert_eq!(i.title, "無法完整解除安裝「Haze」");
+        assert_eq!(i.msg, "解除安裝已中斷。再解除安裝一次，以移除其餘項目。");
+        assert!(i.lines.is_empty());
+        assert_eq!(i.buttons.len(), 1);
+        assert_eq!(i.buttons[0].label, "關閉");
+        assert!(i.buttons[0].primary);
+    }
+
+    #[test]
+    fn 解除安裝_沒有取得權限的結果頁不寫安裝() {
+        let a = app_uninstall_machine();
+        let i = a.info_for(&Outcome::ElevationDenied);
+        assert_eq!(i.title, "無法解除安裝「Haze」");
+        assert_eq!(i.msg, "沒有移除任何東西。");
+    }
+
+    #[test]
+    fn 解除安裝目前使用者_照舊倒數() {
+        let mut a = app(Mode::Uninstall, false);
+        assert!(a.s.scope.is_none());
+        drop_in(&mut a);
+        run(&mut a, 3.9);
+        assert_eq!(starts(&a), 0);
+        run(&mut a, 0.3);
+        assert_eq!(starts(&a), 1);
+        assert!(!a.waiting);
     }
 
     #[test]

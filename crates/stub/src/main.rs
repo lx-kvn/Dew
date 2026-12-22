@@ -18,6 +18,8 @@
 //! 暫存那份收到 `--uninstall-from <日誌> --parent <handle>`（只有 stub 自己會傳）才真的動手拆，
 //! 原檔收到的測試參數原樣跟在後面（正式環境就只有這兩個）。暫存那份開「拖到資源回收筒」的
 //! 畫面（任務單 021），有 `--no-ui` 才照 016 不開畫面直接拆（整合測試用）。
+//! 暫存那份依照日誌的位置選擇範圍。範圍是整台電腦時，畫面以系統管理員權限啟動解除安裝
+//! 資料夾裡的寫檔程式（任務單 106）。
 //!
 //! 除了暫存那份的那兩個參數，有參數就一定要 `--test-env`，測試機碼一定要在
 //! `Software\DewTest\` 底下，安裝資料夾一定要在暫存根目錄底下。結果寫進 `--log`（視窗程式沒有主控台）。
@@ -50,7 +52,7 @@ use payload::InstallScope;
 use stub::elevated::{
     self, DriveError, Event, Finished, Sender, ToUi, ToWorker, WireCause, WorkerProcess,
 };
-use stub::env::Env;
+use stub::env::{Env, Scope};
 use stub::install::{
     self, BlockedWhy, Check, Conflict, InstallError, InstallReport, Kind as CheckKind, Progress,
     ScopeCheck, ScopeDecision, TEST_REG_PREFIX,
@@ -437,6 +439,7 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
     };
 
     // 清掉之前留下的暫存那份（失敗不影響後面）。自己是暫存那份的話會跳過自己。
+    // 兩種範圍都從目前使用者的暫存資料夾開啟畫面，所以這裡和交棒都使用目前使用者的環境。
     let swept = self_delete::sweep(&env, &exe);
     say(&format!("清殘留：刪掉 {} 個", swept.removed.len()));
     for (p, why) in &swept.skipped {
@@ -448,7 +451,10 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
         // 寫檔程式在上面已經回傳，不會走到這裡。
         Launch::Production | Launch::Worker(_) => None,
         Launch::ProductionCopy { from, parent } => {
-            return run_copy(&env, from, parent, true, &exe, say);
+            let Some(machine) = machine_env(None, say) else {
+                return 2;
+            };
+            return run_copy(&env, &machine, from, parent, None, &exe, say);
         }
         Launch::TestUi(args) | Launch::Headless(args) => Some(args),
     };
@@ -462,7 +468,10 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
         let (Some(from), Some(parent)) = (&args.from, &args.parent) else {
             return 2;
         };
-        return run_copy(&env, from, parent, !args.no_ui, &exe, say);
+        let Some(machine) = machine_env(test_args, say) else {
+            return 2;
+        };
+        return run_copy(&env, &machine, from, parent, test_args, &exe, say);
     }
     match role::detect(&exe) {
         Ok(Role::Install) => match &launch {
@@ -474,24 +483,9 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
                 run_install(&env, args, &exe, say)
             }
             _ => {
-                // 整台電腦範圍的環境只有開安裝畫面時才需要。
-                let machine = match test_args {
-                    Some(args) => {
-                        let machine = Env::for_test_all_users(&args.test_root, &args.reg_root);
-                        if let Err(e) = install::prepare_test_env(&machine, &args.reg_root) {
-                            say(&format!("準備測試環境失敗：{e}"));
-                            return 2;
-                        }
-                        machine
-                    }
-                    None => match Env::all_users() {
-                        Ok(machine) => machine,
-                        Err(e) => {
-                            say(&format!("取得系統資料夾失敗：{e}"));
-                            show_error("無法取得系統資料夾，無法繼續。");
-                            return 2;
-                        }
-                    },
+                // 安裝身分只有開安裝畫面時才需要整台電腦範圍的環境。
+                let Some(machine) = machine_env(test_args, say) else {
+                    return 2;
                 };
                 run_install_ui(&env, &machine, &exe, test_args, say)
             }
@@ -510,6 +504,29 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
             say(&format!("判斷不出身分：{e}"));
             2
         }
+    }
+}
+
+/// 建立畫面行程使用的整台電腦範圍環境。`test` 是 `None` 時是正式環境。
+/// 失敗時寫入記錄（正式環境另外顯示訊息框）並回傳 `None`，呼叫的人以結束碼 2 結束。
+fn machine_env(test: Option<&Args>, say: &mut dyn FnMut(&str)) -> Option<Env> {
+    match test {
+        Some(args) => {
+            let machine = Env::for_test_all_users(&args.test_root, &args.reg_root);
+            if let Err(e) = install::prepare_test_env(&machine, &args.reg_root) {
+                say(&format!("準備測試環境失敗：{e}"));
+                return None;
+            }
+            Some(machine)
+        }
+        None => match Env::all_users() {
+            Ok(machine) => Some(machine),
+            Err(e) => {
+                say(&format!("取得系統資料夾失敗：{e}"));
+                show_error("無法取得系統資料夾，無法繼續。");
+                None
+            }
+        },
     }
 }
 
@@ -695,13 +712,7 @@ fn run_install_ui(
         machine: slot(machine, &sc.machine),
         is_machine: chosen == InstallScope::Machine,
         exe: exe.to_path_buf(),
-        test: test.map(|a| {
-            (
-                a.test_root.clone(),
-                a.reg_root.clone(),
-                a.log.as_ref().map(|l| l.with_extension("worker.txt")),
-            )
-        }),
+        test: worker_test(test),
         launcher: runas_worker,
         cancel: Arc::new(AtomicBool::new(false)),
         main_exe: Arc::new(Mutex::new(None)),
@@ -733,6 +744,17 @@ struct ScopeSlot {
 
 /// 組寫檔程式命令列用的測試參數：（暫存根目錄, 測試機碼, 寫檔程式的記錄檔）。
 type WorkerTest = (PathBuf, String, Option<PathBuf>);
+
+/// 由畫面行程的參數組出寫檔程式的測試參數。記錄檔是 `--log` 的檔名改用 `worker.txt` 副檔名。
+fn worker_test(test: Option<&Args>) -> Option<WorkerTest> {
+    test.map(|a| {
+        (
+            a.test_root.clone(),
+            a.reg_root.clone(),
+            a.log.as_ref().map(|l| l.with_extension("worker.txt")),
+        )
+    })
+}
 
 /// 啟動寫檔程式的方式。正式程式一律是 `runas_worker`，測試可以換成自己的函式。
 type Launcher = fn(exe: &Path, args: &[OsString], owner: Option<HWND>) -> io::Result<WorkerProcess>;
@@ -903,6 +925,24 @@ fn worker_args(
         "--install-to".into(),
         install_to.as_os_str().to_owned(),
     ];
+    push_test_args(&mut args, test);
+    args
+}
+
+/// 解除安裝的寫檔程式的參數，不含程式本身的路徑。順序固定，`--worker` 一定是第一個。
+fn uninstall_worker_args(pipe: &str, ui_pid: u32, test: Option<&WorkerTest>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "--worker".into(),
+        pipe.into(),
+        ui_pid.to_string().into(),
+        "--uninstall".into(),
+    ];
+    push_test_args(&mut args, test);
+    args
+}
+
+/// 在寫檔程式的參數後面接上測試參數。正式環境什麼都不接。
+fn push_test_args(args: &mut Vec<OsString>, test: Option<&WorkerTest>) {
     if let Some((root, reg, log)) = test {
         args.push("--test-env".into());
         args.push(root.as_os_str().to_owned());
@@ -912,7 +952,6 @@ fn worker_args(
             args.push(log.as_os_str().to_owned());
         }
     }
-    args
 }
 
 /// 把參數接成一行命令列，引號和反斜線照 `CommandLineToArgvW` 的規則處理。
@@ -1551,15 +1590,34 @@ fn run_hand_off(
     }
 }
 
-/// 暫存那份：確認身分、等原檔結束，然後開畫面（`ui`）或直接照日誌拆。
+/// 依照日誌的位置選擇解除安裝要用的環境。日誌在整台電腦範圍的 `data_dir` 底下剛好兩層
+/// （`<data_dir>\<App ID>\<日誌>`）時是整台電腦，其他情況都是目前使用者。
+/// 這裡只選環境。日誌的位置是不是正確，由 `uninstall` 的允許的根檢查決定。
+fn uninstall_env<'a>(user: &'a Env, machine: &'a Env, journal: &Path) -> &'a Env {
+    let base = journal.parent().and_then(Path::parent);
+    if base.is_some_and(|b| {
+        b.as_os_str()
+            .eq_ignore_ascii_case(machine.data_dir.as_os_str())
+    }) {
+        machine
+    } else {
+        user
+    }
+}
+
+/// 暫存那份：確認身分、等原檔結束，依照日誌的位置選擇範圍，然後開畫面或直接照日誌拆。
+/// `user` 是目前使用者的環境，確認暫存那份的位置時使用。`test` 是 `None` 時是正式環境，
+/// 一律開畫面。
 fn run_copy(
-    env: &Env,
+    user: &Env,
+    machine: &Env,
     journal: &Path,
     parent: &str,
-    ui: bool,
+    test: Option<&Args>,
     exe: &Path,
     say: &mut dyn FnMut(&str),
 ) -> u8 {
+    let ui = test.is_none_or(|a| !a.no_ui);
     let mut refuse = |why: String| {
         say(&why);
         if ui {
@@ -1573,14 +1631,15 @@ fn run_copy(
         Ok(Some(_)) => return refuse("身分不對：這支程式有安裝內容，不是解除安裝程式".into()),
         Err(e) => return refuse(format!("讀不懂程式裡的安裝內容：{e}")),
     }
-    if !self_delete::is_handed_off_copy(env, exe) {
+    if !self_delete::is_handed_off_copy(user, exe) {
         return refuse("身分不對：這支程式不在暫存資料夾的交棒位置，不動手".into());
     }
     if let Err(e) = self_delete::wait_for_parent(parent) {
         return refuse(format!("等原檔失敗：{e}"));
     }
+    let env = uninstall_env(user, machine, journal);
     if ui {
-        return run_uninstall_ui(env, journal, say);
+        return run_uninstall_ui(env, journal, test, say);
     }
     log_uninstall(&uninstall::uninstall(env, journal), say)
 }
@@ -1608,7 +1667,13 @@ fn log_uninstall(
 }
 
 /// 暫存那份開「拖到資源回收筒」的畫面，使用者拖進去才真的拆。
-fn run_uninstall_ui(env: &Env, journal: &Path, say: &mut dyn FnMut(&str)) -> u8 {
+/// `test` 只用來組寫檔程式的命令列，正式環境是 `None`。
+fn run_uninstall_ui(
+    env: &Env,
+    journal: &Path,
+    test: Option<&Args>,
+    say: &mut dyn FnMut(&str),
+) -> u8 {
     let screen = match uninstall_screen(env, journal) {
         Ok(s) => s,
         Err(e) => {
@@ -1622,12 +1687,13 @@ fn run_uninstall_ui(env: &Env, journal: &Path, say: &mut dyn FnMut(&str)) -> u8 
         screen.name, screen.install_path
     ));
     let log = Arc::new(Mutex::new(Vec::new()));
-    let worker = UninstallWorker {
-        env: env.clone(),
-        journal: journal.to_path_buf(),
-        install_dir: PathBuf::from(&screen.install_path),
-        log: log.clone(),
-    };
+    let worker = uninstall_worker(
+        env,
+        journal,
+        Path::new(&screen.install_path),
+        test,
+        log.clone(),
+    );
     let result = ui::run(screen, worker);
     for line in log.lock().map(|l| l.clone()).unwrap_or_default() {
         say(&line);
@@ -1684,7 +1750,12 @@ fn uninstall_screen(env: &Env, journal_path: &Path) -> Result<Screen, String> {
         kind: InstallKind::Fresh,
         new_version: run.begin.app_version.clone(),
         conflict: None,
-        scope: None,
+        // 只有整台電腦範圍填入，畫面用它決定要不要等待權限。
+        scope: (env.scope == Scope::AllUsers).then_some(ScopeOption {
+            machine: true,
+            enabled: false,
+            other: None,
+        }),
         blocked: None,
     })
 }
@@ -1726,17 +1797,116 @@ fn reg_string(root: RegRoot, key: &str, name: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
-/// 畫面叫它做事：另一條執行緒呼叫解除安裝核心。不能取消（2026-12-13 使用者決定）。
+/// 畫面叫它做事：目前使用者範圍在另一條執行緒呼叫解除安裝核心，整台電腦範圍則以系統管理員
+/// 權限啟動寫檔程式。不能取消（2026-12-13 使用者決定）。
 struct UninstallWorker {
     env: Env,
     journal: PathBuf,
     install_dir: PathBuf,
     /// 核心的詳細結果，畫面關掉之後寫進 log。
     log: Arc<Mutex<Vec<String>>>,
+    /// 整台電腦範圍時是 `Some`：以系統管理員權限啟動解除安裝資料夾裡的程式。
+    machine: Option<MachineUninstall>,
+}
+
+/// 啟動解除安裝的寫檔程式需要的資料。
+#[derive(Clone)]
+struct MachineUninstall {
+    /// 解除安裝資料夾裡的 `uninstall.exe`。不能使用暫存那份，因為一般權限的程式寫得進去。
+    exe: PathBuf,
+    /// 正式環境是 `None`。
+    test: Option<WorkerTest>,
+    launcher: Launcher,
+}
+
+/// 依照環境的範圍建立解除安裝畫面的 `Worker`。
+fn uninstall_worker(
+    env: &Env,
+    journal: &Path,
+    install_dir: &Path,
+    test: Option<&Args>,
+    log: Arc<Mutex<Vec<String>>>,
+) -> UninstallWorker {
+    let machine = (env.scope == Scope::AllUsers).then(|| MachineUninstall {
+        // 日誌和解除安裝程式在同一個解除安裝資料夾裡。
+        exe: journal.with_file_name(self_delete::COPY_NAME),
+        test: worker_test(test),
+        launcher: runas_worker,
+    });
+    UninstallWorker {
+        env: env.clone(),
+        journal: journal.to_path_buf(),
+        install_dir: install_dir.to_path_buf(),
+        log,
+        machine,
+    }
+}
+
+impl UninstallWorker {
+    /// 整台電腦範圍：以 `runas` 啟動寫檔程式，由 `elevated::drive` 驅動。
+    fn start_machine(&self, machine: MachineUninstall, notify: Notifier) {
+        let log = self.log.clone();
+        let for_thread = notify.clone();
+        // HWND 不能跨執行緒傳，所以先換成整數。
+        let owner = notify.hwnd().0 as usize;
+        let spawned = thread::Builder::new()
+            .name("elevate".into())
+            .spawn(move || {
+                let owner = HWND(owner as _);
+                let mut launch = |pipe: &str| {
+                    let args =
+                        uninstall_worker_args(pipe, std::process::id(), machine.test.as_ref());
+                    (machine.launcher)(&machine.exe, &args, Some(owner))
+                };
+                let mut on_event = |e: Event| match e {
+                    Event::Foreground => for_thread.foreground(),
+                    Event::Progress { done, total } => {
+                        if total > 0 {
+                            for_thread.progress(done as f32 / total as f32);
+                        }
+                    }
+                };
+                // 解除安裝不能取消，所以取消旗標永遠不會設起來。
+                let never = AtomicBool::new(false);
+                let result = elevated::drive(&mut launch, &mut on_event, &never);
+                if let Ok(mut l) = log.lock() {
+                    l.push(format!("寫檔程式的結果：{result:?}"));
+                }
+                for_thread.done(drive_uninstall_outcome(result));
+            });
+        if spawned.is_err() {
+            // 執行緒開不起來：什麼都還沒動。
+            notify.done(UiOutcome::UninstallFailed { removed: false });
+        }
+    }
+}
+
+/// `drive` 的結果對到解除安裝畫面的結果。
+fn drive_uninstall_outcome(r: Result<Finished, DriveError>) -> UiOutcome {
+    match r {
+        Ok(
+            f @ (Finished::Uninstalled { .. }
+            | Finished::UninstallIncomplete { .. }
+            | Finished::UninstallInUse { .. }
+            | Finished::UninstallFailed { .. }),
+        ) => ui_outcome(f).0,
+        // 安裝的結果，正常不會發生。
+        Ok(_) => UiOutcome::UninstallInterrupted,
+        // ERROR_CANCELLED：使用者在權限確認視窗按了「否」。
+        Err(DriveError::Launch(e)) if e.raw_os_error() == Some(1223) => UiOutcome::ElevationDenied,
+        Err(DriveError::Launch(_) | DriveError::Pipe(_) | DriveError::NotConnected(_)) => {
+            UiOutcome::UninstallFailed { removed: false }
+        }
+        Err(DriveError::Lost(_)) => UiOutcome::UninstallInterrupted,
+    }
 }
 
 impl Worker for UninstallWorker {
     fn start(&mut self, notify: Notifier) {
+        if let Some(machine) = &self.machine {
+            self.start_machine(machine.clone(), notify);
+            return;
+        }
         let env = self.env.clone();
         let journal = self.journal.clone();
         let install_dir = self.install_dir.clone();
@@ -3184,5 +3354,141 @@ mod tests {
             }
         );
         assert_eq!(exe, Some(PathBuf::from(r"C:\t\Foo\a.exe")));
+    }
+
+    // ---------- 106：整台電腦範圍的解除安裝 ----------
+
+    #[test]
+    fn 解除安裝的環境_依日誌位置選擇() {
+        let root = Path::new(r"C:\t");
+        let user = Env::for_test(root, r"Software\DewTest\abc");
+        let machine = Env::for_test_all_users(root, r"Software\DewTest\abc");
+        let scope = |journal: PathBuf| uninstall_env(&user, &machine, &journal).scope;
+        let name = journal::FILE_NAME;
+        let m = &machine.data_dir;
+        assert_eq!(scope(m.join("abc123").join(name)), Scope::AllUsers);
+        assert_eq!(
+            scope(user.data_dir.join("abc123").join(name)),
+            Scope::CurrentUser
+        );
+        let upper = PathBuf::from(m.to_string_lossy().to_uppercase());
+        assert_eq!(scope(upper.join("abc123").join(name)), Scope::AllUsers);
+        assert_eq!(
+            scope(m.join("abc123").join("sub").join(name)),
+            Scope::CurrentUser
+        );
+        assert_eq!(scope(m.join(name)), Scope::CurrentUser);
+        assert_eq!(
+            scope(PathBuf::from(r"D:\other\abc123").join(name)),
+            Scope::CurrentUser
+        );
+    }
+
+    #[test]
+    fn 解除安裝的寫檔程式參數讀得回來() {
+        let parsed = |test: Option<&WorkerTest>| {
+            let args = strings(&uninstall_worker_args(PIPE, 42, test));
+            assert_eq!(args[0], "--worker");
+            parse_worker(&args[1..]).unwrap()
+        };
+        let a = parsed(None);
+        assert_eq!(a.job, WorkerJob::Uninstall);
+        assert_eq!((a.pipe.as_str(), a.ui_pid), (PIPE, 42));
+        assert_eq!((a.test, a.log), (None, None));
+
+        let test: WorkerTest = (
+            PathBuf::from(r"C:\t"),
+            r"Software\DewTest\abc".to_string(),
+            Some(PathBuf::from(r"C:\t\log.worker.txt")),
+        );
+        let a = parsed(Some(&test));
+        assert_eq!(a.job, WorkerJob::Uninstall);
+        assert_eq!(
+            a.test,
+            Some((PathBuf::from(r"C:\t"), r"Software\DewTest\abc".to_string()))
+        );
+        assert_eq!(a.log, Some(PathBuf::from(r"C:\t\log.worker.txt")));
+    }
+
+    #[test]
+    fn 解除安裝的驅動結果_對應畫面() {
+        let list = vec!["a".to_string()];
+        let e = || io::Error::other("x");
+        for (result, outcome) in [
+            (
+                Ok(Finished::Uninstalled { kept: list.clone() }),
+                UiOutcome::Uninstalled { kept: list.clone() },
+            ),
+            (
+                Ok(Finished::UninstallIncomplete { left: list.clone() }),
+                UiOutcome::UninstallIncomplete(list.clone()),
+            ),
+            (
+                Ok(Finished::UninstallInUse { apps: list.clone() }),
+                UiOutcome::UninstallInUse(list.clone()),
+            ),
+            (
+                Ok(Finished::UninstallFailed { removed: true }),
+                UiOutcome::UninstallFailed { removed: true },
+            ),
+            (Ok(Finished::Cancelled), UiOutcome::UninstallInterrupted),
+            (
+                Err(DriveError::Launch(io::Error::from_raw_os_error(1223))),
+                UiOutcome::ElevationDenied,
+            ),
+            (
+                Err(DriveError::Launch(io::Error::from_raw_os_error(2))),
+                UiOutcome::UninstallFailed { removed: false },
+            ),
+            (
+                Err(DriveError::Pipe(e())),
+                UiOutcome::UninstallFailed { removed: false },
+            ),
+            (
+                Err(DriveError::NotConnected(e())),
+                UiOutcome::UninstallFailed { removed: false },
+            ),
+            (Err(DriveError::Lost(e())), UiOutcome::UninstallInterrupted),
+        ] {
+            assert_eq!(drive_uninstall_outcome(result), outcome);
+        }
+    }
+
+    #[test]
+    fn 解除安裝畫面_只有整台電腦填範圍() {
+        let t = TestEnv::new();
+        let exe = scoped_installer(&t, InstallScope::User, false, "1.2.3");
+        let app_id = manifest_for(&[("app.exe", b"MZ-fake-main")]).app_id;
+        for env in [&t.env, &t.env_all_users] {
+            install_default(env, &exe);
+            let journal = roots::uninstall_dir(env, &app_id).join(journal::FILE_NAME);
+            let s = uninstall_screen(env, &journal).unwrap();
+            let expected = (env.scope == Scope::AllUsers).then_some(ScopeOption {
+                machine: true,
+                enabled: false,
+                other: None,
+            });
+            assert_eq!(s.scope, expected, "{:?}", env.scope);
+        }
+    }
+
+    #[test]
+    fn 解除安裝工作_整台電腦啟動解除安裝資料夾裡的程式() {
+        let t = TestEnv::new();
+        let dir = t.env_all_users.data_dir.join("abc123");
+        let journal = dir.join(journal::FILE_NAME);
+        let worker = |env: &Env| {
+            uninstall_worker(
+                env,
+                &journal,
+                Path::new(r"C:\t\Foo"),
+                None,
+                Arc::new(Mutex::new(Vec::new())),
+            )
+        };
+        let machine = worker(&t.env_all_users).machine.expect("整台電腦範圍");
+        assert_eq!(machine.exe, dir.join("uninstall.exe"));
+        assert_eq!(machine.test, None);
+        assert!(worker(&t.env).machine.is_none());
     }
 }

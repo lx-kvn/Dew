@@ -244,10 +244,16 @@ fn dir_exists(dir: &Path) -> io::Result<bool> {
         Err(e) => return Err(e),
     };
     if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-        return Err(io::Error::other("解除安裝資料夾的路徑是重新導向點"));
+        return Err(io::Error::other(format!(
+            "資料夾的路徑是重新導向點：{}",
+            dir.display()
+        )));
     }
     if !meta.is_dir() {
-        return Err(io::Error::other("解除安裝資料夾的路徑不是資料夾"));
+        return Err(io::Error::other(format!(
+            "此路徑不是資料夾：{}",
+            dir.display()
+        )));
     }
     Ok(true)
 }
@@ -287,7 +293,7 @@ fn check_owner(app_dir: &Path, sd: &Descriptor) -> io::Result<()> {
     if !trusted {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "解除安裝資料夾不是由系統管理員建立的",
+            format!("資料夾不是由系統管理員建立的：{}", app_dir.display()),
         ));
     }
     Ok(())
