@@ -1,6 +1,6 @@
 # 107：整台電腦範圍的解除安裝畫面在「資源回收筒」前面顯示盾牌
 
-- 狀態：待做
+- 狀態：完成，截圖待使用者確認（commit 訊息開頭為「feat(stub): 解除安裝畫面顯示需要權限的盾牌」）
 - 危險區：否
 - 建議模型：DeepSeek
 - 審查：Opus，使用者看截圖
@@ -31,12 +31,14 @@
 
    | 情況 | 畫法 |
    |---|---|
-   | `!install && self.is_machine()`，而且 `g.shield` 是 `Some(s)` | `tw` 是 `measure(&self.dw, tl, &self.fonts.label, 400.0).0 + 2.0`。以 `shield_label_x(TARGET.0, tw)` 取得 `(sx, tx)`。盾牌畫在 `rect(sx, ly + 1.0, sx + 16.0, ly + 17.0)`，文字畫在 `rect(tx, ly, tx + tw, ly + 20.0)` |
+   | `!install && self.is_machine()`，而且 `g.shield` 是 `Some(s)` | `tw` 是 `measure(&self.dw, tl, &self.fonts.label, 400.0).0 + 2.0`。以 `shield_label_x(TARGET.0, tw)` 取得 `(sx, tx)`。盾牌畫在 `rect(sx, ly, sx + 16.0, ly + 16.0)`，文字畫在 `rect(tx, ly, tx + tw, ly + 20.0)` |
    | 其他，包含取不到盾牌圖示 | 與現在相同，不改變任何位置 |
 
    盾牌的 `DrawBitmap` 參數與 `draw_scope` 相同，透明度是 `a`。
 
 3. 拖曳、等待權限、解除安裝中和被拒絕之後，盾牌都一直顯示，文字的位置也不改變。
+
+4. 使用者看截圖後指出盾牌偏低。量測 200% 縮放的截圖，盾牌的中心比文字的中心低 2.5 像素，所以第 2 點的盾牌由 `ly + 1.0` 改為從 `ly` 開始。安裝畫面的勾選框和盾牌也比文字低 3 像素，因此 `draw_scope` 裡 `OPT_LABEL` 的文字框由 `OPT_Y - 9.0` 到 `OPT_Y + 11.0` 改為 `OPT_Y - 8.0` 到 `OPT_Y + 12.0`。勾選框和盾牌的位置不改變。位移使用整數，避免 100% 縮放時圖示變模糊。
 
 ## 測試
 

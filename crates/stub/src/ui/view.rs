@@ -288,6 +288,12 @@ fn btn(label: &str, act: Act, primary: bool) -> Btn {
     }
 }
 
+/// 盾牌加文字置中在 `cx` 時，盾牌左緣和文字左緣的 x。`tw` 是文字寬度。
+fn shield_label_x(cx: f32, tw: f32) -> (f32, f32) {
+    let l = cx - (16.0 + 6.0 + tw) / 2.0;
+    (l, l + 22.0)
+}
+
 /// 兩個顏色之間以 `t` 線性混合，`t` 先夾在 0 到 1 之間。
 fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
     let t = t.clamp(0.0, 1.0);
@@ -1826,7 +1832,31 @@ impl App {
         } else {
             "資源回收筒"
         };
-        self.text(g, tl, &self.fonts.label, col(TARGET.0, ly, 20.0), t.text, a);
+        let machine_uninstall = !install && self.is_machine();
+        if machine_uninstall && let Some(s) = &g.shield {
+            let tw = measure(&self.dw, tl, &self.fonts.label, 400.0).0 + 2.0;
+            let (sx, tx) = shield_label_x(TARGET.0, tw);
+            // SAFETY: 一般 Direct2D 呼叫
+            unsafe {
+                g.rt.DrawBitmap(
+                    s,
+                    Some(&rect(sx, ly, sx + 16.0, ly + 16.0)),
+                    a,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+            self.text(
+                g,
+                tl,
+                &self.fonts.label,
+                rect(tx, ly, tx + tw, ly + 20.0),
+                t.text,
+                a,
+            );
+        } else {
+            self.text(g, tl, &self.fonts.label, col(TARGET.0, ly, 20.0), t.text, a);
+        }
         // 升級、重新安裝、降版、比不出新舊：兩欄名稱下方各寫版本
         let labels = self.version_labels();
         if let Some((left, right)) = &labels {
@@ -2037,7 +2067,7 @@ impl App {
             g,
             OPT_LABEL,
             &self.fonts.label,
-            rect(l + 46.0, OPT_Y - 9.0, l + 46.0 + tw, OPT_Y + 11.0),
+            rect(l + 46.0, OPT_Y - 8.0, l + 46.0 + tw, OPT_Y + 12.0),
             t.text,
             a,
         );
@@ -3661,6 +3691,20 @@ mod grace_tests {
         run(&mut a, 0.3);
         assert_eq!(starts(&a), 1);
         assert!(!a.waiting);
+    }
+
+    #[test]
+    fn 盾牌和文字整組置中() {
+        let cx = 450.0;
+        let tw = 66.0;
+        let (sx, tx) = shield_label_x(cx, tw);
+        assert_eq!((sx, tx), (406.0, 428.0));
+        let left = cx - sx;
+        let right = (tx + tw) - cx;
+        assert!(
+            (left - right).abs() < 1e-6,
+            "盾牌左緣到中心 {left} 和文字右緣到中心 {right} 要相同"
+        );
     }
 
     #[test]
