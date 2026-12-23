@@ -820,3 +820,93 @@ fn 解除安裝資料夾_在本程式自己的資料夾直接底下() {
     let env = fake_env();
     assert_eq!(uninstall_dir(&env, APP), env.data_dir.join(APP));
 }
+
+// ---- 任務單 108：正式的整台電腦範圍可以使用所有人的程式集 ----
+//
+// 這些測試使用正式環境的路徑，只呼叫 `for_run` 和 `check_*`。這些函式只讀取，不會寫入。
+
+fn machine_env() -> Env {
+    Env::all_users().expect("取得系統資料夾失敗")
+}
+
+#[test]
+fn 整台電腦的正式環境建得出允許的根() {
+    let env = machine_env();
+    let dir = env.programs_dir.join("DewTest-108");
+    let r = AllowedRoots::for_run(&env, &dir, APP).unwrap_or_else(|e| panic!("{e}"));
+    let start = &env.start_menu_dir;
+
+    r.check_shortcut(&start.join("DewTest-108.lnk")).unwrap();
+    assert_eq!(
+        rule_of(r.check_shortcut(&start.join("DewTest-108").join("a.lnk"))),
+        Rule::NotShortcut
+    );
+    assert_eq!(
+        rule_of(r.check_shortcut(&start.join("DewTest-108.txt"))),
+        Rule::NotShortcut
+    );
+    assert_eq!(rule_of(r.check_shortcut(start)), Rule::IsRoot);
+    r.check_in_install_dir(&dir.join("a.exe")).unwrap();
+    r.check_in_uninstall_dir(&uninstall_dir(&env, APP).join("uninstall.exe"))
+        .unwrap();
+    let key = format!(r"{}\{APP}", env.uninstall_key_parent);
+    r.check_key("HKLM", &key).unwrap();
+    assert_eq!(rule_of(r.check_key("HKCU", &key)), Rule::BadRegRoot);
+}
+
+#[test]
+fn 只有正式的整台電腦範圍可以用所有人的程式集() {
+    for (scope, reg_root) in [
+        (Scope::AllUsers, RegRoot::Hkcu),
+        (Scope::CurrentUser, RegRoot::Hklm),
+        (Scope::CurrentUser, RegRoot::Hkcu),
+    ] {
+        let mut env = machine_env();
+        env.scope = scope;
+        env.reg_root = reg_root;
+        let err = AllowedRoots::for_run(&env, &install(), APP).unwrap_err();
+        assert_eq!(
+            err.rule,
+            Rule::ForbiddenRoot(COMMON_PROGRAMS),
+            "{scope:?} {reg_root:?}"
+        );
+    }
+}
+
+#[test]
+fn 整台電腦範圍的捷徑資料夾不能是其他系統資料夾() {
+    for (id, shallow) in [
+        (&FOLDERID_CommonStartMenu, false),
+        (&FOLDERID_ProgramData, true),
+        (&FOLDERID_Desktop, false),
+        (&FOLDERID_ProgramFiles, true),
+    ] {
+        let mut env = machine_env();
+        env.start_menu_dir = known_folder(id).unwrap();
+        let err = AllowedRoots::for_run(&env, &install(), APP).unwrap_err();
+        let ok = if shallow {
+            err.rule == Rule::TooShallow
+        } else {
+            matches!(err.rule, Rule::ForbiddenRoot(_))
+        };
+        assert!(ok, "{}：{err:?}", env.start_menu_dir.display());
+    }
+}
+
+#[test]
+fn 整台電腦範圍的安裝目錄不能在所有人的程式集() {
+    let env = machine_env();
+    let start = env.start_menu_dir.clone();
+    for dir in [
+        start.clone(),
+        start.join("Foo"),
+        start.parent().unwrap().to_path_buf(),
+    ] {
+        let err = AllowedRoots::for_run(&env, &dir, APP).unwrap_err();
+        assert!(
+            matches!(err.rule, Rule::ForbiddenRoot(_)),
+            "{}：{err:?}",
+            dir.display()
+        );
+    }
+}

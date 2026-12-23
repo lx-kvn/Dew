@@ -3566,3 +3566,21 @@ fn 空的解除安裝資料夾_當成沒裝過() {
     assert!(!c.uninstall_unfinished);
     s.plain().unwrap();
 }
+
+/// 任務單 108。安裝檔寫在暫存資料夾，`check` 對正式環境只讀取，不會寫入。
+#[test]
+fn 整台電腦的正式環境可以檢查安裝檔() {
+    let t = TestEnv::new();
+    let exe = t.root.join("setup.exe");
+    let data: &[u8] = b"MZ-fake-main";
+    let mut manifest = manifest_for(&[("app.exe", data)]);
+    manifest.app_id = "de000000000000000000000000000108".into();
+    manifest.folder_name = "DewTest-108".into();
+    write_installer(&exe, &fake_exe(), &manifest, &[data], payload::Codec::Xz);
+
+    let env = Env::all_users().expect("取得系統資料夾失敗");
+    let c = check(&env, &exe).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(c.kind, Kind::Fresh);
+    assert_eq!(c.install_dir, env.programs_dir.join("DewTest-108"));
+    assert_eq!(c.conflict, None);
+}

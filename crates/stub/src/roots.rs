@@ -29,7 +29,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{GUID, PCWSTR};
 
-use crate::env::{Env, known_folder};
+use crate::env::{Env, Scope, known_folder};
 use crate::journal::{Op, RegRoot};
 use crate::product::BACKUP_PREFIX;
 
@@ -322,8 +322,13 @@ fn check_no_reparse(root_len: usize, target: &[Vec<u16>]) -> Result<(), Rule> {
     Ok(())
 }
 
+/// `SYSTEM_DIRS` 裡所有人的程式集那一項的名稱。`for_run` 靠它辨認這一項。
+const COMMON_PROGRAMS: &str = "所有人的程式集";
+
 /// 系統資料夾：不能當允許的根，安裝目錄也不能是它們的上層。
 /// 開始功能表的程式集資料夾（FOLDERID_Programs）不在這裡：它就是捷徑的根。
+/// 正式的整台電腦範圍以所有人的程式集作為捷徑的根，所以只有檢查捷徑資料夾時略過這一項，
+/// 檢查安裝目錄時仍然拒絕。
 const SYSTEM_DIRS: &[(&GUID, &str)] = &[
     (&FOLDERID_Profile, "使用者資料夾"),
     (&FOLDERID_UserProfiles, "所有使用者的資料夾"),
@@ -336,7 +341,7 @@ const SYSTEM_DIRS: &[(&GUID, &str)] = &[
     (&FOLDERID_StartMenu, "開始功能表"),
     (&FOLDERID_Startup, "啟動資料夾"),
     (&FOLDERID_CommonStartMenu, "所有人的開始功能表"),
-    (&FOLDERID_CommonPrograms, "所有人的程式集"),
+    (&FOLDERID_CommonPrograms, COMMON_PROGRAMS),
     (&FOLDERID_ProgramData, "ProgramData"),
     (&FOLDERID_Public, "公用資料夾"),
     (&FOLDERID_ProgramFiles, "Program Files"),
@@ -456,7 +461,12 @@ impl AllowedRoots {
         if windows.as_ref().is_some_and(|w| starts_with(&shortcut, w)) {
             return Err(forbid("Windows 資料夾", &shortcut));
         }
+        // 正式的整台電腦範圍（不是測試環境）的捷徑資料夾就是所有人的程式集。
+        let machine = env.scope == Scope::AllUsers && env.reg_root == RegRoot::Hklm;
         for (dir, what) in &system {
+            if machine && *what == COMMON_PROGRAMS {
+                continue;
+            }
             if same(dir, &shortcut) {
                 return Err(forbid(what, &shortcut));
             }
