@@ -188,7 +188,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [095](m6/095-worker-mode.md) | 寫檔程式的執行模式，以及安裝畫面端的驅動函式 | 是 | Sonnet | Opus | 完成 |
 | [096](m6/096-install-ui-scope.md) | 安裝畫面新增範圍的勾選框、等待權限的狀態和新的結果頁 | 否 | DeepSeek | Opus＋使用者看截圖 | 完成 |
 | [097](m6/097-machine-uninstall-worker.md) | 寫檔程式可以執行整台電腦範圍的解除安裝，並把自己改名搬走 | 是 | Sonnet | Opus | 完成 |
-| [098](m6/098-m6-hand-test.md) | M6 第一項手測 | 否 | Opus | 使用者手動操作 | 進行中 |
+| [098](m6/098-m6-hand-test.md) | M6 第一項手測 | 否 | Opus | 使用者手動操作 | 完成 |
 | [099](m6/099-scope-switch-rename.md) | 鎖定範圍的開關改為「允許在安裝時變更安裝範圍」 | 否 | DeepSeek | Opus＋使用者看實際視窗 | 完成 |
 | [100](m6/100-install-flow-scope.md) | 安裝流程改用兩種範圍的判斷，整台電腦範圍以權限確認視窗啟動寫檔程式 | 是 | Sonnet | Opus＋使用者手測 | 完成 |
 | [101](m6/101-scope-checkbox-hover.md) | 加強勾選框在滑鼠移上去和按下時的變化 | 否 | DeepSeek | Opus＋使用者看截圖 | 完成 |
