@@ -49,6 +49,9 @@ pub struct Screen {
     pub scope: Option<ScopeOption>,
     /// 開啟時就不安裝。`Some` 時直接顯示不安裝的結果頁，優先於 `already_installed`。
     pub blocked: Option<Blocked>,
+    /// 畫面的行程是否已經有系統管理員權限。只有解除安裝畫面使用。`true` 時不會出現權限確認
+    /// 視窗，所以不顯示盾牌。
+    pub elevated: bool,
 }
 
 /// 拖曳頁下方範圍的勾選框。`Screen::scope` 是 `None` 時不畫。

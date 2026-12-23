@@ -5,14 +5,17 @@
 use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::atomic::AtomicBool;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CREATE_SUSPENDED, GetExitCodeProcess, WaitForSingleObject,
+};
 
 use stub::elevated::{DriveError, Event, Finished, PipeServer, ToUi, WorkerProcess, drive};
 use stub::env::testing::{TestEnv, hkcu_key_exists, manifest_for, write_installer};
@@ -286,6 +289,38 @@ fn 寫檔程式拆得乾淨() {
     let swept = stub::self_delete::sweep_trash(&f.t.env_all_users);
     assert_eq!(swept.removed, moved, "{swept:?}");
     assert!(!f.trash().exists());
+}
+
+/// 暫停中的行程。丟棄時結束並等待它，測試失敗時也不會留下行程。
+struct Suspended(Child);
+
+impl Drop for Suspended {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// 解除安裝畫面由原檔直接開啟時，寫檔程式執行的期間原檔仍在執行中（任務單 109）。
+#[test]
+fn 解除安裝程式開著時_寫檔程式照樣拆得乾淨() {
+    let f = Fixture::installed();
+    let mut c = Command::new(f.uninstaller());
+    // 暫停的行程不會執行任何程式碼。仍然給測試環境的參數，避免它意外以正式環境執行。
+    f.test_args(&mut c, "suspended.log");
+    c.arg("--no-ui")
+        .current_dir(&f.t.env_all_users.data_dir)
+        .creation_flags(CREATE_SUSPENDED.0);
+    let ui = Suspended(c.spawn().unwrap());
+    let run = f.uninstall();
+    assert_run(&f, &run, &Finished::Uninstalled { kept: vec![] }, 0);
+    f.assert_nothing_installed();
+    let mut moved = Vec::new();
+    files_under(&f.trash(), &mut moved);
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    drop(ui);
+    let swept = stub::self_delete::sweep_trash(&f.t.env_all_users);
+    assert!(!f.trash().exists(), "{swept:?}");
 }
 
 #[test]

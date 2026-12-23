@@ -1029,6 +1029,12 @@ impl App {
         self.s.scope.as_ref().is_some_and(|s| s.machine)
     }
 
+    /// 解除安裝的「資源回收筒」前面要不要顯示盾牌。盾牌代表接下來會出現權限確認視窗，
+    /// 所以畫面已經有系統管理員權限時不顯示。
+    fn shows_uninstall_shield(&self) -> bool {
+        self.mode == Mode::Uninstall && self.is_machine() && !self.s.elevated
+    }
+
     /// 解除安裝要不要先倒數。整台電腦範圍不倒數，權限確認視窗就是反悔的機會。
     fn has_grace(&self) -> bool {
         self.mode == Mode::Uninstall && !self.is_machine()
@@ -1832,7 +1838,7 @@ impl App {
         } else {
             "資源回收筒"
         };
-        let machine_uninstall = !install && self.is_machine();
+        let machine_uninstall = self.shows_uninstall_shield();
         if machine_uninstall && let Some(s) = &g.shield {
             let tw = measure(&self.dw, tl, &self.fonts.label, 400.0).0 + 2.0;
             let (sx, tx) = shield_label_x(TARGET.0, tw);
@@ -2434,6 +2440,7 @@ mod grace_tests {
             conflict: None,
             scope: None,
             blocked: None,
+            elevated: false,
         };
         App::new(96.0, dw, fonts, screen, false, reduced)
     }
@@ -2455,6 +2462,7 @@ mod grace_tests {
             conflict,
             scope: None,
             blocked: None,
+            elevated: false,
         };
         App::new(96.0, dw, fonts, screen, false, false)
     }
@@ -2476,6 +2484,7 @@ mod grace_tests {
             conflict: None,
             scope: None,
             blocked,
+            elevated: false,
         };
         App::new(96.0, dw, fonts, screen, false, false)
     }
@@ -3655,6 +3664,32 @@ mod grace_tests {
         a.request_close();
         assert!(!a.quit);
         assert!(!a.actions.contains(&Action::Cancel));
+    }
+
+    // ---------- 109：畫面已經有系統管理員權限 ----------
+
+    #[test]
+    fn 解除安裝整台電腦_已有權限時不顯示盾牌() {
+        let mut a = app_uninstall_machine();
+        assert!(a.shows_uninstall_shield());
+        a.s.elevated = true;
+        assert!(!a.shows_uninstall_shield());
+        assert!(!app(Mode::Uninstall, false).shows_uninstall_shield());
+        let install = app_scope(ScopeOption {
+            machine: true,
+            enabled: false,
+            other: None,
+        });
+        assert!(!install.shows_uninstall_shield());
+    }
+
+    #[test]
+    fn 解除安裝整台電腦_已有權限時照樣不倒數() {
+        let mut a = app_uninstall_machine();
+        a.s.elevated = true;
+        drop_in(&mut a);
+        assert_eq!(a.actions, vec![Action::Start]);
+        assert!(drag(&a).grace.is_none());
     }
 
     #[test]

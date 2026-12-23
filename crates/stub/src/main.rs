@@ -14,7 +14,11 @@
 //! 寫檔程式（任務單 095）：      stub.exe --worker <管道名稱> <畫面 pid> --install-to <資料夾> [--test-env <暫存根目錄> <測試機碼>] [--log <檔案>]
 //! 寫檔程式解除安裝（任務單 097）：uninstall.exe --worker <管道名稱> <畫面 pid> --uninstall [--test-env <暫存根目錄> <測試機碼>] [--log <檔案>]
 //!
-//! 解除安裝的原檔不開畫面：把自己複製到暫存資料夾、從那裡啟動並結束（任務單 015）。
+//! 範圍是整台電腦而且要開畫面時，解除安裝資料夾裡的原檔直接開啟畫面，不建立暫存那份
+//! （任務單 109）。一般權限的程式寫得進暫存資料夾，可以在啟動之前換掉複本，藉此取得系統管理員
+//! 權限。
+//!
+//! 其他情況的原檔不開畫面：把自己複製到暫存資料夾、從那裡啟動並結束（任務單 015）。
 //! 暫存那份收到 `--uninstall-from <日誌> --parent <handle>`（只有 stub 自己會傳）才真的動手拆，
 //! 原檔收到的測試參數原樣跟在後面（正式環境就只有這兩個）。暫存那份開「拖到資源回收筒」的
 //! 畫面（任務單 021），有 `--no-ui` 才照 016 不開畫面直接拆（整合測試用）。
@@ -439,7 +443,7 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
     };
 
     // 清掉之前留下的暫存那份（失敗不影響後面）。自己是暫存那份的話會跳過自己。
-    // 兩種範圍都從目前使用者的暫存資料夾開啟畫面，所以這裡和交棒都使用目前使用者的環境。
+    // 暫存那份一律在目前使用者的暫存資料夾，所以這裡和交棒都使用目前使用者的環境。
     let swept = self_delete::sweep(&env, &exe);
     say(&format!("清殘留：刪掉 {} 個", swept.removed.len()));
     for (p, why) in &swept.skipped {
@@ -498,6 +502,15 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
                 return 2;
             }
             let ui = !matches!(launch, Launch::Headless(_));
+            if ui {
+                let Some(machine) = machine_env(test_args, say) else {
+                    return 2;
+                };
+                let chosen = uninstall_env(&env, &machine, &journal);
+                if opens_in_place(chosen, ui) {
+                    return run_in_place(chosen, &journal, test_args, say);
+                }
+            }
             run_hand_off(&env, test_args, ui, &exe, &journal, say)
         }
         Err(e) => {
@@ -612,6 +625,7 @@ fn screen_from_check(check: &Check) -> Screen {
         conflict: check.conflict.as_ref().map(conflict_prompt),
         scope: None,
         blocked: None,
+        elevated: false,
     }
 }
 
@@ -1566,6 +1580,23 @@ fn pass_down(test: Option<&Args>) -> Vec<OsString> {
     pass
 }
 
+/// 要不要由解除安裝資料夾裡的原檔直接開啟畫面。
+///
+/// 整台電腦範圍的畫面會要求系統管理員權限，使用者從 Windows「設定」解除安裝時，畫面本身也已經
+/// 有系統管理員權限。一般權限的程式寫得進暫存資料夾，可以在複製之後、啟動之前換掉複本，
+/// 所以這個範圍的畫面不能從暫存資料夾開啟。
+fn opens_in_place(env: &Env, ui: bool) -> bool {
+    ui && env.scope == Scope::AllUsers
+}
+
+/// 解除安裝的原檔直接開啟畫面（任務單 109）。
+fn run_in_place(env: &Env, journal: &Path, test: Option<&Args>, say: &mut dyn FnMut(&str)) -> u8 {
+    // 工作資料夾是解除安裝資料夾時，寫檔程式會刪不掉那個資料夾。
+    let _ = std::env::set_current_dir(&env.data_dir);
+    say("直接從解除安裝資料夾開啟畫面");
+    run_uninstall_ui(env, journal, test, say)
+}
+
 /// 解除安裝的原檔：不開畫面，交給暫存那份就結束，自己不拆。`ui`：失敗時跳訊息框。
 fn run_hand_off(
     env: &Env,
@@ -1638,6 +1669,10 @@ fn run_copy(
         return refuse(format!("等原檔失敗：{e}"));
     }
     let env = uninstall_env(user, machine, journal);
+    // 正常流程不會走到這裡。這是避免別的程式以參數要求暫存那份處理整台電腦範圍。
+    if opens_in_place(env, ui) {
+        return refuse("整台電腦範圍的解除安裝程式不能從暫存資料夾執行，不動手".into());
+    }
     if ui {
         return run_uninstall_ui(env, journal, test, say);
     }
@@ -1674,7 +1709,7 @@ fn run_uninstall_ui(
     test: Option<&Args>,
     say: &mut dyn FnMut(&str),
 ) -> u8 {
-    let screen = match uninstall_screen(env, journal) {
+    let screen = match uninstall_screen(env, journal, secure::is_elevated()) {
         Ok(s) => s,
         Err(e) => {
             say(&format!("讀不懂解除安裝紀錄：{e}"));
@@ -1717,7 +1752,7 @@ fn run_uninstall_ui(
 }
 
 /// 畫面要顯示的資料，全部從日誌和登錄表讀（只讀，不動手）。日誌讀不懂就不開畫面。
-fn uninstall_screen(env: &Env, journal_path: &Path) -> Result<Screen, String> {
+fn uninstall_screen(env: &Env, journal_path: &Path, elevated: bool) -> Result<Screen, String> {
     let runs = journal::read(journal_path).map_err(|e| e.to_string())?;
     // 跟真的拆同一套規則（任務單 054）：名稱、版本、安裝目錄取最後一段。
     let uninstall::Installed { runs, roots } =
@@ -1757,6 +1792,7 @@ fn uninstall_screen(env: &Env, journal_path: &Path) -> Result<Screen, String> {
             other: None,
         }),
         blocked: None,
+        elevated,
     })
 }
 
@@ -3462,14 +3498,28 @@ mod tests {
         for env in [&t.env, &t.env_all_users] {
             install_default(env, &exe);
             let journal = roots::uninstall_dir(env, &app_id).join(journal::FILE_NAME);
-            let s = uninstall_screen(env, &journal).unwrap();
             let expected = (env.scope == Scope::AllUsers).then_some(ScopeOption {
                 machine: true,
                 enabled: false,
                 other: None,
             });
-            assert_eq!(s.scope, expected, "{:?}", env.scope);
+            for elevated in [false, true] {
+                let s = uninstall_screen(env, &journal, elevated).unwrap();
+                assert_eq!(s.scope, expected, "{:?}", env.scope);
+                assert_eq!(s.elevated, elevated, "{:?}", env.scope);
+            }
         }
+    }
+
+    #[test]
+    fn 只有整台電腦範圍的畫面直接從原檔開啟() {
+        let root = Path::new(r"C:\t");
+        let user = Env::for_test(root, r"Software\DewTest\abc");
+        let machine = Env::for_test_all_users(root, r"Software\DewTest\abc");
+        assert!(opens_in_place(&machine, true));
+        assert!(!opens_in_place(&machine, false));
+        assert!(!opens_in_place(&user, true));
+        assert!(!opens_in_place(&user, false));
     }
 
     #[test]

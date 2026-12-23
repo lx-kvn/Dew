@@ -22,10 +22,10 @@ use windows::Win32::Security::Authorization::{
 };
 use windows::Win32::Security::{
     ACL, AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, EqualSid, GetSecurityDescriptorDacl,
-    GetSecurityDescriptorOwner, IsWellKnownSid, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SE_PRIVILEGE_ENABLED, SECURITY_ATTRIBUTES, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
-    TOKEN_QUERY, WinLocalSystemSid,
+    GetSecurityDescriptorOwner, GetTokenInformation, IsWellKnownSid, LUID_AND_ATTRIBUTES,
+    LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SE_PRIVILEGE_ENABLED, SECURITY_ATTRIBUTES, TOKEN_ADJUST_PRIVILEGES,
+    TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation, WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -74,6 +74,31 @@ pub fn create_trash(env: &Env) -> io::Result<()> {
     enable_privileges();
     let sd = Descriptor::parse(SDDL)?;
     create_with(&env.data_dir, &env.data_dir.join(TRASH_DIR_NAME), &sd)
+}
+
+/// 目前的行程是否已經有系統管理員權限（權杖已經提升）。查不到時回傳 `false`。
+///
+/// 只用來決定畫面要不要顯示盾牌，不可以用來決定要不要執行寫檔程式或跳過任何檢查。
+pub fn is_elevated() -> bool {
+    let mut token = HANDLE::default();
+    // SAFETY: token 是本地變數。
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+        return false;
+    }
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut len = 0u32;
+    // SAFETY: 緩衝區是本地變數，大小一起傳入；token 在這裡用完就關閉。
+    unsafe {
+        let result = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        let _ = CloseHandle(token);
+        result.is_ok() && elevation.TokenIsElevated != 0
+    }
 }
 
 /// 只有正式的整台電腦範圍需要設定權限。
@@ -344,7 +369,7 @@ mod tests {
     use windows::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
     };
-    use windows::Win32::Security::{GetTokenInformation, TOKEN_USER, TokenUser};
+    use windows::Win32::Security::{TOKEN_USER, TokenUser};
     use windows::core::PWSTR;
 
     use super::*;
@@ -476,6 +501,11 @@ mod tests {
         let mut env = t.env_all_users.clone();
         env.reg_root = RegRoot::Hklm;
         env
+    }
+
+    #[test]
+    fn 查詢系統管理員權限不會失敗() {
+        assert_eq!(is_elevated(), is_elevated());
     }
 
     #[test]

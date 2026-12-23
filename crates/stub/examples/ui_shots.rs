@@ -28,6 +28,7 @@ fn screen(mode: Mode, icon: &Option<Vec<u8>>, already_installed: bool) -> Screen
         conflict: None,
         scope: None,
         blocked: None,
+        elevated: false,
     }
 }
 
@@ -134,6 +135,8 @@ fn main() -> ExitCode {
         enabled: false,
         other: None,
     });
+    let mut uninstall_machine_elevated = uninstall_machine.clone();
+    uninstall_machine_elevated.elevated = true;
     let mut blocked_locked_machine = screen(Mode::Install, &icon, false);
     blocked_locked_machine.blocked = Some(Blocked::LockedToMachine);
     let mut blocked_locked_user = screen(Mode::Install, &icon, false);
@@ -319,6 +322,11 @@ fn main() -> ExitCode {
             "52-uninstall-interrupted",
             &uninstall_machine,
             Scene::Result(Outcome::UninstallInterrupted),
+        ),
+        (
+            "53-uninstall-machine-elevated",
+            &uninstall_machine_elevated,
+            Scene::Initial,
         ),
     ];
 
