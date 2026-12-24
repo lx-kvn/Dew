@@ -85,6 +85,35 @@ index 1366248..0671d21 100644
              let suffix = if dark { "-dark" } else { "" };
              let path = dir.join(format!("{name}{suffix}.png"));
              if let Err(e) = shooter.shoot(screen, scene, dark, &path) {
+diff --git a/crates/stub/src/ui/gfx.rs b/crates/stub/src/ui/gfx.rs
+index 2d41f60..78b3b99 100644
+--- a/crates/stub/src/ui/gfx.rs
++++ b/crates/stub/src/ui/gfx.rs
+@@ -37,13 +37,19 @@ impl Fonts {
+         // 內文和按鈕用一般粗細：微軟正黑體沒有中粗，用中粗的話英文變粗、中文沒變，混在一起很怪
+         let n = DWRITE_FONT_WEIGHT_NORMAL;
+         let sb = DWRITE_FONT_WEIGHT_SEMI_BOLD;
++        // 單行文字固定行高和基線。沒有固定時，基線隨該行用到的字型改變，
++        // 同一個位置的繁中和英文會上下錯開。數值是繁中純漢字（微軟正黑體）的行高和基線。
++        let fixed = |size: f32| Some((size * 1.2700, size * 1.0156));
++        // 按鈕高 32。基線在距頂端 21 的位置時，大寫字母和漢字的筆畫中心
++        // 與按鈕中心的差都在 0.5 DIP 以內。
++        let button_line = Some((32.0, 21.0));
+         Ok(Self {
+-            label: format(dw, text, 13.0, n, Align::Center, false, None)?,
+-            sub: format(dw, text, 11.0, n, Align::Center, false, None)?,
+-            title: format(dw, display, 17.0, sb, Align::Center, false, None)?,
++            label: format(dw, text, 13.0, n, Align::Center, false, fixed(13.0))?,
++            sub: format(dw, text, 11.0, n, Align::Center, false, fixed(11.0))?,
++            title: format(dw, display, 17.0, sb, Align::Center, false, fixed(17.0))?,
+             msg: format(dw, text, 13.0, n, Align::Center, true, Some((21.0, 16.0)))?,
+-            button: format(dw, text, 13.0, n, Align::Center, false, None)?,
+-            list: format(dw, text, 12.0, n, Align::Leading, false, None)?,
++            button: format(dw, text, 13.0, n, Align::Center, false, button_line)?,
++            list: format(dw, text, 12.0, n, Align::Leading, false, fixed(12.0))?,
+         })
+     }
+ }
 diff --git a/crates/stub/src/ui/shots.rs b/crates/stub/src/ui/shots.rs
 index 2c0f2fd..3787293 100644
 --- a/crates/stub/src/ui/shots.rs
@@ -103,7 +132,7 @@ index 2c0f2fd..3787293 100644
      }
  }
 diff --git a/crates/stub/src/ui/view.rs b/crates/stub/src/ui/view.rs
-index 139c2b3..6c1ac2e 100644
+index 139c2b3..6649204 100644
 --- a/crates/stub/src/ui/view.rs
 +++ b/crates/stub/src/ui/view.rs
 @@ -13,6 +13,7 @@ use super::gfx::*;
@@ -130,7 +159,19 @@ index 139c2b3..6c1ac2e 100644
  /// 完成頁最多有三個按鈕，另外兩個加間距約 270，視窗寬 600、左右各留 32 後剩 536，所以主要按鈕最多約 240。
  const OPEN_BTN_MAX_W: f32 = 240.0;
  
-@@ -367,6 +363,18 @@ pub struct App {
+@@ -288,6 +284,11 @@ fn btn(label: &str, act: Act, primary: bool) -> Btn {
+     }
+ }
+ 
++/// 標題、進度文字、按鈕文字的寬度上限。按鈕寬度是文字寬度加左右各 24 的內距。
++const TITLE_W: f32 = W - 80.0;
++const PROGRESS_W: f32 = 320.0;
++const BTN_TEXT_MAX_W: f32 = 300.0;
++
+ /// 盾牌加文字置中在 `cx` 時，盾牌左緣和文字左緣的 x。`tw` 是文字寬度。
+ fn shield_label_x(cx: f32, tw: f32) -> (f32, f32) {
+     let l = cx - (16.0 + 6.0 + tw) / 2.0;
+@@ -367,6 +368,19 @@ pub struct App {
      pub result: Option<Outcome>,
      /// 第幾次倒數。每次開始倒數、按復原都加一，舊的倒數查到的結果就認得出來、不理它
      check_gen: u32,
@@ -146,10 +187,11 @@ index 139c2b3..6c1ac2e 100644
 +    h: f32,
 +    ink: D2D_RECT_F,
 +    wrap: bool,
++    base: f32,
  }
  
  impl App {
-@@ -407,6 +415,7 @@ impl App {
+@@ -407,6 +421,7 @@ impl App {
              busy: Arc::new(Mutex::new(None)),
              result: None,
              check_gen: 0,
@@ -157,7 +199,7 @@ index 139c2b3..6c1ac2e 100644
          };
          if mode == Mode::Install {
              if let Some(b) = app.s.blocked {
-@@ -438,231 +447,211 @@ impl App {
+@@ -438,231 +453,215 @@ impl App {
  
      /// 完成頁主要按鈕的文字。程式名稱放得下時寫「開啟「名稱」」，否則寫「開啟應用程式」。
      fn open_label(&self) -> String {
@@ -178,6 +220,7 @@ index 139c2b3..6c1ac2e 100644
 -        // 用詞跟 Windows 繁中一致（開啟、關閉、解除安裝、檔案總管），程式名稱用「」。
 +        let n = self.s.name.as_str();
 +        let t = |id: &str| tr(id, &[("n", n)]);
++        let tt = |id: &str| self.tr_fit(id, &[("n", n)], "n", &self.fonts.title, TITLE_W);
 +        let close = |primary| btn(&tr("close", &[]), Act::Done, primary);
          match outcome {
 -            // 解除安裝畫面不能出現安裝的文字。這時什麼都還沒有移除。
@@ -192,12 +235,15 @@ index 139c2b3..6c1ac2e 100644
 -                    InstallKind::Downgrade { .. } | InstallKind::Unordered { .. } => {
 -                        format!("已安裝「{n}」{}", self.s.new_version)
 -                    }
-+                    InstallKind::Fresh => t("done_install"),
-+                    InstallKind::Upgrade { .. } => t("done_update"),
-+                    InstallKind::Reinstall { .. } => t("done_reinstall"),
-+                    InstallKind::Downgrade { .. } | InstallKind::Unordered { .. } => tr(
++                    InstallKind::Fresh => tt("done_install"),
++                    InstallKind::Upgrade { .. } => tt("done_update"),
++                    InstallKind::Reinstall { .. } => tt("done_reinstall"),
++                    InstallKind::Downgrade { .. } | InstallKind::Unordered { .. } => self.tr_fit(
 +                        "done_install_version",
 +                        &[("n", n), ("v", &self.s.new_version)],
++                        "n",
++                        &self.fonts.title,
++                        TITLE_W,
 +                    ),
                  };
                  let msg = match (*left_behind, kept.is_empty()) {
@@ -226,7 +272,7 @@ index 139c2b3..6c1ac2e 100644
              Outcome::InstallRolledBack(cause) => Info::new(
                  Glyph::Cross,
 -                format!("無法{}「{n}」", self.verb()),
-+                t(&self.verb_id("fail")),
++                tt(&self.verb_id("fail")),
                  match cause {
 -                    Cause::DiskFull => "磁碟空間不足。所有變更都已還原。".into(),
 -                    Cause::Blocked => {
@@ -245,7 +291,7 @@ index 139c2b3..6c1ac2e 100644
                  Glyph::Bang,
 -                format!("無法{}「{n}」", self.verb()),
 -                "下列項目無法移除，下次執行安裝程式時會再試一次。".into(),
-+                t(&self.verb_id("fail")),
++                tt(&self.verb_id("fail")),
 +                t("msg_install_incomplete"),
                  left.clone(),
 -                vec![btn("關閉", Act::Done, true)],
@@ -257,7 +303,7 @@ index 139c2b3..6c1ac2e 100644
              Outcome::Cancelled => Info::new(
                  Glyph::Stopped,
 -                format!("已取消{}「{n}」", self.verb()),
-+                t(&self.verb_id("cancelled")),
++                tt(&self.verb_id("cancelled")),
                  if matches!(self.s.kind, InstallKind::Fresh) {
 -                    "沒有安裝任何東西。".into()
 +                    t("msg_nothing_installed")
@@ -273,7 +319,7 @@ index 139c2b3..6c1ac2e 100644
                  Glyph::Check,
 -                format!("已解除安裝「{n}」"),
 -                "下列項目在安裝後有變更，為避免遺失資料而保留：".into(),
-+                t("done_uninstall"),
++                tt("done_uninstall"),
 +                t("msg_uninstall_kept"),
                  kept.clone(),
                  vec![
@@ -286,7 +332,7 @@ index 139c2b3..6c1ac2e 100644
              Outcome::Uninstalled { .. } => Info::new(
                  Glyph::Check,
 -                format!("已解除安裝「{n}」"),
-+                t("done_uninstall"),
++                tt("done_uninstall"),
                  String::new(),
                  vec![],
 -                vec![btn("關閉", Act::Done, true)],
@@ -299,7 +345,7 @@ index 139c2b3..6c1ac2e 100644
                  Glyph::Bang,
 -                format!("無法完整解除安裝「{n}」"),
 -                format!("下列檔案無法移除，可能正在使用中。結束「{n}」後再試一次。"),
-+                t("fail_uninstall_partial"),
++                tt("fail_uninstall_partial"),
 +                t("msg_uninstall_incomplete"),
                  left.clone(),
 -                vec![btn("關閉", Act::Done, true)],
@@ -313,7 +359,7 @@ index 139c2b3..6c1ac2e 100644
                      Glyph::Info,
 -                    format!("「{p}」正在執行"),
 -                    format!("沒有移除任何東西。結束「{p}」後，再解除安裝一次。"),
-+                    tr("title_running", &p),
++                    self.tr_fit("title_running", &p, "p", &self.fonts.title, TITLE_W),
 +                    tr("msg_running_uninstall", &p),
                      vec![],
 -                    vec![btn("關閉", Act::Done, true)],
@@ -324,7 +370,7 @@ index 139c2b3..6c1ac2e 100644
                  Glyph::Info,
 -                format!("有程式正在使用「{n}」"),
 -                "沒有移除任何東西。結束下列程式後，再解除安裝一次：".into(),
-+                t("title_in_use"),
++                tt("title_in_use"),
 +                t("msg_in_use_uninstall"),
                  names.clone(),
 -                vec![btn("關閉", Act::Done, true)],
@@ -338,7 +384,7 @@ index 139c2b3..6c1ac2e 100644
                      Glyph::Info,
 -                    format!("「{p}」正在執行"),
 -                    format!("沒有變更任何檔案。結束「{p}」後，再安裝一次。"),
-+                    tr("title_running", &p),
++                    self.tr_fit("title_running", &p, "p", &self.fonts.title, TITLE_W),
 +                    tr("msg_running_install", &p),
                      vec![],
 -                    vec![btn("關閉", Act::Done, true)],
@@ -349,7 +395,7 @@ index 139c2b3..6c1ac2e 100644
                  Glyph::Info,
 -                format!("有程式正在使用「{n}」"),
 -                "沒有變更任何檔案。結束下列程式後，再安裝一次：".into(),
-+                t("title_in_use"),
++                tt("title_in_use"),
 +                t("msg_in_use_install"),
                  names.clone(),
 -                vec![btn("關閉", Act::Done, true)],
@@ -359,7 +405,7 @@ index 139c2b3..6c1ac2e 100644
                  Glyph::Cross,
 -                format!("無法{}「{n}」", self.verb()),
 -                "安裝已中斷。下次執行安裝程式時，會還原未完成的變更。".into(),
-+                t(&self.verb_id("fail")),
++                tt(&self.verb_id("fail")),
 +                t("msg_install_interrupted"),
                  vec![],
 -                vec![btn("關閉", Act::Done, true)],
@@ -371,7 +417,7 @@ index 139c2b3..6c1ac2e 100644
                  Glyph::Cross,
 -                format!("無法{}「{n}」", self.verb()),
 -                "沒有變更任何檔案。".into(),
-+                t(&self.verb_id("fail")),
++                tt(&self.verb_id("fail")),
 +                t("msg_no_file_changed"),
                  vec![],
 -                vec![btn("關閉", Act::Done, true)],
@@ -381,7 +427,7 @@ index 139c2b3..6c1ac2e 100644
                  Glyph::Cross,
 -                format!("無法解除安裝「{n}」"),
 -                "沒有移除任何東西。".into(),
-+                t("fail_uninstall"),
++                tt("fail_uninstall"),
 +                t("msg_nothing_removed"),
                  vec![],
 -                vec![btn("關閉", Act::Done, true)],
@@ -391,7 +437,7 @@ index 139c2b3..6c1ac2e 100644
                  Glyph::Bang,
 -                format!("無法完整解除安裝「{n}」"),
 -                format!("「{n}」已移除，但部分資料夾無法刪除。"),
-+                t("fail_uninstall_partial"),
++                tt("fail_uninstall_partial"),
 +                t("msg_uninstall_leftover"),
                  vec![],
 -                vec![btn("關閉", Act::Done, true)],
@@ -401,7 +447,7 @@ index 139c2b3..6c1ac2e 100644
                  Glyph::Bang,
 -                format!("無法完整解除安裝「{n}」"),
 -                "解除安裝已中斷。再解除安裝一次，以移除其餘項目。".into(),
-+                t("fail_uninstall_partial"),
++                tt("fail_uninstall_partial"),
 +                t("msg_uninstall_interrupted"),
                  vec![],
 -                vec![btn("關閉", Act::Done, true)],
@@ -417,7 +463,7 @@ index 139c2b3..6c1ac2e 100644
              Glyph::Info,
 -            format!("「{n}」{} 已安裝", self.s.version),
 -            "若要重新安裝，請先解除安裝目前的版本。".into(),
-+            tr("title_already", &args),
++            self.tr_fit("title_already", &args, "n", &self.fonts.title, TITLE_W),
 +            tr("msg_already", &args),
              vec![],
 -            vec![btn("關閉", Act::Done, true)],
@@ -448,7 +494,7 @@ index 139c2b3..6c1ac2e 100644
              Glyph::Info,
 -            format!("無法安裝「{n}」"),
 -            msg,
-+            tr("cannot_install", &args),
++            self.tr_fit("cannot_install", &args, "n", &self.fonts.title, TITLE_W),
 +            tr(id, &args),
              vec![],
 -            vec![btn("關閉", Act::Done, true)],
@@ -476,7 +522,7 @@ index 139c2b3..6c1ac2e 100644
      }
  
      /// 拖曳頁兩欄名稱下方的版本：（左欄, 右欄）。第一次安裝和解除安裝是 `None`。
-@@ -672,18 +661,19 @@ impl App {
+@@ -672,18 +671,19 @@ impl App {
              InstallKind::Upgrade { from }
              | InstallKind::Unordered { from }
              | InstallKind::Reinstall { from }
@@ -502,7 +548,7 @@ index 139c2b3..6c1ac2e 100644
              )),
              _ => None,
          }
-@@ -691,20 +681,20 @@ impl App {
+@@ -691,20 +691,32 @@ impl App {
  
      /// 進度文字（含取消中、解除安裝）。
      fn progress_text(&self) -> String {
@@ -513,10 +559,22 @@ index 139c2b3..6c1ac2e 100644
 +            tr("progress_cancel", &args)
          } else if self.mode == Mode::Uninstall {
 -            format!("正在解除安裝「{n}」…")
-+            tr("progress_uninstall", &args)
++            self.tr_fit(
++                "progress_uninstall",
++                &args,
++                "n",
++                &self.fonts.sub,
++                PROGRESS_W,
++            )
          } else {
 -            format!("正在{}「{n}」…", self.verb())
-+            tr(&self.verb_id("progress"), &args)
++            self.tr_fit(
++                &self.verb_id("progress"),
++                &args,
++                "n",
++                &self.fonts.sub,
++                PROGRESS_W,
++            )
          }
      }
  
@@ -528,7 +586,7 @@ index 139c2b3..6c1ac2e 100644
          let (existing, proposed) = match &self.s.conflict {
              Some(c) => (c.existing.clone(), c.proposed.clone()),
              None => (
-@@ -717,25 +707,24 @@ impl App {
+@@ -717,25 +729,40 @@ impl App {
                  None,
              ),
          };
@@ -538,14 +596,30 @@ index 139c2b3..6c1ac2e 100644
                  Glyph::Info,
 -                format!("已有名為「{existing}」的資料夾"),
 -                format!("此資料夾不是由「{n}」安裝的，其中的檔案不會變更。"),
-+                tr("title_conflict", &args),
++                self.tr_fit(
++                    "title_conflict",
++                    &args,
++                    "existing",
++                    &self.fonts.title,
++                    TITLE_W,
++                ),
 +                tr("msg_conflict", &args),
                  vec![],
                  vec![
 -                    btn("取消", Act::Back, false),
 -                    btn(&format!("安裝到「{p}」"), Act::UseProposed, true),
 +                    btn(&tr("cancel", &[]), Act::Back, false),
-+                    btn(&tr("install_to", &[("p", &p)]), Act::UseProposed, true),
++                    btn(
++                        &self.tr_fit(
++                            "install_to",
++                            &[("p", &p)],
++                            "p",
++                            &self.fonts.button,
++                            BTN_TEXT_MAX_W,
++                        ),
++                        Act::UseProposed,
++                        true,
++                    ),
                  ],
              ),
              None => Info::new(
@@ -554,7 +628,7 @@ index 139c2b3..6c1ac2e 100644
 -                format!(
 -                    "安裝位置已有名為「{existing}」的資料夾，可改用的名稱也都已使用。沒有安裝任何東西。"
 -                ),
-+                tr("cannot_install", &args),
++                self.tr_fit("cannot_install", &args, "n", &self.fonts.title, TITLE_W),
 +                tr("msg_conflict_full", &args),
                  vec![],
 -                vec![btn("關閉", Act::Done, true)],
@@ -562,7 +636,7 @@ index 139c2b3..6c1ac2e 100644
              ),
          }
      }
-@@ -1227,7 +1216,7 @@ impl App {
+@@ -1227,7 +1254,7 @@ impl App {
      }
  
      fn undo_rect(&self) -> D2D_RECT_F {
@@ -571,7 +645,7 @@ index 139c2b3..6c1ac2e 100644
              .max(88.0)
              .round();
          let x = ((W - w) / 2.0).round();
-@@ -1236,7 +1225,7 @@ impl App {
+@@ -1236,7 +1263,7 @@ impl App {
  
      /// 範圍勾選框那一列（含文字）的點擊範圍。
      fn scope_rect(&self) -> D2D_RECT_F {
@@ -580,7 +654,127 @@ index 139c2b3..6c1ac2e 100644
          let total = 16.0 + 8.0 + 16.0 + 6.0 + tw;
          let l = ((W - total) / 2.0).round();
          rect(l - 6.0, OPT_Y - 14.0, l + total + 6.0, OPT_Y + 14.0)
-@@ -1709,6 +1698,7 @@ impl App {
+@@ -1642,6 +1669,119 @@ impl App {
+         }
+     }
+ 
++    /// 置中內文使用的寬度：不增加行數的最小寬度，讓各行寬度接近。
++    fn balanced_width(&self, msg: &str) -> f32 {
++        let wide: Vec<u16> = msg.encode_utf16().collect();
++        // SAFETY: 一般 COM 呼叫，輸出參數是本函式擁有的
++        unsafe {
++            let Ok(layout) = self
++                .dw
++                .CreateTextLayout(&wide, &self.fonts.msg, BOX_W, 10_000.0)
++            else {
++                return BOX_W;
++            };
++            let lines = |w: f32| {
++                let mut m = DWRITE_TEXT_METRICS::default();
++                if layout.SetMaxWidth(w).is_err() || layout.GetMetrics(&mut m).is_err() {
++                    return u32::MAX;
++                }
++                m.lineCount
++            };
++            let full = lines(BOX_W);
++            if full <= 1 || full == u32::MAX {
++                return BOX_W;
++            }
++            // 下限是最長的不可分割單位，避免在單字中間斷行
++            let Ok(min) = layout.DetermineMinWidth() else {
++                return BOX_W;
++            };
++            let (mut lo, mut hi) = (min.ceil() as u32, BOX_W as u32);
++            while lo < hi {
++                let mid = (lo + hi) / 2;
++                if lines(mid as f32) == full {
++                    hi = mid;
++                } else {
++                    lo = mid + 1;
++                }
++            }
++            (hi as f32).min(BOX_W)
++        }
++    }
++
++    /// 查翻譯表。整句超出 `max_w` 時只縮短 `key` 代入的名稱，在名稱結尾加「…」。
++    fn tr_fit(
++        &self,
++        id: &str,
++        args: &[(&str, &str)],
++        key: &str,
++        f: &IDWriteTextFormat,
++        max_w: f32,
++    ) -> String {
++        let fits = |s: &str| measure(&self.dw, s, f, 10_000.0).0 <= max_w;
++        let full = tr(id, args);
++        if fits(&full) {
++            return full;
++        }
++        let Some(name) = args.iter().find(|(k, _)| *k == key).map(|(_, v)| *v) else {
++            return full;
++        };
++        let with = |end: usize| {
++            let short = format!("{}…", name[..end].trim_end());
++            let mut args = args.to_vec();
++            for a in &mut args {
++                if a.0 == key {
++                    a.1 = &short;
++                }
++            }
++            tr(id, &args)
++        };
++        // 切割位置取 DirectWrite 的字元叢集邊界，不切開代理對和組合字元
++        let ends = self.cluster_ends(name, f);
++        // ends[..lo] 都放得下
++        let (mut lo, mut hi) = (0, ends.len());
++        while lo < hi {
++            let mid = (lo + hi) / 2;
++            if fits(&with(ends[mid])) {
++                lo = mid + 1;
++            } else {
++                hi = mid;
++            }
++        }
++        with(if lo == 0 { 0 } else { ends[lo - 1] })
++    }
++
++    /// 各字元叢集結尾在 `s` 裡的位元組位置，不含整個字串的結尾。
++    fn cluster_ends(&self, s: &str, f: &IDWriteTextFormat) -> Vec<usize> {
++        let wide: Vec<u16> = s.encode_utf16().collect();
++        let mut clusters = vec![DWRITE_CLUSTER_METRICS::default(); wide.len()];
++        let mut count = 0;
++        // SAFETY: 一般 COM 呼叫，緩衝區長度不小於叢集數
++        let ok = unsafe {
++            self.dw
++                .CreateTextLayout(&wide, f, 100_000.0, 10_000.0)
++                .and_then(|l| l.GetClusterMetrics(Some(&mut clusters), &mut count))
++                .is_ok()
++        };
++        if !ok {
++            return Vec::new();
++        }
++        let mut ends = Vec::new();
++        let (mut units, mut next) = (0usize, 0usize);
++        let mut chars = s.char_indices();
++        for c in &clusters[..count as usize] {
++            next += c.length as usize;
++            while units < next {
++                let Some((_, ch)) = chars.next() else { break };
++                units += ch.len_utf16();
++            }
++            let end = chars.clone().next().map_or(s.len(), |(i, _)| i);
++            if end < s.len() {
++                ends.push(end);
++            }
++        }
++        ends
++    }
++
+     // ---------- 畫 ----------
+ 
+     pub fn draw(&self, g: &Gfx) {
+@@ -1709,6 +1849,7 @@ impl App {
          c: D2D1_COLOR_F,
          a: f32,
      ) {
@@ -588,7 +782,7 @@ index 139c2b3..6c1ac2e 100644
          // SAFETY: 一般 Direct2D 呼叫
          unsafe {
              g.rt.DrawText(
-@@ -1722,6 +1712,96 @@ impl App {
+@@ -1722,6 +1863,115 @@ impl App {
          }
      }
  
@@ -612,7 +806,20 @@ index 139c2b3..6c1ac2e 100644
 +        } else {
 +            (r.left + r.right - vw) / 2.0
 +        };
++        // SAFETY: 一般 COM 呼叫
++        let base = unsafe {
++            let layout =
++                self.dw
++                    .CreateTextLayout(&wide(s), f, if wrap { bw } else { 10_000.0 }, 10_000.0);
++            let mut m = [DWRITE_LINE_METRICS::default(); 16];
++            let mut c = 0;
++            match layout {
++                Ok(l) if l.GetLineMetrics(Some(&mut m), &mut c).is_ok() => r.top + m[0].baseline,
++                _ => 0.0,
++            }
++        };
 +        self.drawn.borrow_mut().push(Drawn {
++            base,
 +            s: s.to_string(),
 +            r,
 +            w,
@@ -629,8 +836,8 @@ index 139c2b3..6c1ac2e 100644
 +        for d in drawn.iter() {
 +            let (bw, bh) = (d.r.right - d.r.left, d.r.bottom - d.r.top);
 +            out.push(format!(
-+                "TEXT\t{name}\t{}\t{:.1}\t{:.1}\t{bw:.1}\t{bh:.1}\t{}\t{:.1}\t{:.1}",
-+                d.s, d.w, d.h, d.wrap, d.ink.left, d.ink.right
++                "TEXT\t{name}\t{}\t{:.1}\t{:.1}\t{bw:.1}\t{bh:.1}\t{}\t{:.1}\t{:.1}\t{:.2}\t{:.2}",
++                d.s, d.w, d.h, d.wrap, d.ink.left, d.ink.right, d.r.top, d.base
 +            ));
 +            if !d.wrap && d.w > bw + 0.5 {
 +                out.push(format!("OVER_W\t{name}\t{}\t{:.1}", d.s, d.w - bw));
@@ -660,6 +867,12 @@ index 139c2b3..6c1ac2e 100644
 +                "INFO\t{name}\ttop={:.0}\tbuttons={left:.0}..{right:.0}\tbottom={bottom:.0}\tmsg_h={:.0}",
 +                l.top, l.msg_h
 +            ));
++            for (b, r) in i.buttons.iter().zip(&l.buttons) {
++                out.push(format!(
++                    "BTN\t{name}\t{}\t{}\t{}\t{}\t{}\t{}",
++                    b.label, r.left, r.top, r.right, r.bottom, b.primary
++                ));
++            }
 +            // 兩側各留 32 是現有測試使用的界線
 +            if left < 32.0 || right > W - 32.0 {
 +                out.push(format!(
@@ -685,7 +898,7 @@ index 139c2b3..6c1ac2e 100644
      fn draw_page(&self, g: &Gfx, t: &Theme, p: &Page, a: f32) {
          match p {
              Page::Drag(d) => self.draw_drag(g, t, d, a),
-@@ -1833,11 +1913,14 @@ impl App {
+@@ -1833,11 +2083,14 @@ impl App {
          self.icon(g, tb, TARGET.0, TARGET.1, d.tgt.x * d.spit.x, a);
          let ly = TARGET.1 + ICON / 2.0 + 12.0;
          let col = |cx: f32, y: f32, h: f32| rect(cx - 80.0, y, cx + 80.0, y + h);
@@ -705,7 +918,7 @@ index 139c2b3..6c1ac2e 100644
          let machine_uninstall = self.shows_uninstall_shield();
          if machine_uninstall && let Some(s) = &g.shield {
              let tw = measure(&self.dw, tl, &self.fonts.label, 400.0).0 + 2.0;
-@@ -1874,14 +1957,17 @@ impl App {
+@@ -1874,14 +2127,17 @@ impl App {
                  t.sub,
                  a,
              );
@@ -731,7 +944,7 @@ index 139c2b3..6c1ac2e 100644
          }
          // 路徑平常收起來（畫面保持乾淨），滑到資料夾上或拖曳中才出現。
          // 範圍是整台電腦時，放進資料夾後改顯示正在等待權限，這時不畫路徑。
-@@ -1889,7 +1975,7 @@ impl App {
+@@ -1889,7 +2145,7 @@ impl App {
          if self.waiting {
              self.text(
                  g,
@@ -740,7 +953,7 @@ index 139c2b3..6c1ac2e 100644
                  &self.fonts.sub,
                  rect(TARGET.0 - 150.0, ly + 22.0, TARGET.0 + 150.0, ly + 38.0),
                  t.sub,
-@@ -1996,7 +2082,7 @@ impl App {
+@@ -1996,7 +2252,7 @@ impl App {
                  down: hot && self.pressed == Some(Hit::Button(0)),
                  focused: live && self.focus == Some(0),
              };
@@ -749,7 +962,7 @@ index 139c2b3..6c1ac2e 100644
          }
  
          // 拖著的圖示畫在最上面
-@@ -2068,10 +2154,10 @@ impl App {
+@@ -2068,10 +2324,10 @@ impl App {
                  );
              }
          }
@@ -762,7 +975,7 @@ index 139c2b3..6c1ac2e 100644
              &self.fonts.label,
              rect(l + 46.0, OPT_Y - 8.0, l + 46.0 + tw, OPT_Y + 12.0),
              t.text,
-@@ -2086,7 +2172,7 @@ impl App {
+@@ -2086,7 +2342,7 @@ impl App {
      fn draw_denied(&self, g: &Gfx, t: &Theme, top: f32, a: f32) {
          self.text(
              g,
@@ -771,6 +984,47 @@ index 139c2b3..6c1ac2e 100644
              &self.fonts.sub,
              rect(0.0, top, W, top + 16.0),
              t.danger_text,
+@@ -2169,12 +2425,15 @@ impl App {
+             g,
+             &i.msg,
+             &self.fonts.msg,
+-            rect(
+-                (W - BOX_W) / 2.0,
+-                l.msg_y,
+-                (W + BOX_W) / 2.0,
+-                l.msg_y + l.msg_h + 4.0,
+-            ),
++            {
++                let w = self.balanced_width(&i.msg);
++                rect(
++                    (W - w) / 2.0,
++                    l.msg_y,
++                    (W + w) / 2.0,
++                    l.msg_y + l.msg_h + 4.0,
++                )
++            },
+             t.sub,
+             a,
+         );
+@@ -2296,16 +2555,8 @@ impl App {
+                 };
+                 g.rt.DrawRoundedRectangle(&ring, g.color(t.accent, a * 0.6), 2.0, None);
+             }
+-            // 中文字型上下不對稱，字框從按鈕頂端往下 8 才會置中。
+-            // 2026-12-13 量截圖：原本的 7 讓「關閉」的字比按鈕中心高 1 DIP，使用者看得出來。
+-            self.text(
+-                g,
+-                label,
+-                &self.fonts.button,
+-                rect(r.left, r.top + 8.0, r.right, r.bottom),
+-                fg,
+-                a,
+-            );
++            // 按鈕格式固定了基線，文字框和按鈕相同即可。
++            self.text(g, label, &self.fonts.button, *r, fg, a);
+             g.rt.SetTransform(&old);
+         }
+     }
 diff --git a/crates/stub/src/ui/window.rs b/crates/stub/src/ui/window.rs
 index 485bdb9..2f5ebab 100644
 --- a/crates/stub/src/ui/window.rs
