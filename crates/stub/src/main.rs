@@ -27,6 +27,10 @@
 //!
 //! 除了暫存那份的那兩個參數，有參數就一定要 `--test-env`，測試機碼一定要在
 //! `Software\DewTest\` 底下，安裝資料夾一定要在暫存根目錄底下。結果寫進 `--log`（視窗程式沒有主控台）。
+//!
+//! 發佈用的版本在有系統管理員權限時不接受 `--test-env`、`--log`、`--no-ui`，程式直接以結束碼 2
+//! 結束（任務單 110）。這三個參數可以讓提升權限的程式在呼叫者指定的位置寫入或刪除檔案。
+//! 除錯版不受這項限制，因為整合測試使用除錯版，而 GitHub Actions 的執行環境一律有系統管理員權限。
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -365,6 +369,25 @@ fn check_shape(args: &Args, kind: Kind) -> Result<(), String> {
     Ok(())
 }
 
+/// 只有測試才會用到的參數。正式的流程不會傳這些參數。
+const TEST_ONLY_ARGS: [&str; 3] = ["--test-env", "--log", "--no-ui"];
+
+/// 要不要因為測試用的參數而拒絕執行。
+///
+/// 除錯版一律不拒絕。發佈版只在參數含有 [`TEST_ONLY_ARGS`] 時查詢權限，有系統管理員權限或
+/// 查不到權限時拒絕。
+fn refuses_test_args(
+    argv: &[String],
+    debug_build: bool,
+    elevation: impl FnOnce() -> io::Result<bool>,
+) -> bool {
+    if debug_build || !argv.iter().any(|a| TEST_ONLY_ARGS.contains(&a.as_str())) {
+        return false;
+    }
+    // 無法確認權限時當成有權限。
+    elevation().unwrap_or(true)
+}
+
 fn main() -> ExitCode {
     // 第一件事：之後才載入的 DLL 一律只從 System32 找（匯入表裡的 DLL 由連結參數
     // /DEPENDENTLOADFLAG 負責，見 build.rs）。擋不住就不要繼續跑。
@@ -372,6 +395,11 @@ fn main() -> ExitCode {
     let lockdown = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
 
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // 這項檢查要在建立或開啟任何檔案之前執行。拒絕時不寫記錄、不顯示訊息框，也不寫入任何
+    // 檔案或登錄表，因為寫記錄本身就會寫入呼叫者指定的位置。
+    if refuses_test_args(&argv, cfg!(debug_assertions), secure::elevation) {
+        return ExitCode::from(2);
+    }
     // 參數錯的時候也要想辦法留下紀錄：先單獨找 --log。
     let early_log = argv
         .iter()
@@ -2123,6 +2151,90 @@ mod tests {
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn 有權限時_測試用的參數一律拒絕() {
+        let cases: [&[&str]; 6] = [
+            &["--test-env"],
+            &["--log"],
+            &["--no-ui"],
+            &[
+                "--worker",
+                "pipe",
+                "1",
+                "--install-to",
+                r"C:\t\Foo",
+                "--log",
+                r"C:\t\log.txt",
+            ],
+            &[
+                "--worker",
+                "pipe",
+                "1",
+                "--uninstall",
+                "--test-env",
+                r"C:\t",
+                r"Software\DewTest\abc",
+            ],
+            &[
+                "--uninstall-from",
+                r"C:\t\journal",
+                "--parent",
+                "1",
+                "--no-ui",
+            ],
+        ];
+        for case in cases {
+            assert!(refuses_test_args(&v(case), false, || Ok(true)), "{case:?}");
+        }
+    }
+
+    #[test]
+    fn 查不到權限時_測試用的參數一律拒絕() {
+        let argv = v(&["--test-env", r"C:\t", r"Software\DewTest\abc"]);
+        assert!(refuses_test_args(&argv, false, || Err(io::Error::other(
+            "查不到"
+        ))));
+    }
+
+    #[test]
+    fn 沒有權限時_測試用的參數可以使用() {
+        let argv = v(&[
+            "--test-env",
+            r"C:\t",
+            r"Software\DewTest\abc",
+            "--log",
+            r"C:\t\log.txt",
+        ]);
+        assert!(!refuses_test_args(&argv, false, || Ok(false)));
+    }
+
+    #[test]
+    fn 除錯版_不檢查權限() {
+        let argv = v(&["--test-env", r"C:\t", r"Software\DewTest\abc"]);
+        assert!(!refuses_test_args(&argv, true, || panic!("不應該查詢權限")));
+    }
+
+    #[test]
+    fn 正式流程的參數_不檢查權限() {
+        let strings = |args: Vec<OsString>| -> Vec<String> {
+            args.iter()
+                .map(|a| a.to_str().unwrap().to_string())
+                .collect()
+        };
+        let cases = [
+            Vec::new(),
+            strings(worker_args("pipe", 1, Path::new(r"C:\t\Foo"), None)),
+            strings(uninstall_worker_args("pipe", 1, None)),
+            v(&["--uninstall-from", r"C:\t\journal", "--parent", "1"]),
+        ];
+        for argv in cases {
+            assert!(
+                !refuses_test_args(&argv, false, || panic!("不應該查詢權限")),
+                "{argv:?}"
+            );
+        }
     }
 
     #[test]

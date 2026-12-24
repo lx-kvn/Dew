@@ -79,12 +79,16 @@ pub fn create_trash(env: &Env) -> io::Result<()> {
 /// 目前的行程是否已經有系統管理員權限（權杖已經提升）。查不到時回傳 `false`。
 ///
 /// 只用來決定畫面要不要顯示盾牌，不可以用來決定要不要執行寫檔程式或跳過任何檢查。
+/// 查詢結果要用來拒絕動作時，呼叫的人要使用 [`elevation`]，它能分辨查詢失敗的情況。
 pub fn is_elevated() -> bool {
+    elevation().unwrap_or(false)
+}
+
+/// 目前的行程是否已經有系統管理員權限（權杖已經提升）。查不到時回傳錯誤，由呼叫的人決定怎麼處理。
+pub fn elevation() -> io::Result<bool> {
     let mut token = HANDLE::default();
     // SAFETY: token 是本地變數。
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
-        return false;
-    }
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.map_err(to_io)?;
     let mut elevation = TOKEN_ELEVATION::default();
     let mut len = 0u32;
     // SAFETY: 緩衝區是本地變數，大小一起傳入；token 在這裡用完就關閉。
@@ -97,8 +101,9 @@ pub fn is_elevated() -> bool {
             &mut len,
         );
         let _ = CloseHandle(token);
-        result.is_ok() && elevation.TokenIsElevated != 0
+        result.map_err(to_io)?;
     }
+    Ok(elevation.TokenIsElevated != 0)
 }
 
 /// 只有正式的整台電腦範圍需要設定權限。
@@ -635,6 +640,13 @@ mod tests {
         assert!(create_with(&data, &app, &sd).is_err());
         assert_eq!(read_dacl(&data), before);
         assert_eq!(fs::read(&data).unwrap(), b"x");
+    }
+
+    #[test]
+    fn elevation_查得到結果() {
+        let got = elevation();
+        assert!(got.is_ok(), "{got:?}");
+        assert_eq!(got.unwrap(), is_elevated());
     }
 
     #[test]
