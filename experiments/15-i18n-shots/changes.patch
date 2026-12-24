@@ -1,8 +1,42 @@
 diff --git a/crates/stub/examples/ui_shots.rs b/crates/stub/examples/ui_shots.rs
-index 1366248..99db32b 100644
+index 1366248..0671d21 100644
 --- a/crates/stub/examples/ui_shots.rs
 +++ b/crates/stub/examples/ui_shots.rs
-@@ -152,6 +152,36 @@ fn main() -> ExitCode {
+@@ -33,7 +33,32 @@ fn screen(mode: Mode, icon: &Option<Vec<u8>>, already_installed: bool) -> Screen
+ }
+ 
+ fn list(items: &[&str]) -> Vec<String> {
+-    items.iter().map(|s| s.to_string()).collect()
++    items.iter().map(|s| long(s)).collect()
++}
++
++/// 實驗用：`DEW_NAME` 有值時，假資料裡的「Haze」換成這個名稱。
++fn long(s: &str) -> String {
++    match std::env::var("DEW_NAME") {
++        Ok(n) => s.replace("Haze", &n),
++        Err(_) => s.to_string(),
++    }
++}
++
++fn rename(s: &mut Screen) {
++    s.name = long(&s.name);
++    s.install_path = long(&s.install_path);
++    let conflict = |c: &mut Option<ConflictPrompt>| {
++        if let Some(c) = c {
++            c.existing = long(&c.existing);
++            c.proposed = c.proposed.as_deref().map(long);
++            c.proposed_path = c.proposed_path.as_deref().map(long);
++        }
++    };
++    conflict(&mut s.conflict);
++    if let Some(other) = s.scope.as_mut().and_then(|x| x.other.as_mut()) {
++        other.install_path = long(&other.install_path);
++        conflict(&mut other.conflict);
++    }
+ }
+ 
+ fn main() -> ExitCode {
+@@ -152,6 +177,36 @@ fn main() -> ExitCode {
          "themes\\我的主題.toml",
          "notes.txt",
      ]);
@@ -39,12 +73,15 @@ index 1366248..99db32b 100644
      let shots: Vec<(&str, &Screen, Scene)> = vec![
          ("01-install", &install, Scene::Initial),
          ("02-install-dragging", &install, Scene::Dragging),
-@@ -338,7 +368,7 @@ fn main() -> ExitCode {
+@@ -338,7 +393,10 @@ fn main() -> ExitCode {
          }
      };
      for dark in [false, true] {
 -        for (name, screen, scene) in &shots {
 +        for (name, screen, scene) in shots.iter().chain(&extra) {
++            let mut screen = (*screen).clone();
++            rename(&mut screen);
++            let screen = &screen;
              let suffix = if dark { "-dark" } else { "" };
              let path = dir.join(format!("{name}{suffix}.png"));
              if let Err(e) = shooter.shoot(screen, scene, dark, &path) {
@@ -66,7 +103,7 @@ index 2c0f2fd..3787293 100644
      }
  }
 diff --git a/crates/stub/src/ui/view.rs b/crates/stub/src/ui/view.rs
-index 139c2b3..0e565b9 100644
+index 139c2b3..6c1ac2e 100644
 --- a/crates/stub/src/ui/view.rs
 +++ b/crates/stub/src/ui/view.rs
 @@ -13,6 +13,7 @@ use super::gfx::*;
@@ -411,7 +448,7 @@ index 139c2b3..0e565b9 100644
              Glyph::Info,
 -            format!("無法安裝「{n}」"),
 -            msg,
-+            tr("fail_install", &args),
++            tr("cannot_install", &args),
 +            tr(id, &args),
              vec![],
 -            vec![btn("關閉", Act::Done, true)],
@@ -517,7 +554,7 @@ index 139c2b3..0e565b9 100644
 -                format!(
 -                    "安裝位置已有名為「{existing}」的資料夾，可改用的名稱也都已使用。沒有安裝任何東西。"
 -                ),
-+                tr("fail_install", &args),
++                tr("cannot_install", &args),
 +                tr("msg_conflict_full", &args),
                  vec![],
 -                vec![btn("關閉", Act::Done, true)],
@@ -668,7 +705,33 @@ index 139c2b3..0e565b9 100644
          let machine_uninstall = self.shows_uninstall_shield();
          if machine_uninstall && let Some(s) = &g.shield {
              let tw = measure(&self.dw, tl, &self.fonts.label, 400.0).0 + 2.0;
-@@ -1889,7 +1972,7 @@ impl App {
+@@ -1874,14 +1957,17 @@ impl App {
+                 t.sub,
+                 a,
+             );
+-            self.text(
+-                g,
+-                right,
+-                &self.fonts.sub,
+-                col(TARGET.0, ly + 22.0, 16.0),
+-                t.sub,
+-                a,
+-            );
++            // 等待權限的說明畫在同一列，這時不畫右欄的版本
++            if !self.waiting {
++                self.text(
++                    g,
++                    right,
++                    &self.fonts.sub,
++                    col(TARGET.0, ly + 22.0, 16.0),
++                    t.sub,
++                    a,
++                );
++            }
+         }
+         // 路徑平常收起來（畫面保持乾淨），滑到資料夾上或拖曳中才出現。
+         // 範圍是整台電腦時，放進資料夾後改顯示正在等待權限，這時不畫路徑。
+@@ -1889,7 +1975,7 @@ impl App {
          if self.waiting {
              self.text(
                  g,
@@ -677,7 +740,7 @@ index 139c2b3..0e565b9 100644
                  &self.fonts.sub,
                  rect(TARGET.0 - 150.0, ly + 22.0, TARGET.0 + 150.0, ly + 38.0),
                  t.sub,
-@@ -1996,7 +2079,7 @@ impl App {
+@@ -1996,7 +2082,7 @@ impl App {
                  down: hot && self.pressed == Some(Hit::Button(0)),
                  focused: live && self.focus == Some(0),
              };
@@ -686,7 +749,7 @@ index 139c2b3..0e565b9 100644
          }
  
          // 拖著的圖示畫在最上面
-@@ -2068,10 +2151,10 @@ impl App {
+@@ -2068,10 +2154,10 @@ impl App {
                  );
              }
          }
@@ -699,7 +762,7 @@ index 139c2b3..0e565b9 100644
              &self.fonts.label,
              rect(l + 46.0, OPT_Y - 8.0, l + 46.0 + tw, OPT_Y + 12.0),
              t.text,
-@@ -2086,7 +2169,7 @@ impl App {
+@@ -2086,7 +2172,7 @@ impl App {
      fn draw_denied(&self, g: &Gfx, t: &Theme, top: f32, a: f32) {
          self.text(
              g,
@@ -708,6 +771,30 @@ index 139c2b3..0e565b9 100644
              &self.fonts.sub,
              rect(0.0, top, W, top + 16.0),
              t.danger_text,
+diff --git a/crates/stub/src/ui/window.rs b/crates/stub/src/ui/window.rs
+index 485bdb9..2f5ebab 100644
+--- a/crates/stub/src/ui/window.rs
++++ b/crates/stub/src/ui/window.rs
+@@ -512,11 +512,14 @@ pub fn run_with(screen: Screen, work: impl Worker, options: RunOptions) -> Resul
+ 
+ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Result<()> {
+     let install = screen.mode == Mode::Install;
+-    let title = if install {
+-        format!("安裝「{}」", screen.name)
+-    } else {
+-        format!("解除安裝「{}」", screen.name)
+-    };
++    let title = ui::i18n::tr(
++        if install {
++            "window_install"
++        } else {
++            "window_uninstall"
++        },
++        &[("n", &screen.name)],
++    );
+     // SAFETY: 以下都是建立視窗、COM 物件的一般呼叫
+     unsafe {
+         let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
 diff --git a/crates/ui/src/i18n.rs b/crates/ui/src/i18n.rs
 new file mode 100644
 index 0000000..17f7fe9
