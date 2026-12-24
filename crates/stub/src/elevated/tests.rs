@@ -287,10 +287,13 @@ fn 對方關閉時最後一行不完整是錯誤() {
 #[test]
 fn pid_不符_accept_拒絕() {
     let (name, t) = serve(pid() + 1, WAIT);
-    let worker = connect(&name, pid()).unwrap();
+    // accept 可能在 connect 核對 pid 之前就中斷連線，這時 connect 也會被拒絕。
+    let worker = connect(&name, pid());
     let err = t.join().unwrap().err().expect("應該被拒絕");
     assert_eq!(err.kind(), ErrorKind::PermissionDenied);
-    drop(worker);
+    if let Err(e) = worker {
+        assert_eq!(e.kind(), ErrorKind::PermissionDenied);
+    }
 }
 
 #[test]
