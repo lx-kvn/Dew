@@ -1,0 +1,63 @@
+id	zh-TW	zh-CN	en	ja
+close	關閉	关闭	Close	閉じる
+cancel	取消	取消	Cancel	キャンセル
+undo	復原	撤消	Undo	元に戻す
+show_in_explorer	在檔案總管中顯示	在文件资源管理器中显示	Show in File Explorer	エクスプローラーで表示
+open_named	開啟「{n}」	打开“{n}”	Open “{n}”	「{n}」を開く
+open_app	開啟應用程式	打开应用	Open App	アプリを開く
+install_to	安裝到「{p}」	安装到“{p}”	Install to “{p}”	「{p}」にインストール
+target_install	安裝位置	安装位置	Install location	インストール先
+target_trash	資源回收筒	回收站	Recycle Bin	ごみ箱
+scope_option	供此電腦的所有使用者使用	供此电脑的所有用户使用	Install for all users of this PC	このPCのすべてのユーザー用にインストール
+waiting_elevation	正在等待系統管理員權限…	正在等待管理员权限…	Waiting for administrator permission…	管理者の許可を待っています…
+denied	未取得系統管理員權限。	未获得管理员权限。	Administrator permission wasn’t granted.	管理者の許可が得られませんでした。
+installed_version	已安裝 {from}	已安装 {from}	Installed: {from}	インストール済み: {from}
+downgrade_warning	安裝後會以 {v} 取代較新的 {from}。	安装后将以 {v} 替换较新的 {from}。	Installing will replace the newer version {from} with {v}.	インストールすると、新しいバージョン {from} が {v} に置き換えられます。
+progress_install	正在安裝「{n}」…	正在安装“{n}”…	Installing “{n}”…	「{n}」をインストールしています…
+progress_update	正在更新「{n}」…	正在更新“{n}”…	Updating “{n}”…	「{n}」を更新しています…
+progress_reinstall	正在重新安裝「{n}」…	正在重新安装“{n}”…	Reinstalling “{n}”…	「{n}」を再インストールしています…
+progress_uninstall	正在解除安裝「{n}」…	正在卸载“{n}”…	Uninstalling “{n}”…	「{n}」をアンインストールしています…
+progress_cancel	正在取消…	正在取消…	Canceling…	キャンセルしています…
+done_install	已安裝「{n}」	已安装“{n}”	“{n}” was installed	「{n}」をインストールしました
+done_install_version	已安裝「{n}」{v}	已安装“{n}”{v}	“{n}” {v} was installed	「{n}」{v} をインストールしました
+done_update	已更新「{n}」	已更新“{n}”	“{n}” was updated	「{n}」を更新しました
+done_reinstall	已重新安裝「{n}」	已重新安装“{n}”	“{n}” was reinstalled	「{n}」を再インストールしました
+done_uninstall	已解除安裝「{n}」	已卸载“{n}”	“{n}” was uninstalled	「{n}」をアンインストールしました
+fail_install	無法安裝「{n}」	无法安装“{n}”	“{n}” couldn’t be installed	「{n}」をインストールできませんでした
+fail_update	無法更新「{n}」	无法更新“{n}”	“{n}” couldn’t be updated	「{n}」を更新できませんでした
+fail_reinstall	無法重新安裝「{n}」	无法重新安装“{n}”	“{n}” couldn’t be reinstalled	「{n}」を再インストールできませんでした
+fail_uninstall	無法解除安裝「{n}」	无法卸载“{n}”	“{n}” couldn’t be uninstalled	「{n}」をアンインストールできませんでした
+fail_uninstall_partial	無法完整解除安裝「{n}」	无法完全卸载“{n}”	“{n}” couldn’t be completely uninstalled	「{n}」を完全にはアンインストールできませんでした
+cancelled_install	已取消安裝「{n}」	已取消安装“{n}”	Installation of “{n}” was canceled	「{n}」のインストールをキャンセルしました
+cancelled_update	已取消更新「{n}」	已取消更新“{n}”	Update of “{n}” was canceled	「{n}」の更新をキャンセルしました
+cancelled_reinstall	已取消重新安裝「{n}」	已取消重新安装“{n}”	Reinstallation of “{n}” was canceled	「{n}」の再インストールをキャンセルしました
+msg_nothing_installed	沒有安裝任何東西。	未安装任何内容。	Nothing was installed.	何もインストールされていません。
+msg_nothing_changed	沒有變更任何東西。	未更改任何内容。	Nothing was changed.	何も変更されていません。
+msg_no_file_changed	沒有變更任何檔案。	未更改任何文件。	No files were changed.	ファイルは変更されていません。
+msg_nothing_removed	沒有移除任何東西。	未移除任何内容。	Nothing was removed.	何も削除されていません。
+msg_temp_left	部分暫存檔案無法刪除，下次執行安裝程式時會再試一次。	部分临时文件无法删除，下次运行安装程序时将重试。	Some temporary files couldn’t be deleted. Setup will try again the next time it runs.	一部の一時ファイルを削除できませんでした。次回セットアップを実行したときに再試行します。
+msg_kept_install	下列檔案在安裝後有變更，已改名保留：	以下文件在安装后有更改，已重命名并保留：	These files were modified after installation, so they were renamed and kept:	次のファイルはインストール後に変更されていたため、名前を変えて残しました:
+msg_temp_left_kept	部分暫存檔案無法刪除，下次執行安裝程式時會再試一次。下列檔案在安裝後有變更，已改名保留：	部分临时文件无法删除，下次运行安装程序时将重试。以下文件在安装后有更改，已重命名并保留：	Some temporary files couldn’t be deleted. Setup will try again the next time it runs. These files were modified after installation, so they were renamed and kept:	一部の一時ファイルを削除できませんでした。次回セットアップを実行したときに再試行します。次のファイルはインストール後に変更されていたため、名前を変えて残しました:
+msg_disk_full	磁碟空間不足。所有變更都已還原。	磁盘空间不足。所有更改均已还原。	There isn’t enough disk space. All changes were undone.	ディスクの空き領域が不足しています。すべての変更を元に戻しました。
+msg_blocked	有檔案無法寫入，可能被防毒軟體或其他程式擋住。所有變更都已還原。	有文件无法写入，可能被防病毒软件或其他程序阻止。所有更改均已还原。	A file couldn’t be written. Antivirus software or another program may be blocking it. All changes were undone.	書き込めないファイルがありました。ウイルス対策ソフトまたは別のプログラムによってブロックされている可能性があります。すべての変更を元に戻しました。
+msg_rolled_back	所有變更都已還原。	所有更改均已还原。	All changes were undone.	すべての変更を元に戻しました。
+msg_install_incomplete	下列項目無法移除，下次執行安裝程式時會再試一次。	以下项目无法移除，下次运行安装程序时将重试。	These items couldn’t be removed. Setup will try again the next time it runs.	次の項目を削除できませんでした。次回セットアップを実行したときに再試行します。
+msg_uninstall_kept	下列項目在安裝後有變更，為避免遺失資料而保留：	以下项目在安装后有更改，为避免丢失数据而保留：	These items were modified after installation and were kept to avoid data loss:	次の項目はインストール後に変更されていたため、データを失わないように残しました:
+msg_uninstall_incomplete	下列檔案無法移除，可能正在使用中。結束「{n}」後再試一次。	以下文件无法移除，可能正在使用。请退出“{n}”，然后重试。	These files couldn’t be removed and may be in use. Close “{n}”, and then try again.	次のファイルを削除できませんでした。使用中の可能性があります。「{n}」を終了してから、もう一度お試しください。
+title_running	「{p}」正在執行	“{p}”正在运行	“{p}” is running	「{p}」が実行中です
+title_in_use	有程式正在使用「{n}」	有程序正在使用“{n}”	“{n}” is in use by other programs	「{n}」は他のプログラムで使用されています
+msg_running_uninstall	沒有移除任何東西。結束「{p}」後，再解除安裝一次。	未移除任何内容。请退出“{p}”，然后重新卸载。	Nothing was removed. Close “{p}”, and then uninstall again.	何も削除されていません。「{p}」を終了してから、もう一度アンインストールしてください。
+msg_in_use_uninstall	沒有移除任何東西。結束下列程式後，再解除安裝一次：	未移除任何内容。请退出以下程序，然后重新卸载：	Nothing was removed. Close these programs, and then uninstall again:	何も削除されていません。次のプログラムを終了してから、もう一度アンインストールしてください:
+msg_running_install	沒有變更任何檔案。結束「{p}」後，再安裝一次。	未更改任何文件。请退出“{p}”，然后重新安装。	No files were changed. Close “{p}”, and then install again.	ファイルは変更されていません。「{p}」を終了してから、もう一度インストールしてください。
+msg_in_use_install	沒有變更任何檔案。結束下列程式後，再安裝一次：	未更改任何文件。请退出以下程序，然后重新安装：	No files were changed. Close these programs, and then install again:	ファイルは変更されていません。次のプログラムを終了してから、もう一度インストールしてください:
+msg_install_interrupted	安裝已中斷。下次執行安裝程式時，會還原未完成的變更。	安装已中断。下次运行安装程序时，将还原未完成的更改。	Installation was interrupted. Setup will undo the unfinished changes the next time it runs.	インストールが中断されました。未完了の変更は、次回セットアップを実行したときに元に戻します。
+msg_uninstall_leftover	「{n}」已移除，但部分資料夾無法刪除。	“{n}”已移除，但部分文件夹无法删除。	“{n}” was removed, but some folders couldn’t be deleted.	「{n}」は削除されましたが、一部のフォルダーを削除できませんでした。
+msg_uninstall_interrupted	解除安裝已中斷。再解除安裝一次，以移除其餘項目。	卸载已中断。请重新卸载以移除其余项目。	Uninstallation was interrupted. Uninstall again to remove the remaining items.	アンインストールが中断されました。残りの項目を削除するには、もう一度アンインストールしてください。
+title_already	「{n}」{v} 已安裝	“{n}”{v} 已安装	“{n}” {v} is already installed	「{n}」{v} は既にインストールされています
+msg_already	若要重新安裝，請先解除安裝目前的版本。	若要重新安装，请先卸载当前版本。	To reinstall, uninstall the current version first.	再インストールするには、先に現在のバージョンをアンインストールしてください。
+msg_locked_machine	「{n}」已安裝給目前使用者，此版本只能安裝給此電腦的所有使用者。解除安裝目前的版本後，再安裝一次。	“{n}”已为当前用户安装，而此版本只能为此电脑的所有用户安装。请卸载当前版本，然后重新安装。	“{n}” is installed for the current user, but this version can only be installed for all users of this PC. Uninstall the current version, and then install again.	「{n}」は現在のユーザー用にインストールされていますが、このバージョンはこのPCのすべてのユーザー用にのみインストールできます。現在のバージョンをアンインストールしてから、もう一度インストールしてください。
+msg_locked_user	「{n}」已安裝給此電腦的所有使用者，此版本只能安裝給目前使用者。解除安裝目前的版本後，再安裝一次。	“{n}”已为此电脑的所有用户安装，而此版本只能为当前用户安装。请卸载当前版本，然后重新安装。	“{n}” is installed for all users of this PC, but this version can only be installed for the current user. Uninstall the current version, and then install again.	「{n}」はこのPCのすべてのユーザー用にインストールされていますが、このバージョンは現在のユーザー用にのみインストールできます。現在のバージョンをアンインストールしてから、もう一度インストールしてください。
+msg_both	「{n}」同時安裝給目前使用者和此電腦的所有使用者。解除安裝其中一份後，再安裝一次。	“{n}”同时为当前用户和此电脑的所有用户安装。请卸载其中一份，然后重新安装。	“{n}” is installed for both the current user and all users of this PC. Uninstall one of them, and then install again.	「{n}」は現在のユーザー用と、このPCのすべてのユーザー用の両方にインストールされています。どちらか一方をアンインストールしてから、もう一度インストールしてください。
+title_conflict	已有名為「{existing}」的資料夾	已存在名为“{existing}”的文件夹	A folder named “{existing}” already exists	「{existing}」という名前のフォルダーが既に存在します
+msg_conflict	此資料夾不是由「{n}」安裝的，其中的檔案不會變更。	此文件夹不是由“{n}”安装的，其中的文件不会更改。	This folder wasn’t installed by “{n}”. The files in it won’t be changed.	このフォルダーは「{n}」によってインストールされたものではありません。中のファイルは変更されません。
+msg_conflict_full	安裝位置已有名為「{existing}」的資料夾，可改用的名稱也都已使用。沒有安裝任何東西。	安装位置已存在名为“{existing}”的文件夹，可用的替代名称也均已使用。未安装任何内容。	A folder named “{existing}” already exists in the install location, and the alternative names are also in use. Nothing was installed.	インストール先に「{existing}」という名前のフォルダーが既に存在し、代わりの名前もすべて使用されています。何もインストールされていません。
