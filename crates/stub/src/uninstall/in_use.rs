@@ -8,6 +8,8 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{ERROR_MORE_DATA, WIN32_ERROR};
 use windows::Win32::System::RestartManager::{
@@ -17,6 +19,11 @@ use windows::Win32::System::RestartManager::{
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 use crate::busy::{BusyApp, BusyKind};
+
+/// 清單含有系統服務時，最多等待的時間（ADR-0018 第 2 節）。
+const SERVICE_LIMIT: Duration = Duration::from_secs(5);
+/// 清單含有系統服務時，兩次查詢之間的間隔。
+const SERVICE_INTERVAL: Duration = Duration::from_millis(200);
 
 /// 正在使用檔案的一個行程。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +36,8 @@ pub struct Using {
 }
 
 /// 開著 `files` 裡任何一個的程式（名稱相同的合併成一筆）。沒有就是空的。
+///
+/// 清單含有系統服務時，會依照 [`processes`] 的說明等待，呼叫端必須在背景執行緒呼叫。
 pub fn who_uses(files: &[PathBuf]) -> io::Result<Vec<BusyApp>> {
     processes(files).map(|list| merge(&list))
 }
@@ -70,7 +79,35 @@ fn kind_of(rm_type: i32, session: u32) -> BusyKind {
 }
 
 /// 開著 `files` 裡任何一個的行程。每個行程一筆，不合併，順序與 Windows 傳回的相同。
+///
+/// 清單含有系統服務時，會重新查詢，直到清單不含系統服務，或等待約 5 秒為止。
+/// 這個函式會讓目前的執行緒暫停，呼叫端必須在背景執行緒呼叫。
 pub fn processes(files: &[PathBuf]) -> io::Result<Vec<Using>> {
+    settle(|| query(files), SERVICE_LIMIT, SERVICE_INTERVAL)
+}
+
+/// 重複呼叫 `query`，直到結果不含系統服務。第一次查詢完成後經過的時間達到 `limit` 時，
+/// 傳回最後一次的結果。任何一次查詢失敗時傳回錯誤。
+fn settle(
+    mut query: impl FnMut() -> io::Result<Vec<Using>>,
+    limit: Duration,
+    interval: Duration,
+) -> io::Result<Vec<Using>> {
+    let mut start = None;
+    loop {
+        let list = query()?;
+        if !list.iter().any(|u| u.app.kind == BusyKind::System) {
+            return Ok(list);
+        }
+        if start.get_or_insert_with(Instant::now).elapsed() >= limit {
+            return Ok(list);
+        }
+        thread::sleep(interval);
+    }
+}
+
+/// 向 Restart Manager 查詢一次。
+fn query(files: &[PathBuf]) -> io::Result<Vec<Using>> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -219,6 +256,128 @@ mod tests {
         ] {
             let got = merge(&[using("A", first, 1), using("A", second, 2)]);
             assert_eq!(got, vec![app("A", kind)], "{first:?}、{second:?}");
+        }
+    }
+
+    #[test]
+    fn 系統服務放開檔案後傳回空的清單() {
+        let mut answers = vec![
+            vec![using("S", BusyKind::System, 1)],
+            vec![using("S", BusyKind::System, 1)],
+            Vec::new(),
+        ]
+        .into_iter();
+        let mut count = 0;
+        let got = settle(
+            || {
+                count += 1;
+                Ok(answers.next().unwrap())
+            },
+            Duration::from_secs(60),
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(got, Vec::new());
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn 系統服務一直使用時傳回最後的清單() {
+        let run = |limit, interval| {
+            let mut count = 0u32;
+            let got = settle(
+                || {
+                    count += 1;
+                    Ok(vec![using(&format!("S{count}"), BusyKind::System, count)])
+                },
+                limit,
+                interval,
+            )
+            .unwrap();
+            (got, count)
+        };
+
+        let (got, count) = run(Duration::ZERO, Duration::ZERO);
+        assert_eq!(got, vec![using("S1", BusyKind::System, 1)]);
+        assert_eq!(count, 1);
+
+        let (got, count) = run(Duration::from_millis(20), Duration::from_millis(1));
+        assert!(count > 1, "{count}");
+        assert_eq!(
+            got,
+            vec![using(&format!("S{count}"), BusyKind::System, count)]
+        );
+    }
+
+    #[test]
+    fn 沒有系統服務時不等待() {
+        let mut lists = vec![Vec::new()];
+        for kind in [
+            BusyKind::Window,
+            BusyKind::NoWindow,
+            BusyKind::Explorer,
+            BusyKind::Protected,
+        ] {
+            lists.push(vec![using("A", kind, 1)]);
+        }
+        for list in lists {
+            let mut count = 0;
+            let got = settle(
+                || {
+                    count += 1;
+                    Ok(list.clone())
+                },
+                Duration::from_secs(60),
+                Duration::ZERO,
+            )
+            .unwrap();
+            assert_eq!(got, list);
+            assert_eq!(count, 1, "{list:?}");
+        }
+    }
+
+    #[test]
+    fn 使用者的程式和系統服務同時使用時等待() {
+        let mut answers = vec![
+            vec![
+                using("A", BusyKind::Window, 1),
+                using("S", BusyKind::System, 2),
+            ],
+            vec![using("A", BusyKind::Window, 1)],
+        ]
+        .into_iter();
+        let mut count = 0;
+        let got = settle(
+            || {
+                count += 1;
+                Ok(answers.next().unwrap())
+            },
+            Duration::from_secs(60),
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(got, vec![using("A", BusyKind::Window, 1)]);
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn 查詢失敗時傳回錯誤() {
+        for successes in [0, 1] {
+            let mut count = 0;
+            let got = settle(
+                || {
+                    count += 1;
+                    if count > successes {
+                        Err(io::Error::other("查詢失敗"))
+                    } else {
+                        Ok(vec![using("S", BusyKind::System, 1)])
+                    }
+                },
+                Duration::from_secs(60),
+                Duration::ZERO,
+            );
+            assert!(got.is_err(), "{got:?}");
+            assert_eq!(count, successes + 1);
         }
     }
 

@@ -2318,10 +2318,7 @@ impl Worker for UninstallWorker {
                     return;
                 }
                 if let Ok(mut l) = log.lock() {
-                    l.push(format!(
-                        "倒數前就查到正在執行：{}，沒有開始拆",
-                        joined_names(&apps)
-                    ));
+                    l.push(format!("倒數時的檢查查到正在執行：{}", joined_names(&apps)));
                 }
                 notify.in_use(apps);
             });

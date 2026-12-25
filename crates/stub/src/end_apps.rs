@@ -48,6 +48,7 @@ pub enum Ended {
 }
 
 /// 請程式自行結束，最多約 10 秒。`shown` 是畫面上列出的名稱。
+/// 系統服務正在使用檔案時，前後兩次查詢各自最多再等待約 5 秒。
 pub fn ask(files: &[PathBuf], shown: &[String]) -> Ended {
     let list = match allowed(files, shown) {
         Ok(list) => list,
@@ -57,7 +58,7 @@ pub fn ask(files: &[PathBuf], shown: &[String]) -> Ended {
     remaining(files)
 }
 
-/// 強制結束，最多約 5 秒。
+/// 強制結束，最多約 5 秒。系統服務正在使用檔案時的等待和 [`ask`] 相同。
 pub fn force(files: &[PathBuf], shown: &[String]) -> Ended {
     let list = match allowed(files, shown) {
         Ok(list) => list,
