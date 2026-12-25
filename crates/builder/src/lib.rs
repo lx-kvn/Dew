@@ -181,7 +181,7 @@ pub fn build(
     })?;
 
     let info = res::ExeInfo {
-        description: format!("{} 安裝工具", manifest.app_name),
+        description: format!("{} Setup", manifest.app_name),
         product_name: manifest.app_name.clone(),
         version: manifest.app_version.clone(),
         publisher: manifest.publisher.clone(),

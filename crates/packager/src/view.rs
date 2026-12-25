@@ -3846,6 +3846,19 @@ mod tests {
     }
 
     #[test]
+    fn 歡迎視窗的中文說明只有一行() {
+        let dw = factory();
+        for lang in [Lang::ZhTw, Lang::ZhCn] {
+            let fonts = Fonts::new(&dw, lang).unwrap();
+            let s = texts::WELCOME_DROP_HINT.get(lang);
+            let need = text::measure(&dw, s, &fonts.hint, 10_000.0).0;
+            let room = width(&welcome::hint_rect());
+            println!("{lang:?} {s}：寬 {need}，欄寬 {room}");
+            assert!(need <= room, "{lang:?} {s}：需要 {need}，只有 {room}");
+        }
+    }
+
+    #[test]
     fn 點選清單回傳對應的項目() {
         let mut app = welcome_app(6);
         for i in 0..6 {

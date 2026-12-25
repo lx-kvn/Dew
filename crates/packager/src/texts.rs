@@ -32,8 +32,8 @@ ui::texts! {
         ja: "設定ファイル「{p}」が見つかりません。一覧から削除しました。",
     }
     WELCOME_DROP_HINT {
-        tw: "也可以將 App 的資料夾或 .dew.json 設定檔拖到此視窗。",
-        cn: "也可以将应用的文件夹或 .dew.json 配置文件拖到此窗口。",
+        tw: "也可以拖入 App 的資料夾或 .dew.json 設定檔。",
+        cn: "也可以拖入应用的文件夹或 .dew.json 配置文件。",
         en: "You can also drag an app folder or a .dew.json file to this window.",
         ja: "アプリのフォルダーや .dew.json ファイルをこのウィンドウにドラッグすることもできます。",
     }

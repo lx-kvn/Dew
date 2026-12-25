@@ -383,7 +383,7 @@ fn 有圖示時安裝檔帶圖示和版本資訊() {
 
     assert_eq!(
         version_string(&out, "FileDescription").as_deref(),
-        Some("DewTest 安裝工具")
+        Some("DewTest Setup")
     );
     assert_eq!(
         version_string(&out, "ProductName").as_deref(),
@@ -418,7 +418,7 @@ fn 沒有圖示時只有版本資訊() {
     build(&plan(&src), &stub(), &out, &mut no_progress()).unwrap();
     assert_eq!(
         version_string(&out, "FileDescription").as_deref(),
-        Some("DewTest 安裝工具")
+        Some("DewTest Setup")
     );
     assert!(!has_group_icon(&out));
     check_payload_ok(&out);
@@ -536,7 +536,7 @@ fn 版本號提示_空的不算() {
 #[test]
 fn 版本資訊的長度欄位等於實際長度() {
     let v = res::version_info(&res::ExeInfo {
-        description: "DewTest 安裝工具".into(),
+        description: "DewTest Setup".into(),
         product_name: "DewTest".into(),
         version: "1.2.3".into(),
         publisher: "x".into(),

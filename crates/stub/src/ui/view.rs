@@ -1028,6 +1028,15 @@ impl App {
         }
     }
 
+    /// 進度文字的上緣。有版本文字時往下移，避免進度文字和版本文字太接近。
+    fn progress_y(&self) -> f32 {
+        if self.version_labels().is_some() {
+            322.0
+        } else {
+            306.0
+        }
+    }
+
     /// 降版警告。不是降版時是 `None`。
     fn downgrade_warning(&self) -> Option<String> {
         match &self.s.kind {
@@ -2299,9 +2308,9 @@ impl App {
                 pa,
             );
         }
-        // 降版警告：進度條出現後淡出
+        // 降版警告：進度條往下移之後和它在同一個位置，所以在進度條明顯出現之前就淡出完畢
         if let Some(w) = self.downgrade_warning() {
-            let wa = a * (1.0 - d.bar_vis.x.clamp(0.0, 1.0));
+            let wa = a * (1.0 - 2.0 * d.bar_vis.x.clamp(0.0, 1.0)).max(0.0);
             if wa > 0.002 {
                 self.text(
                     g,
@@ -2339,7 +2348,7 @@ impl App {
             d.bar_vis.x.clamp(0.0, 1.0) * a
         };
         if bv > 0.002 {
-            let y = 306.0;
+            let y = self.progress_y();
             self.text(
                 g,
                 self.progress_text(),
@@ -3211,6 +3220,22 @@ mod grace_tests {
             Some(("0.3.0".to_string(), "已安裝 0.2.0".to_string()))
         );
         assert_eq!(a.downgrade_warning(), None);
+    }
+
+    #[test]
+    fn 有版本文字時進度往下移() {
+        let a = app_with(
+            InstallKind::Upgrade {
+                from: "0.2.0".into(),
+            },
+            "0.3.0",
+            None,
+        );
+        assert_eq!(a.progress_y(), 322.0);
+        let a = app_with(InstallKind::Fresh, "0.2.0", None);
+        assert_eq!(a.progress_y(), 306.0);
+        let a = app(Mode::Uninstall, false);
+        assert_eq!(a.progress_y(), 306.0);
     }
 
     #[test]
