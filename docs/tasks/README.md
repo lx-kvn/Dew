@@ -235,7 +235,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [133](m6/133-packager-path-dropdown.md) | 打包工具的「加入 PATH 的執行檔」下拉選單 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
 | [134](m6/134-path-vm-test.md) | 在虛擬機自動測試 PATH | 否 | Opus | 不需要 | 完成 |
 | [135](m6/135-busy-app-kinds.md) | 正在使用檢查傳回程式的種類 | 是 | Sonnet | Opus 逐行 | 完成 |
-| [136](m6/136-end-apps-core.md) | 結束程式的核心 | 是 | Sonnet | Opus 逐行 | 待做 |
+| [136](m6/136-end-apps-core.md) | 結束程式的核心 | 是 | Sonnet | Opus 逐行 | 完成 |
 | [137](m6/137-end-apps-pages.md) | 結束程式的畫面 | 否 | Sonnet | Opus，文字和畫面由使用者確認 | 待做 |
 | [138](m6/138-end-apps-flow.md) | 把結束程式接到更新和解除安裝 | 是 | Sonnet | Opus 逐行 | 待做 |
 | [139](m6/139-end-apps-vm-test.md) | 在虛擬機測試結束程式 | 否 | Opus | 不需要 | 待做 |

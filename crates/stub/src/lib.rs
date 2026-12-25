@@ -2,6 +2,7 @@
 
 pub mod busy;
 pub mod elevated;
+pub mod end_apps;
 pub mod env;
 pub mod install;
 pub mod item;
