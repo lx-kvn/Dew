@@ -1,8 +1,8 @@
 # 124：依照翻譯審查修改文字
 
-- 狀態：進行中
+- 狀態：完成（commit 訊息開頭為「fix: 依照翻譯審查修改文字」）
 - 危險區：否。只改翻譯表的文字
-- 建議模型：DeepSeek V4.1 Flash
+- 建議模型：DeepSeek V4.1 Flash。最後兩句和截圖項目由 Sonnet 修改
 - 審查：Opus＋使用者看截圖
 - 依賴：117、121、122、123
 - 相關：任務單 120 的「要由使用者決定的事」
@@ -15,6 +15,7 @@
 
 - `crates/stub/src/ui/texts.rs`
 - `crates/packager/src/texts.rs`
+- `crates/stub/examples/ui_shots.rs`
 - 測試裡如果寫死了舊的文字，只把預期值改成新的文字，並在回報中列出
 
 ## 1. `crates/stub/src/ui/texts.rs`
@@ -37,9 +38,9 @@
 | 項目 | 語言 | 新的文字 |
 |---|---|---|
 | `SCOPE_MACHINE` | ja | この PC のすべてのユーザー用にインストール |
-| `SCOPE_CHANGE` | en | Allow changing the install scope during installation |
+| `SCOPE_CHANGE` | en | Allow changing the install scope during setup |
 | `DROP_REJECTED` | en | Drag a folder or a .dew.json configuration file here. |
-| `CONFLICT_HINT` | ja | インストール先のフォルダーが別のプログラムのものである場合に使用します。\n未入力の場合は「{p}」を使用します。 |
+| `CONFLICT_HINT` | ja | インストール先に別のプログラムがある場合に使用します。\n未入力の場合は「{p}」を使用します。 |
 | `ID_ERR_CHAR` | en | The app ID can’t contain “{c}”. Use only English letters, numbers, periods, and hyphens. |
 | `ERR_READ_SOURCE` | ja | 元のフォルダー内の「{p}」を読み込めませんでした。 |
 | `ERR_LINK` | ja | 只把開頭的「元のフォルダーの」改成「元のフォルダー内の」，其他文字不變 |
@@ -53,6 +54,12 @@
 | `TYPE_JSON` | ja | すべての JSON ファイル (*.json) |
 
 `CONFLICT_HINT` 的 `\n` 是字串中的換行符號，寫法和現在的文字相同。英文的引號和撇號使用彎的符號（“ ” ’），和現在的文字相同。
+
+`SCOPE_CHANGE` 的英文原本定為「Allow changing the install scope during installation」，寬 291.9 DIP，超過欄位的 286 DIP。`CONFLICT_HINT` 的日文第一行原本定為「インストール先のフォルダーが別のプログラムのものである場合に使用します。」，寬 406.7 DIP，超過欄寬 336 DIP。使用者同意改用上表的短句。
+
+## 3. `crates/stub/examples/ui_shots.rs`
+
+在畫面清單的最後新增一個項目，名稱是 `54-install-write-blocked`，使用 `&install` 和 `Scene::Result(Outcome::InstallRolledBack(Cause::Blocked))`，寫法和 `05-install-failed` 相同。這個項目用來檢查 `MSG_BLOCKED` 的換行。
 
 ## 決定不採用的建議
 
@@ -83,3 +90,10 @@ python -X utf8 ../實驗/多語系截圖/fulltest.py
 - 不要 commit，也不要推送。
 
 單子沒有寫到、需要自行判斷的地方，要在回報中逐項列出。
+
+## 結果
+
+- 2026-12-25 完成。Opus 以程式逐字核對，25 項都和單子相同，其他文字沒有改變。
+- 完整測試列出 914 個，通過 913 個，略過 1 個。
+- 日文的 `MSG_LOCKED_MACHINE`、`MSG_LOCKED_USER` 和 `MSG_BLOCKED` 都在標點後面換行，不再從詞的中間斷開。
+- 打包工具修改過的文字只以測試確認寬度，還沒有看過實際的畫面。

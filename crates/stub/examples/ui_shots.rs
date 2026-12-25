@@ -404,6 +404,11 @@ fn main() -> ExitCode {
             &uninstall_machine_elevated,
             Scene::Initial,
         ),
+        (
+            "54-install-write-blocked",
+            &install,
+            Scene::Result(Outcome::InstallRolledBack(Cause::Blocked)),
+        ),
     ];
 
     let shooter = match Shooter::new(lang, scale) {

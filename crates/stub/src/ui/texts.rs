@@ -14,7 +14,7 @@ ui::texts! {
     // 拖曳頁
     TARGET_INSTALL { tw: "安裝位置", cn: "安装位置", en: "Install location", ja: "インストール先" },
     TARGET_TRASH { tw: "資源回收筒", cn: "回收站", en: "Recycle Bin", ja: "ごみ箱" },
-    SCOPE_OPTION { tw: "供此電腦的所有使用者使用", cn: "供此电脑的所有用户使用", en: "Install for all users of this PC", ja: "このPCのすべてのユーザー用にインストール" },
+    SCOPE_OPTION { tw: "供此電腦的所有使用者使用", cn: "供此电脑的所有用户使用", en: "Install for all users of this PC", ja: "この PC のすべてのユーザー用にインストール" },
     WAITING_ELEVATION { tw: "正在等待系統管理員權限…", cn: "正在等待管理员权限…", en: "Waiting for administrator permission…", ja: "管理者の許可を待っています…" },
     DENIED { tw: "未取得系統管理員權限。", cn: "未获得管理员权限。", en: "Administrator permission wasn’t granted.", ja: "管理者の許可が得られませんでした。" },
     INSTALLED_VERSION { tw: "已安裝 {from}", cn: "已安装 {from}", en: "Installed: {from}", ja: "インストール済み: {from}" },
@@ -55,10 +55,10 @@ ui::texts! {
 
     // 保留與還原的說明
     MSG_TEMP_LEFT { tw: "部分暫存檔案無法刪除，下次執行安裝程式時會再試一次。", cn: "部分临时文件无法删除，下次运行安装程序时将重试。", en: "Some temporary files couldn’t be deleted. Setup will try again the next time it runs.", ja: "一部の一時ファイルを削除できませんでした。次回セットアップを実行したときに再試行します。" },
-    MSG_KEPT_INSTALL { tw: "下列檔案在安裝後有變更，已重新命名並保留：", cn: "以下文件在安装后有更改，已重命名并保留：", en: "These files were modified after installation, so they were renamed and kept:", ja: "次のファイルはインストール後に変更されていたため、名前を変えて残しました:" },
-    MSG_TEMP_LEFT_KEPT { tw: "部分暫存檔案無法刪除，下次執行安裝程式時會再試一次。下列檔案在安裝後有變更，已重新命名並保留：", cn: "部分临时文件无法删除，下次运行安装程序时将重试。以下文件在安装后有更改，已重命名并保留：", en: "Some temporary files couldn’t be deleted. Setup will try again the next time it runs. These files were modified after installation, so they were renamed and kept:", ja: "一部の一時ファイルを削除できませんでした。次回セットアップを実行したときに再試行します。次のファイルはインストール後に変更されていたため、名前を変えて残しました:" },
+    MSG_KEPT_INSTALL { tw: "下列檔案在安裝後有變更，已重新命名並保留：", cn: "以下文件在安装后有更改，已重命名并保留：", en: "These files were modified after installation, so they were renamed and kept:", ja: "次のファイルはインストール後に変更されていたため、名前を変更して残しました:" },
+    MSG_TEMP_LEFT_KEPT { tw: "部分暫存檔案無法刪除，下次執行安裝程式時會再試一次。下列檔案在安裝後有變更，已重新命名並保留：", cn: "部分临时文件无法删除，下次运行安装程序时将重试。以下文件在安装后有更改，已重命名并保留：", en: "Some temporary files couldn’t be deleted. Setup will try again the next time it runs. These files were modified after installation, so they were renamed and kept:", ja: "一部の一時ファイルを削除できませんでした。次回セットアップを実行したときに再試行します。次のファイルはインストール後に変更されていたため、名前を変更して残しました:" },
     MSG_DISK_FULL { tw: "磁碟空間不足。所有變更都已還原。", cn: "磁盘空间不足。所有更改均已还原。", en: "There isn’t enough disk space. All changes were undone.", ja: "ディスクの空き領域が不足しています。すべての変更を元に戻しました。" },
-    MSG_BLOCKED { tw: "有檔案無法寫入，可能被防毒軟體或其他程式封鎖。所有變更都已還原。", cn: "有文件无法写入，可能被防病毒软件或其他程序阻止。所有更改均已还原。", en: "A file couldn’t be written. Antivirus software or another program may be blocking it. All changes were undone.", ja: "書き込めないファイルがありました。ウイルス対策ソフトまたは別のプログラムによってブロックされている可能性があります。すべての変更を元に戻しました。" },
+    MSG_BLOCKED { tw: "有檔案無法寫入，可能被防毒軟體或其他程式封鎖。所有變更都已還原。", cn: "有文件无法写入，可能被防病毒软件或其他程序阻止。所有更改均已还原。", en: "A file couldn’t be written. Antivirus software or another program may be blocking it. All changes were undone.", ja: "ファイルに書き込めませんでした。ウイルス対策ソフト、または別のプログラムがブロックしている可能性があります。すべての変更を元に戻しました。" },
     MSG_ROLLED_BACK { tw: "所有變更都已還原。", cn: "所有更改均已还原。", en: "All changes were undone.", ja: "すべての変更を元に戻しました。" },
     MSG_INSTALL_INCOMPLETE { tw: "下列項目無法移除，下次執行安裝程式時會再試一次。", cn: "以下项目无法移除，下次运行安装程序时将重试。", en: "These items couldn’t be removed. Setup will try again the next time it runs.", ja: "次の項目を削除できませんでした。次回セットアップを実行したときに再試行します。" },
     MSG_UNINSTALL_KEPT { tw: "下列項目在安裝後有變更，為避免遺失資料而保留：", cn: "以下项目在安装后有更改，为避免丢失数据而保留：", en: "These items were modified after installation and were kept to avoid data loss:", ja: "次の項目はインストール後に変更されていたため、データを失わないように残しました:" },
@@ -75,16 +75,16 @@ ui::texts! {
     // 中斷
     MSG_INSTALL_INTERRUPTED { tw: "安裝已中斷。下次執行安裝程式時，會還原未完成的變更。", cn: "安装已中断。下次运行安装程序时，将还原未完成的更改。", en: "Installation was interrupted. Setup will undo the unfinished changes the next time it runs.", ja: "インストールが中断されました。未完了の変更は、次回セットアップを実行したときに元に戻します。" },
     MSG_UNINSTALL_LEFTOVER { tw: "「{n}」已移除，但部分資料夾無法刪除。", cn: "“{n}”已移除，但部分文件夹无法删除。", en: "“{n}” was removed, but some folders couldn’t be deleted.", ja: "「{n}」は削除されましたが、一部のフォルダーを削除できませんでした。" },
-    MSG_UNINSTALL_INTERRUPTED { tw: "解除安裝已中斷。請再試一次，以移除其餘項目。", cn: "卸载已中断。请重试以移除其余项目。", en: "Uninstallation was interrupted. Try again to remove the remaining items.", ja: "アンインストールが中断されました。残りの項目を削除するには、もう一度お試しください。" },
+    MSG_UNINSTALL_INTERRUPTED { tw: "解除安裝已中斷。請再試一次，以移除其餘項目。", cn: "卸载已中断。请重试以移除其余项目。", en: "Uninstallation was interrupted. Try again to remove the remaining items.", ja: "アンインストールが中断されました。残りの項目を削除するには、もう一度アンインストールしてください。" },
 
     // 已安裝
     TITLE_ALREADY { tw: "「{n}」{v} 已安裝", cn: "“{n}”{v} 已安装", en: "“{n}” {v} is already installed", ja: "「{n}」{v} は既にインストールされています" },
     MSG_ALREADY { tw: "若要重新安裝，請先解除安裝目前的版本。", cn: "若要重新安装，请先卸载当前版本。", en: "To reinstall, uninstall the current version first.", ja: "再インストールするには、先に現在のバージョンをアンインストールしてください。" },
 
     // 範圍衝突
-    MSG_LOCKED_MACHINE { tw: "已安裝的「{n}」僅供目前使用者使用，此版本僅供此電腦的所有使用者使用。請先解除安裝目前的版本，再安裝一次。", cn: "“{n}”已为当前用户安装，而此版本只能为此电脑的所有用户安装。请先卸载当前版本，然后再次安装。", en: "“{n}” is installed for the current user, but this version can only be installed for all users of this PC. Uninstall the current version, and then install again.", ja: "「{n}」は現在のユーザー用にインストールされていますが、このバージョンはこのPCのすべてのユーザー用にのみインストールできます。現在のバージョンをアンインストールしてから、もう一度インストールしてください。" },
-    MSG_LOCKED_USER { tw: "已安裝的「{n}」供此電腦的所有使用者使用，此版本僅供目前使用者使用。請先解除安裝目前的版本，再安裝一次。", cn: "“{n}”已为此电脑的所有用户安装，而此版本只能为当前用户安装。请先卸载当前版本，然后再次安装。", en: "“{n}” is installed for all users of this PC, but this version can only be installed for the current user. Uninstall the current version, and then install again.", ja: "「{n}」はこのPCのすべてのユーザー用にインストールされていますが、このバージョンは現在のユーザー用にのみインストールできます。現在のバージョンをアンインストールしてから、もう一度インストールしてください。" },
-    MSG_BOTH { tw: "已安裝兩個「{n}」，分別供目前使用者和此電腦的所有使用者使用。請先解除安裝其中一個，再安裝一次。", cn: "“{n}”同时为当前用户和此电脑的所有用户安装。请先卸载其中一个，然后再次安装。", en: "“{n}” is installed for both the current user and all users of this PC. Uninstall one of them, and then install again.", ja: "「{n}」は現在のユーザー用と、このPCのすべてのユーザー用の両方にインストールされています。どちらか一方をアンインストールしてから、もう一度インストールしてください。" },
+    MSG_LOCKED_MACHINE { tw: "已安裝的「{n}」僅供目前使用者使用，此版本僅供此電腦的所有使用者使用。請先解除安裝目前的版本，再安裝一次。", cn: "“{n}”已为当前用户安装，而此版本只能为此电脑的所有用户安装。请先卸载当前版本，然后再次安装。", en: "“{n}” is installed for the current user, but this version can only be installed for all users of this PC. Uninstall the current version, and then install again.", ja: "「{n}」は現在のユーザー用にインストール済みです。このバージョンは、この PC のすべてのユーザー専用です。現在のバージョンをアンインストールしてから、もう一度インストールしてください。" },
+    MSG_LOCKED_USER { tw: "已安裝的「{n}」供此電腦的所有使用者使用，此版本僅供目前使用者使用。請先解除安裝目前的版本，再安裝一次。", cn: "“{n}”已为此电脑的所有用户安装，而此版本只能为当前用户安装。请先卸载当前版本，然后再次安装。", en: "“{n}” is installed for all users of this PC, but this version can only be installed for the current user. Uninstall the current version, and then install again.", ja: "「{n}」はすべてのユーザー用にインストール済みです。このバージョンは、現在のユーザー専用です。現在のバージョンをアンインストールしてから、もう一度インストールしてください。" },
+    MSG_BOTH { tw: "已安裝兩個「{n}」，分別供目前使用者和此電腦的所有使用者使用。請先解除安裝其中一個，再安裝一次。", cn: "已安装两个“{n}”，分别供当前用户和此电脑的所有用户使用。请先卸载其中一个，然后再次安装。", en: "Two copies of “{n}” are installed: one for the current user and one for all users of this PC. Uninstall one of them, and then install again.", ja: "「{n}」は現在のユーザー用と、この PC のすべてのユーザー用の両方にインストールされています。どちらか一方をアンインストールしてから、もう一度インストールしてください。" },
 
     // 撞名
     TITLE_CONFLICT { tw: "已有名為「{existing}」的資料夾", cn: "已存在名为“{existing}”的文件夹", en: "A folder named “{existing}” already exists", ja: "「{existing}」という名前のフォルダーが既に存在します" },

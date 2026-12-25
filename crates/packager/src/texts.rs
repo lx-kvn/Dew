@@ -161,12 +161,12 @@ ui::texts! {
         tw: "供此電腦的所有使用者使用",
         cn: "供此电脑的所有用户使用",
         en: "Install for all users of this PC",
-        ja: "このPCのすべてのユーザー用にインストール",
+        ja: "この PC のすべてのユーザー用にインストール",
     }
     SCOPE_CHANGE {
         tw: "允許在安裝時變更安裝範圍",
         cn: "允许在安装时更改安装范围",
-        en: "Allow changing the scope during installation",
+        en: "Allow changing the install scope during setup",
         ja: "インストール時に対象ユーザーの変更を許可",
     }
     INSTALL_TO {
@@ -178,7 +178,7 @@ ui::texts! {
     DROP_REJECTED {
         tw: "請拖入資料夾或 .dew.json 設定檔。",
         cn: "请拖入文件夹或 .dew.json 配置文件。",
-        en: "Drag in a folder or a .dew.json configuration file.",
+        en: "Drag a folder or a .dew.json configuration file here.",
         ja: "フォルダーまたは .dew.json 設定ファイルをドラッグしてください。",
     }
     LOADING {
@@ -269,7 +269,7 @@ ui::texts! {
         tw: "安裝資料夾已被其他程式使用時，改安裝到此資料夾。\n未填寫時使用「{p}」。",
         cn: "安装文件夹已被其他程序使用时，改为安装到此文件夹。\n未填写时使用“{p}”。",
         en: "Used when the install folder belongs to another program.\nIf left blank, “{p}” is used.",
-        ja: "インストール先が別のプログラムで使用中の場合に使用します。\n未入力の場合は「{p}」を使用します。",
+        ja: "インストール先に別のプログラムがある場合に使用します。\n未入力の場合は「{p}」を使用します。",
     }
     ID_ERR_EMPTY {
         tw: "未填寫可讀 ID。",
@@ -292,7 +292,7 @@ ui::texts! {
     ID_ERR_CHAR {
         tw: "可讀 ID 不能包含「{c}」。只能使用英文字母、數字、「.」和「-」。",
         cn: "可读 ID 不能包含“{c}”。只能使用英文字母、数字、“.”和“-”。",
-        en: "The app ID can’t contain “{c}”. Use only letters, numbers, periods, and hyphens.",
+        en: "The app ID can’t contain “{c}”. Use only English letters, numbers, periods, and hyphens.",
         ja: "アプリ ID に「{c}」は使用できません。英字、数字、「.」、「-」のみ使用できます。",
     }
     ID_ERR_NO_DOT {
@@ -383,13 +383,13 @@ ui::texts! {
         tw: "無法讀取來源資料夾中的「{p}」。",
         cn: "无法读取源文件夹中的“{p}”。",
         en: "“{p}” in the source folder couldn’t be read.",
-        ja: "元のフォルダーの「{p}」を読み込めませんでした。",
+        ja: "元のフォルダー内の「{p}」を読み込めませんでした。",
     }
     ERR_LINK {
         tw: "來源資料夾中的「{p}」是符號連結或目錄連接，無法打包。請改用實際的檔案或資料夾。",
         cn: "源文件夹中的“{p}”是符号链接或目录联接，无法打包。请改用实际的文件或文件夹。",
         en: "“{p}” in the source folder is a symbolic link or junction and can’t be packaged. Use the actual file or folder instead.",
-        ja: "元のフォルダーの「{p}」はシンボリックリンクまたはジャンクションのため、パッケージに含めることができません。実際のファイルまたはフォルダーを使用してください。",
+        ja: "元のフォルダー内の「{p}」はシンボリックリンクまたはジャンクションのため、パッケージに含めることができません。実際のファイルまたはフォルダーを使用してください。",
     }
     ERR_READ_ICON {
         tw: "無法讀取圖示「{p}」。",
@@ -400,7 +400,7 @@ ui::texts! {
     ERR_EXTRACT_ICON {
         tw: "無法從主程式取得圖示。",
         cn: "无法从主程序获取图标。",
-        en: "The icon couldn’t be taken from the app.",
+        en: "The icon couldn’t be extracted from the app.",
         ja: "アプリからアイコンを取得できませんでした。",
     }
     ERR_BAD_PNG {
@@ -424,8 +424,8 @@ ui::texts! {
     ERR_TOO_LARGE {
         tw: "來源資料夾中的檔案總大小過大。",
         cn: "源文件夹中的文件总大小过大。",
-        en: "The files in the source folder are too large in total.",
-        ja: "元のフォルダーのファイルの合計サイズが大きすぎます。",
+        en: "The total size of the files in the source folder is too large.",
+        ja: "元のフォルダーにあるファイルの合計サイズが大きすぎます。",
     }
     ERR_MANIFEST {
         tw: "打包設定不正確。",
@@ -473,25 +473,25 @@ ui::texts! {
         tw: "設定檔的格式版本不正確。",
         cn: "配置文件的格式版本不正确。",
         en: "The configuration file’s format version isn’t valid.",
-        ja: "設定ファイルの形式のバージョンが正しくありません。",
+        ja: "設定ファイルの形式バージョンが正しくありません。",
     }
     CFG_ID {
         tw: "設定檔中的可讀 ID 不正確。",
         cn: "配置文件中的可读 ID 不正确。",
         en: "The app ID in the configuration file isn’t valid.",
-        ja: "設定ファイルのアプリ ID が正しくありません。",
+        ja: "設定ファイル内のアプリ ID が正しくありません。",
     }
     CFG_FOLDER {
         tw: "設定檔中的安裝資料夾名稱不正確。",
         cn: "配置文件中的安装文件夹名称不正确。",
         en: "The install folder name in the configuration file isn’t valid.",
-        ja: "設定ファイルのインストール先フォルダー名が正しくありません。",
+        ja: "設定ファイル内のインストール先フォルダー名が正しくありません。",
     }
     CFG_CONFLICT {
         tw: "設定檔中的備用資料夾名稱不正確。",
         cn: "配置文件中的备用文件夹名称不正确。",
         en: "The alternative folder name in the configuration file isn’t valid.",
-        ja: "設定ファイルの代わりのフォルダー名が正しくありません。",
+        ja: "設定ファイル内の代わりのフォルダー名が正しくありません。",
     }
     CFG_PATH {
         tw: "無法使用路徑「{p}」。",
@@ -539,7 +539,7 @@ ui::texts! {
         tw: "所有 JSON (*.json)",
         cn: "所有 JSON (*.json)",
         en: "All JSON files (*.json)",
-        ja: "すべての JSON (*.json)",
+        ja: "すべての JSON ファイル (*.json)",
     }
     TYPE_PNG {
         tw: "PNG 圖片",
