@@ -540,7 +540,7 @@ const LANGS: [(&str, &str); 4] = [
     ("zh-CN", "从源文件夹创建配置文件。不会覆盖已存在的文件。"),
     (
         "en",
-        "Create a configuration file from a source folder. Existing files are never overwritten.",
+        "Create a configuration file from a source folder. Existing files aren't overwritten.",
     ),
     (
         "ja",

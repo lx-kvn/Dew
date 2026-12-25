@@ -64,7 +64,7 @@ ui::texts! {
     USE_HINT {
         tw: "執行 dew --help 可查看用法。",
         cn: "运行 dew --help 可查看用法。",
-        en: "Run dew --help to see how to use this command.",
+        en: "Run dew --help for usage information.",
         ja: "使い方を確認するには dew --help を実行してください。",
     }
     CONFIG_EXISTS {
@@ -304,7 +304,7 @@ ui::texts! {
     H_INIT {
         tw: "從來源資料夾建立設定檔。不會覆寫已存在的檔案。",
         cn: "从源文件夹创建配置文件。不会覆盖已存在的文件。",
-        en: "Create a configuration file from a source folder. Existing files are never overwritten.",
+        en: "Create a configuration file from a source folder. Existing files aren't overwritten.",
         ja: "ソースフォルダーから設定ファイルを作成します。既存のファイルは上書きしません。",
     }
     H_INIT_OUT {
@@ -334,17 +334,17 @@ ui::texts! {
     H_MAIN {
         tw: "主程式在來源資料夾中的相對路徑",
         cn: "主程序在源文件夹中的相对路径",
-        en: "Path of the main program, relative to the source folder",
+        en: "Path to the main program, relative to the source folder",
         ja: "メインプログラムのパス（ソースフォルダーからの相対パス）",
     }
     H_ICON {
         tw: "PNG 格式的圖示。未指定時使用主程式圖示",
         cn: "PNG 格式的图标。未指定时使用主程序图标",
-        en: "Icon in PNG format. Default: the icon of the main program",
+        en: "Icon in PNG format. Default: the main program's icon",
         ja: "PNG 形式のアイコン。省略時はメインプログラムのアイコンを使用",
     }
     H_ROUND {
-        tw: "將圖示套用圓角",
+        tw: "為圖示套用圓角",
         cn: "为图标应用圆角",
         en: "Round the corners of the icon",
         ja: "アイコンを角丸にする",
@@ -358,8 +358,8 @@ ui::texts! {
     H_CONFLICT {
         tw: "安裝資料夾已被其他程式使用時的備用資料夾名稱",
         cn: "安装文件夹已被其他程序使用时的备用文件夹名称",
-        en: "Alternative folder name if another program uses the install folder",
-        ja: "インストール先に別のプログラムがある場合のフォルダー名",
+        en: "Alternative folder name if the install folder is already in use by another program",
+        ja: "インストール先が別のプログラムで使用されている場合の代わりのフォルダー名",
     }
     H_SCOPE {
         tw: "安裝範圍。user 是目前使用者（預設），machine 是此電腦的所有使用者",
@@ -370,7 +370,7 @@ ui::texts! {
     H_LOCK {
         tw: "不允許在安裝時變更安裝範圍",
         cn: "不允许在安装时更改安装范围",
-        en: "Don't allow changing the install scope during setup",
+        en: "Don't allow changing the install scope during installation",
         ja: "インストール時に対象ユーザーの変更を許可しない",
     }
     H_BUILD {
@@ -388,19 +388,19 @@ ui::texts! {
     H_VERSION {
         tw: "版本。未指定時使用主程式的版本",
         cn: "版本。未指定时使用主程序的版本",
-        en: "Version. Default: the version of the main program",
+        en: "Version. Default: the main program's version",
         ja: "バージョン。省略時はメインプログラムのバージョンを使用",
     }
     H_BUILD_OUT {
         tw: "安裝檔的儲存位置。未指定時儲存在設定檔所在的資料夾",
         cn: "安装包的保存位置。未指定时保存在配置文件所在的文件夹",
-        en: "Where to save the installer. Default: the folder of the configuration file",
+        en: "Where to save the installer. Default: the folder containing the configuration file",
         ja: "インストーラーの保存先。省略時は設定ファイルと同じフォルダーに保存",
     }
     H_STUB {
-        tw: "替代內建的 stub.exe。一般不需要指定",
-        cn: "替代内置的 stub.exe。一般无需指定",
-        en: "Replacement for the built-in stub.exe. Not usually needed",
+        tw: "用來替代內建 stub.exe 的檔案。一般不需要指定",
+        cn: "用于替代内置 stub.exe 的文件。一般无需指定",
+        en: "Replacement for the built-in stub.exe. Usually not needed",
         ja: "内蔵の stub.exe の代わりに使用するファイル。通常は指定不要",
     }
     H_COMMON {
@@ -412,7 +412,7 @@ ui::texts! {
     H_LANG {
         tw: "訊息的語言。未指定時使用 Windows 的顯示語言",
         cn: "消息的语言。未指定时使用 Windows 的显示语言",
-        en: "Language of messages. Default: the Windows display language",
+        en: "Message language. Default: Windows display language",
         ja: "メッセージの言語。省略時は Windows の表示言語を使用",
     }
     H_HELP {
@@ -436,13 +436,13 @@ ui::texts! {
     H_EXIT_1 {
         tw: "作業失敗",
         cn: "操作失败",
-        en: "The operation failed",
+        en: "Operation failed",
         ja: "処理に失敗",
     }
     H_EXIT_2 {
         tw: "命令或選項不正確",
         cn: "命令或选项不正确",
-        en: "Incorrect command or option",
+        en: "Invalid command or option",
         ja: "コマンドまたはオプションが正しくない",
     }
 }
