@@ -1,7 +1,7 @@
 //! 結束正在使用檔案的程式（ADR-0018 第 2、4、5 節）。
 //!
 //! 只結束畫面上列出的程式。清單和畫面不同，或含有檔案總管、系統程式時，不結束任何程式。
-//! 兩個公開的函式都會等待，呼叫端必須在背景執行緒呼叫。
+//! [`ask`] 和 [`force`] 會等待，呼叫端必須在背景執行緒呼叫。
 
 use std::io;
 use std::path::PathBuf;
@@ -73,6 +73,13 @@ pub fn force(files: &[PathBuf], shown: &[String]) -> Ended {
         unsafe { WaitForSingleObject(process.0, left.as_millis() as u32) };
     }
     remaining(files)
+}
+
+/// 正在使用檔案的程式，不包含自己。無法查詢時是空的。只查詢，不結束任何程式。
+pub fn find(files: &[PathBuf]) -> Vec<BusyApp> {
+    others(files)
+        .map(|list| in_use::merge(&list))
+        .unwrap_or_default()
 }
 
 /// 正在使用檔案的行程，不包括自己。
@@ -518,6 +525,21 @@ mod tests {
         assert_eq!(shown.len(), 1, "應該查到測試行程");
         assert_eq!(ask(&files, &shown), Ended::All);
         assert_eq!(force(&files, &shown), Ended::All);
+        drop(file);
+    }
+
+    #[test]
+    fn 找程式時不包含自己() {
+        let env = TestEnv::new();
+        let path = env.root.join("self.bin");
+        let file = fs::File::create(&path).unwrap();
+        let files = [path];
+        let listed = in_use::processes(&files).unwrap();
+        assert!(
+            listed.iter().any(|u| u.pid == std::process::id()),
+            "應該查到測試行程"
+        );
+        assert_eq!(find(&files), Vec::new());
         drop(file);
     }
 

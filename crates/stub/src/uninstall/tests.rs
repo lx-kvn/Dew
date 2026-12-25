@@ -856,3 +856,12 @@ fn 自己拆_三段日誌_拆乾淨() {
     assert!(r.kept_files.is_empty() && r.kept_dirs.is_empty(), "{r:?}");
     assert_gone_after_moving(&s, &before);
 }
+
+#[test]
+fn 解除安裝要檢查的檔案() {
+    let s = Setup::new();
+    assert_eq!(files_in_use_check(&journal_of(&s)), Vec::<PathBuf>::new());
+    s.plain().unwrap();
+    let files = files_in_use_check(&journal_of(&s));
+    assert!(files.contains(&s.dir.join("app.exe")), "{files:?}");
+}

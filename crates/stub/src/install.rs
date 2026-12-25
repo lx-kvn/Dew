@@ -750,6 +750,35 @@ fn find_conflict(env: &Env, manifest: &Manifest, ours: &[PathBuf]) -> Option<Con
     Some(Conflict { existing, proposed })
 }
 
+/// 更新會取代或搬走、所以要檢查的檔案。第一次安裝或無法判斷時是空的。
+///
+/// 只讀取資料，不寫入任何檔案和登錄表，也不收拾上次留下的內容。
+pub fn files_in_use_check(env: &Env, exe: &Path, install_dir: &Path) -> Vec<PathBuf> {
+    let Ok(Some(payload)) = payload::open(exe) else {
+        return Vec::new();
+    };
+    let app_id = &payload.manifest().app_id;
+    let Ok(roots) = AllowedRoots::for_run(env, install_dir, app_id) else {
+        return Vec::new();
+    };
+    let journal_path = uninstall_dir(env, app_id).join(journal::FILE_NAME);
+    let Ok(observed) = state::observe(env.reg_root, &roots.uninstall_key(), &journal_path) else {
+        return Vec::new();
+    };
+    match state::classify(env, app_id, &observed) {
+        state::Situation::Recognized { installed, total }
+            if installed.roots.check_is_install_dir(install_dir).is_ok() =>
+        {
+            let prior = Prior {
+                runs: installed.runs,
+                total,
+            };
+            in_use_targets(env, install_dir, payload.manifest(), &prior)
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// 升級前要查的檔案：`files::upgrade_targets` 的結果，加上解除安裝資料夾裡會被取代、而且存在的檔案。
 fn in_use_targets(
     env: &Env,

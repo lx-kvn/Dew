@@ -64,10 +64,11 @@ use windows::core::{HSTRING, PCWSTR, w};
 use ::ui::i18n::Text;
 
 use payload::InstallScope;
-use stub::busy::{BusyApp, joined_names};
+use stub::busy::{BusyApp, BusyKind, joined_names};
 use stub::elevated::{
     self, DriveError, Event, Finished, Sender, ToUi, ToWorker, WireCause, WorkerProcess,
 };
+use stub::end_apps::{self, Ended};
 use stub::env::{Env, Scope};
 use stub::install::{
     self, BlockedWhy, Check, Conflict, InstallError, InstallReport, Kind as CheckKind, Progress,
@@ -911,28 +912,29 @@ impl InstallWorker {
 
     /// 整台電腦範圍：以 `runas` 啟動寫檔程式，由 `elevated::drive` 驅動。
     fn start_machine(&mut self, notify: Notifier) {
-        let exe = self.exe.clone();
-        let install_dir = self.machine.install_dir.clone();
-        let test = self.test.clone();
-        let launcher = self.launcher;
+        let machine = MachineInstall {
+            env: self.machine.env.clone(),
+            exe: self.exe.clone(),
+            install_dir: self.machine.install_dir.clone(),
+            test: self.test.clone(),
+            launcher: self.launcher,
+        };
         let cancel = self.cancel.clone();
         let main_exe = self.main_exe.clone();
+        let log = self.log.clone();
         let for_thread = notify.clone();
         // HWND 不能跨執行緒傳，所以先換成整數。
         let owner = notify.hwnd().0 as usize;
         let spawned = thread::Builder::new()
             .name("elevate".into())
             .spawn(move || {
-                let owner = HWND(owner as _);
-                let mut launch = |pipe: &str| {
-                    let args = worker_args(pipe, std::process::id(), &install_dir, test.as_ref());
-                    launcher(&exe, &args, Some(owner))
-                };
-                let (outcome, installed) = drive_install(
-                    &mut launch,
+                let (outcome, installed) = drive_machine_install(
+                    &machine,
+                    Some(HWND(owner as _)),
                     &mut |p| for_thread.progress(p),
                     &mut || for_thread.foreground(),
                     &cancel,
+                    &mut |line| push_line(&log, line),
                 );
                 if let (Some(path), Ok(mut slot)) = (installed, main_exe.lock()) {
                     *slot = Some(path);
@@ -943,6 +945,136 @@ impl InstallWorker {
             // 執行緒開不起來：什麼都還沒動。
             notify.done(UiOutcome::InstallNotStarted);
         }
+    }
+}
+
+/// 啟動安裝的寫檔程式需要的資料。
+struct MachineInstall {
+    env: Env,
+    exe: PathBuf,
+    install_dir: PathBuf,
+    /// 正式環境是 `None`。
+    test: Option<WorkerTest>,
+    launcher: Launcher,
+}
+
+/// 要求權限之前先查詢正在使用檔案的程式（ADR-0018 第 3 節）。沒有時啟動寫檔程式並驅動它。
+/// 回傳畫面的結果和裝好的主程式位置。會等待，呼叫端必須在背景執行緒呼叫。
+fn drive_machine_install(
+    machine: &MachineInstall,
+    owner: Option<HWND>,
+    progress: &mut dyn FnMut(f32),
+    foreground: &mut dyn FnMut(),
+    cancel: &AtomicBool,
+    say: &mut dyn FnMut(&str),
+) -> (UiOutcome, Option<PathBuf>) {
+    let files = install::files_in_use_check(&machine.env, &machine.exe, &machine.install_dir);
+    let apps = end_apps::find(&files);
+    if !apps.is_empty() {
+        say(&format!(
+            "要求權限之前查到正在使用檔案的程式：{}，沒有啟動寫檔程式",
+            joined_names(&apps)
+        ));
+        return (UiOutcome::InstallInUse(apps), None);
+    }
+    let mut launch = |pipe: &str| {
+        let args = worker_args(
+            pipe,
+            std::process::id(),
+            &machine.install_dir,
+            machine.test.as_ref(),
+        );
+        (machine.launcher)(&machine.exe, &args, owner)
+    };
+    drive_install(&mut launch, progress, foreground, cancel)
+}
+
+/// 結束程式的函式，簽章和 `end_apps::ask`、`end_apps::force` 相同。測試可以換成自己的函式。
+type EndAction = fn(&[PathBuf], &[String]) -> Ended;
+
+/// 依照 `force` 要求結束或強制結束，寫一行記錄，並把結果對到畫面的結果（ADR-0018）。
+fn end_apps_outcome(
+    mode: UiMode,
+    force: bool,
+    files: &[PathBuf],
+    shown: &[String],
+    ask: EndAction,
+    force_end: EndAction,
+    say: &mut dyn FnMut(&str),
+) -> UiOutcome {
+    let (action, run) = if force {
+        ("強制結束", force_end)
+    } else {
+        ("要求結束", ask)
+    };
+    let ended = run(files, shown);
+    let result = match &ended {
+        Ended::All => "沒有程式正在使用檔案".to_string(),
+        Ended::Changed(apps) => format!("清單和畫面不同，沒有結束任何程式：{}", joined_names(apps)),
+        Ended::Left(apps) => format!("仍在執行：{}", joined_names(apps)),
+    };
+    say(&format!(
+        "{action}：畫面列出 {}，結果是{result}",
+        shown.join("、")
+    ));
+    match ended {
+        Ended::All => UiOutcome::AppsEnded,
+        Ended::Changed(apps) => match mode {
+            UiMode::Install => UiOutcome::InstallInUse(apps),
+            UiMode::Uninstall => UiOutcome::UninstallInUse(apps),
+        },
+        Ended::Left(apps) => UiOutcome::AppsLeft {
+            apps,
+            forced: force,
+        },
+    }
+}
+
+/// 在背景執行緒結束正在使用檔案的程式，完成後以 `notify.done` 送出結果。
+/// `files` 在背景執行緒呼叫，取得要檢查的檔案。只有使用者按下按鈕時才可以呼叫這個函式。
+fn spawn_end_apps(
+    mode: UiMode,
+    force: bool,
+    shown: Vec<String>,
+    files: impl FnOnce() -> Vec<PathBuf> + Send + 'static,
+    log: Arc<Mutex<Vec<String>>>,
+    notify: Notifier,
+) {
+    // 執行緒開不起來時，清單仍然要用來組畫面，所以先複製一份。
+    let apps: Vec<BusyApp> = shown
+        .iter()
+        .map(|name| BusyApp {
+            name: name.clone(),
+            kind: BusyKind::Window,
+        })
+        .collect();
+    let for_thread = notify.clone();
+    let spawned = thread::Builder::new()
+        .name("end-apps".into())
+        .spawn(move || {
+            let outcome = end_apps_outcome(
+                mode,
+                force,
+                &files(),
+                &shown,
+                end_apps::ask,
+                end_apps::force,
+                &mut |line| push_line(&log, line),
+            );
+            for_thread.done(outcome);
+        });
+    if spawned.is_err() {
+        notify.done(UiOutcome::AppsLeft {
+            apps,
+            forced: force,
+        });
+    }
+}
+
+/// 把一行記錄放進畫面關閉後才寫出的清單。
+fn push_line(log: &Mutex<Vec<String>>, line: &str) {
+    if let Ok(mut l) = log.lock() {
+        l.push(line.to_string());
     }
 }
 
@@ -989,6 +1121,20 @@ impl Worker for InstallWorker {
             // 執行緒開不起來：什麼都還沒動。
             notify.done(UiOutcome::InstallRolledBack(Cause::Other));
         }
+    }
+
+    fn end_apps(&mut self, force: bool, shown: Vec<String>, notify: Notifier) {
+        let exe = self.exe.clone();
+        let env = self.slot().env.clone();
+        let install_dir = self.slot().install_dir.clone();
+        spawn_end_apps(
+            UiMode::Install,
+            force,
+            shown,
+            move || install::files_in_use_check(&env, &exe, &install_dir),
+            self.log.clone(),
+            notify,
+        );
     }
 
     fn set_scope(&mut self, machine: bool) {
@@ -2044,6 +2190,7 @@ fn uninstall_worker(
 impl UninstallWorker {
     /// 整台電腦範圍：以 `runas` 啟動寫檔程式，由 `elevated::drive` 驅動。
     fn start_machine(&self, machine: MachineUninstall, notify: Notifier) {
+        let journal = self.journal.clone();
         let log = self.log.clone();
         let for_thread = notify.clone();
         // HWND 不能跨執行緒傳，所以先換成整數。
@@ -2051,33 +2198,59 @@ impl UninstallWorker {
         let spawned = thread::Builder::new()
             .name("elevate".into())
             .spawn(move || {
-                let owner = HWND(owner as _);
-                let mut launch = |pipe: &str| {
-                    let args =
-                        uninstall_worker_args(pipe, std::process::id(), machine.test.as_ref());
-                    (machine.launcher)(&machine.exe, &args, Some(owner))
-                };
-                let mut on_event = |e: Event| match e {
-                    Event::Foreground => for_thread.foreground(),
-                    Event::Progress { done, total } => {
-                        if total > 0 {
-                            for_thread.progress(done as f32 / total as f32);
-                        }
-                    }
-                };
-                // 解除安裝不能取消，所以取消旗標永遠不會設起來。
-                let never = AtomicBool::new(false);
-                let result = elevated::drive(&mut launch, &mut on_event, &never);
-                if let Ok(mut l) = log.lock() {
-                    l.push(format!("寫檔程式的結果：{result:?}"));
-                }
-                for_thread.done(drive_uninstall_outcome(result));
+                let outcome = drive_machine_uninstall(
+                    &journal,
+                    &machine,
+                    Some(HWND(owner as _)),
+                    &mut |p| for_thread.progress(p),
+                    &mut || for_thread.foreground(),
+                    &mut |line| push_line(&log, line),
+                );
+                for_thread.done(outcome);
             });
         if spawned.is_err() {
             // 執行緒開不起來：什麼都還沒動。
             notify.done(UiOutcome::UninstallFailed { removed: false });
         }
     }
+}
+
+/// 要求權限之前先查詢正在使用檔案的程式（ADR-0018 第 3 節）。沒有時啟動寫檔程式並驅動它。
+/// 會等待，呼叫端必須在背景執行緒呼叫。
+fn drive_machine_uninstall(
+    journal: &Path,
+    machine: &MachineUninstall,
+    owner: Option<HWND>,
+    progress: &mut dyn FnMut(f32),
+    foreground: &mut dyn FnMut(),
+    say: &mut dyn FnMut(&str),
+) -> UiOutcome {
+    // 畫面行程自己就是 uninstall.exe，`find` 會排除自己。
+    let apps = end_apps::find(&uninstall::files_in_use_check(journal));
+    if !apps.is_empty() {
+        say(&format!(
+            "要求權限之前查到正在使用檔案的程式：{}，沒有啟動寫檔程式",
+            joined_names(&apps)
+        ));
+        return UiOutcome::UninstallInUse(apps);
+    }
+    let mut launch = |pipe: &str| {
+        let args = uninstall_worker_args(pipe, std::process::id(), machine.test.as_ref());
+        (machine.launcher)(&machine.exe, &args, owner)
+    };
+    let mut on_event = |e: Event| match e {
+        Event::Foreground => foreground(),
+        Event::Progress { done, total } => {
+            if total > 0 {
+                progress(done as f32 / total as f32);
+            }
+        }
+    };
+    // 解除安裝不能取消，所以取消旗標永遠不會設起來。
+    let never = AtomicBool::new(false);
+    let result = elevated::drive(&mut launch, &mut on_event, &never);
+    say(&format!("寫檔程式的結果：{result:?}"));
+    drive_uninstall_outcome(result)
 }
 
 /// `drive` 的結果對到解除安裝畫面的結果。
@@ -2152,6 +2325,18 @@ impl Worker for UninstallWorker {
                 }
                 notify.in_use(apps);
             });
+    }
+
+    fn end_apps(&mut self, force: bool, shown: Vec<String>, notify: Notifier) {
+        let journal = self.journal.clone();
+        spawn_end_apps(
+            UiMode::Uninstall,
+            force,
+            shown,
+            move || uninstall::files_in_use_check(&journal),
+            self.log.clone(),
+            notify,
+        );
     }
 
     fn show_folder(&mut self) {
@@ -2245,8 +2430,9 @@ fn say_done(r: &UninstallReport, say: &mut dyn FnMut(&str)) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+
     use super::*;
-    use stub::busy::BusyKind;
     use stub::item::Item as ListItem;
 
     fn busy_app(name: &str) -> BusyApp {
@@ -3848,6 +4034,261 @@ mod tests {
         assert_eq!(machine.exe, dir.join("uninstall.exe"));
         assert_eq!(machine.test, None);
         assert!(worker(&t.env).machine.is_none());
+    }
+
+    // ---------- 138：結束正在使用檔案的程式 ----------
+
+    /// 有這個環境變數時，這支測試程式是測試 App。值是 App 準備好之後建立的檔案。
+    const APP_READY: &str = "DEW_138_APP_READY";
+
+    /// 平常執行測試時立刻返回。只有測試開啟的複本設有 [`APP_READY`]。
+    #[test]
+    fn 擔任測試用的應用程式() {
+        let Some(ready) = std::env::var_os(APP_READY) else {
+            return;
+        };
+        std::fs::write(ready, b"").unwrap();
+        // 測試程式異常結束時，測試 App 不會一直留著。
+        thread::sleep(std::time::Duration::from_secs(60));
+        std::process::exit(3);
+    }
+
+    /// 測試開啟的行程。丟棄時結束並等待它，測試失敗時也一樣。
+    struct App(std::process::Child);
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// 以這支測試程式的複本取代 `exe`，開啟它，並等到查詢得到它。
+    /// `exe` 必須在測試的暫存資料夾裡。
+    fn run_app_as(t: &stub::env::testing::TestEnv, exe: &Path) -> App {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        assert!(exe.starts_with(&t.root), "{}", exe.display());
+        std::fs::copy(std::env::current_exe().unwrap(), exe).unwrap();
+        let ready = t.root.join("app-ready");
+        let mut cmd = Command::new(exe);
+        cmd.args(["tests::擔任測試用的應用程式", "--exact", "--test-threads=1"])
+            .env(APP_READY, &ready)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0);
+        let wait = Duration::from_millis(100);
+        // 剛寫好的檔案可能暫時被防毒軟體占用，所以失敗時重試。
+        let mut tries = 0;
+        let mut app = loop {
+            match cmd.spawn() {
+                Ok(child) => break App(child),
+                Err(_) if tries < 50 => tries += 1,
+                Err(e) => panic!("無法開啟測試 App：{e}"),
+            }
+            thread::sleep(wait);
+        };
+        let start = Instant::now();
+        while !ready.exists() || end_apps::find(&[exe.to_path_buf()]).is_empty() {
+            assert!(app.0.try_wait().unwrap().is_none(), "測試 App 提早結束");
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "測試 App 沒有準備好"
+            );
+            thread::sleep(wait);
+        }
+        app
+    }
+
+    /// 安裝舊版到整台電腦範圍的測試環境，傳回新版安裝檔的資料和舊版主程式的位置。
+    fn machine_update(
+        t: &stub::env::testing::TestEnv,
+        launcher: Launcher,
+    ) -> (MachineInstall, PathBuf) {
+        let old = scoped_installer(t, InstallScope::Machine, false, "1.0.0");
+        install_default(&t.env_all_users, &old);
+        let exe = scoped_installer(t, InstallScope::Machine, false, "1.2.3");
+        let install_dir = install::check(&t.env_all_users, &exe).unwrap().install_dir;
+        let app = install_dir.join("app.exe");
+        // 主程式的內容要和清單不同，更新時才會取代它。
+        std::fs::write(&app, "舊版的主程式").unwrap();
+        let machine = MachineInstall {
+            env: t.env_all_users.clone(),
+            exe,
+            install_dir,
+            test: None,
+            launcher,
+        };
+        (machine, app)
+    }
+
+    /// 安裝到整台電腦範圍的測試環境，傳回日誌、啟動寫檔程式的資料和主程式的位置。
+    fn machine_uninstall(
+        t: &stub::env::testing::TestEnv,
+        launcher: Launcher,
+    ) -> (PathBuf, MachineUninstall, PathBuf) {
+        let exe = scoped_installer(t, InstallScope::Machine, false, "1.2.3");
+        install_default(&t.env_all_users, &exe);
+        let app_id = manifest_for(&[("app.exe", b"MZ-fake-main")]).app_id;
+        let journal = roots::uninstall_dir(&t.env_all_users, &app_id).join(journal::FILE_NAME);
+        let app = install::check(&t.env_all_users, &exe)
+            .unwrap()
+            .install_dir
+            .join("app.exe");
+        let machine = MachineUninstall {
+            exe: journal.with_file_name(self_delete::COPY_NAME),
+            test: None,
+            launcher,
+        };
+        (journal, machine, app)
+    }
+
+    #[test]
+    fn 結束程式的結果對到畫面() {
+        fn all(_: &[PathBuf], _: &[String]) -> Ended {
+            Ended::All
+        }
+        fn changed(_: &[PathBuf], _: &[String]) -> Ended {
+            Ended::Changed(vec![busy_app("Bar")])
+        }
+        fn left(_: &[PathBuf], _: &[String]) -> Ended {
+            Ended::Left(vec![busy_app("Foo")])
+        }
+        fn never(_: &[PathBuf], _: &[String]) -> Ended {
+            panic!("呼叫了另一個動作");
+        }
+        let shown = vec!["Foo".to_string()];
+        for mode in [UiMode::Install, UiMode::Uninstall] {
+            for force in [false, true] {
+                let in_use = |apps| match mode {
+                    UiMode::Install => UiOutcome::InstallInUse(apps),
+                    UiMode::Uninstall => UiOutcome::UninstallInUse(apps),
+                };
+                let cases: [(EndAction, UiOutcome); 3] = [
+                    (all, UiOutcome::AppsEnded),
+                    (changed, in_use(vec![busy_app("Bar")])),
+                    (
+                        left,
+                        UiOutcome::AppsLeft {
+                            apps: vec![busy_app("Foo")],
+                            forced: force,
+                        },
+                    ),
+                ];
+                for (action, expected) in cases {
+                    let (ask, force_end): (EndAction, EndAction) = if force {
+                        (never, action)
+                    } else {
+                        (action, never)
+                    };
+                    let mut lines = Vec::new();
+                    let outcome =
+                        end_apps_outcome(mode, force, &[], &shown, ask, force_end, &mut |l| {
+                            lines.push(l.to_string())
+                        });
+                    assert_eq!(outcome, expected, "{mode:?} {force}");
+                    assert_eq!(lines.len(), 1);
+                    let name = if force {
+                        "強制結束"
+                    } else {
+                        "要求結束"
+                    };
+                    assert!(
+                        lines[0].starts_with(name) && lines[0].contains("Foo"),
+                        "{lines:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 更新前查到程式時不要求權限() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn launcher(_: &Path, _: &[OsString], _: Option<HWND>) -> io::Result<WorkerProcess> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Err(io::Error::from_raw_os_error(1223))
+        }
+        let t = stub::env::testing::TestEnv::new();
+        let (machine, app) = machine_update(&t, launcher);
+        let _app = run_app_as(&t, &app);
+        let (outcome, installed) = drive_machine_install(
+            &machine,
+            None,
+            &mut |_| {},
+            &mut || {},
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert!(
+            matches!(&outcome, UiOutcome::InstallInUse(apps) if apps.len() == 1),
+            "{outcome:?}"
+        );
+        assert_eq!(installed, None);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn 解除安裝前查到程式時不要求權限() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn launcher(_: &Path, _: &[OsString], _: Option<HWND>) -> io::Result<WorkerProcess> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Err(io::Error::from_raw_os_error(1223))
+        }
+        let t = stub::env::testing::TestEnv::new();
+        let (journal, machine, app) = machine_uninstall(&t, launcher);
+        let _app = run_app_as(&t, &app);
+        let outcome = drive_machine_uninstall(
+            &journal,
+            &machine,
+            None,
+            &mut |_| {},
+            &mut || {},
+            &mut |_| {},
+        );
+        assert!(
+            matches!(&outcome, UiOutcome::UninstallInUse(apps) if apps.len() == 1),
+            "{outcome:?}"
+        );
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn 沒有程式時照常要求權限() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn launcher(_: &Path, _: &[OsString], _: Option<HWND>) -> io::Result<WorkerProcess> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Err(io::Error::from_raw_os_error(1223))
+        }
+        let t = stub::env::testing::TestEnv::new();
+        let (machine, _) = machine_update(&t, launcher);
+        let (outcome, _) = drive_machine_install(
+            &machine,
+            None,
+            &mut |_| {},
+            &mut || {},
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert_eq!(outcome, UiOutcome::ElevationDenied);
+        assert_eq!(CALLS.swap(0, Ordering::SeqCst), 1);
+
+        let t = stub::env::testing::TestEnv::new();
+        let (journal, machine, _) = machine_uninstall(&t, launcher);
+        let outcome = drive_machine_uninstall(
+            &journal,
+            &machine,
+            None,
+            &mut |_| {},
+            &mut || {},
+            &mut |_| {},
+        );
+        assert_eq!(outcome, UiOutcome::ElevationDenied);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
     }
 
     // ---------- 116：語言和訊息框 ----------

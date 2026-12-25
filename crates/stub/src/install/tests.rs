@@ -3586,3 +3586,70 @@ fn 整台電腦的正式環境可以檢查安裝檔() {
     assert_eq!(c.install_dir, env.programs_dir.join("DewTest-108"));
     assert_eq!(c.conflict, None);
 }
+
+// ---------- 138：要檢查的檔案 ----------
+
+#[test]
+fn 安裝要檢查的檔案_第一次安裝是空的() {
+    let s = Setup::new();
+    assert_eq!(
+        files_in_use_check(s.env(), &s.exe, &s.dir),
+        Vec::<PathBuf>::new()
+    );
+}
+
+/// 安裝舊版之後，換成主程式內容不同的新版安裝檔。
+fn installed_then_newer() -> Setup {
+    let mut s = Setup::new();
+    s.plain().unwrap();
+    s.files[0].1 = b"MZ-fake-main-new".to_vec();
+    s.version = "1.3.0".into();
+    s.rebuild();
+    s
+}
+
+#[test]
+fn 安裝要檢查的檔案_更新時包含舊的主程式() {
+    let s = installed_then_newer();
+    let files = files_in_use_check(s.env(), &s.exe, &s.dir);
+    assert!(files.contains(&s.dir.join("app.exe")), "{files:?}");
+    assert!(files.contains(&s.udir().join(UNINSTALL_EXE)), "{files:?}");
+}
+
+/// 暫存根目錄裡每一項的大小和修改時間。
+fn stamps(dir: &Path) -> BTreeMap<PathBuf, (u64, std::time::SystemTime)> {
+    let mut out = BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        if meta.is_dir() {
+            out.extend(stamps(&path));
+        }
+        out.insert(path, (meta.len(), meta.modified().unwrap()));
+    }
+    out
+}
+
+#[test]
+fn 安裝要檢查的檔案_不寫入任何東西() {
+    let s = installed_then_newer();
+    let check = || {
+        let before = stamps(&s.t.root);
+        let looked = look(&s);
+        let files = files_in_use_check(s.env(), &s.exe, &s.dir);
+        assert!(!files.is_empty());
+        assert_eq!(stamps(&s.t.root), before);
+        assert_eq!(look(&s), looked);
+    };
+    check();
+    let marker = pending::Marker {
+        schema: pending::SCHEMA,
+        run: None,
+        scope: s.env().run_scope(),
+        install_dir: s.dir.clone(),
+        journal: s.udir().join(journal::FILE_NAME),
+    };
+    pending::write(s.env(), APP_ID, &marker).unwrap();
+    check();
+    assert!(s.marker());
+}

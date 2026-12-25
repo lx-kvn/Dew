@@ -117,6 +117,11 @@ struct Hooks {
 /// 只讀日誌、只問 Windows，不碰任何檔案和登錄表。讀不懂日誌或問不到就當沒有，
 /// 交給真的拆時 [`uninstall`] 的檢查（那裡也會擋讀不懂的日誌）。
 pub fn in_use_now(journal_path: &Path) -> Vec<BusyApp> {
+    in_use::who_uses(&files_in_use_check(journal_path)).unwrap_or_default()
+}
+
+/// 解除安裝會刪除、所以要檢查的檔案。無法讀取日誌時是空的。只讀取資料，不寫入任何東西。
+pub fn files_in_use_check(journal_path: &Path) -> Vec<PathBuf> {
     let Ok(runs) = journal::read(journal_path) else {
         return Vec::new();
     };
@@ -124,7 +129,7 @@ pub fn in_use_now(journal_path: &Path) -> Vec<BusyApp> {
         return Vec::new();
     }
     let live: Vec<Run> = journal::live_runs(&runs).cloned().collect();
-    in_use::who_uses(&files_to_check(&live)).unwrap_or_default()
+    files_to_check(&live)
 }
 
 /// 日誌裡要拆的那幾段，和以最後一段建的允許的根（任務單 054）。
