@@ -5,8 +5,8 @@ again	製作另一個	制作另一个	Create Another	別のインストーラー
 reveal	在檔案總管中顯示	在文件资源管理器中显示	Show in File Explorer	エクスプローラーで表示
 back	返回	返回	Back	戻る
 pick_icon	選擇圖示	选择图标	Choose Icon	アイコンを選択
-use_exe_icon	使用主程式圖示	使用主程序图标	Use App’s Icon	アプリのアイコンを使用
-reset	選擇其他資料夾	选择其他文件夹	Choose Another Folder	別のフォルダーを選択
+use_exe_icon	使用主程式圖示	使用主程序图标	Use App’s Icon	アプリから取得
+reset	選擇其他資料夾	选择其他文件夹	Change Folder	フォルダーを変更
 make	製作安裝檔	制作安装包	Create Installer	インストーラーを作成
 field_name	名稱	名称	Name	名前
 field_version	版本	版本	Version	バージョン
@@ -15,7 +15,7 @@ field_id	可讀 ID	可读 ID	App ID	アプリ ID
 field_main	主程式	主程序	Main program	メインプログラム
 field_conflict	備用資料夾名稱	备用文件夹名称	Alternative folder name	代わりのフォルダー名
 advanced	進階	高级	Advanced	詳細設定
-round	套用圓角	应用圆角	Round corners	角を丸くする
+round	套用圓角	应用圆角	Round corners	角丸にする
 scope_machine	供此電腦的所有使用者使用	供此电脑的所有用户使用	Install for all users of this PC	このPCのすべてのユーザー用にインストール
 scope_change	允許在安裝時變更安裝範圍	允许在安装时更改安装范围	Allow changing the scope during installation	インストール時に対象ユーザーの変更を許可
 install_to	安裝到「{p}」	安装到“{p}”	Installs to “{p}”	インストール先: 「{p}」
@@ -30,13 +30,13 @@ done_title	已製作安裝檔	已制作安装包	The installer was created	イ�
 fail_title	無法製作安裝檔	无法制作安装包	The installer couldn’t be created	インストーラーを作成できませんでした
 source_stats	{count} 個檔案，共 {size}	{count} 个文件，共 {size}	Files: {count}, total size: {size}	ファイル数: {count}、合計: {size}
 no_icon	沒有圖示	没有图标	No icon	アイコンなし
-exe_no_icon	主程式沒有圖示	主程序没有图标	The app has no icon	アプリにアイコンがありません
+exe_no_icon	主程式沒有圖示	主程序没有图标	The app has no icon	アプリのアイコンなし
 icon_unreadable	無法讀取圖示	无法读取图标	The icon can’t be read	アイコンを読み込めません
 no_exe	資料夾裡沒有 .exe	文件夹中没有 .exe	No .exe in this folder	フォルダーに .exe がありません
 id_hint_empty	例如 com.yourname.app。之後的每個版本都要使用相同的 ID。	例如 com.yourname.app。以后的每个版本都要使用相同的 ID。	For example, com.yourname.app. Use the same ID for every later version.	例: com.yourname.app。以降のすべてのバージョンで同じ ID を使用してください。
 id_hint	每個版本都要使用相同的 ID，否則會視為不同的 App。	每个版本都要使用相同的 ID，否则将视为不同的应用。	Use the same ID for every version. Otherwise, it’s treated as a different app.	すべてのバージョンで同じ ID を使用してください。異なる場合は別のアプリとして扱われます。
-version_not_comparable	無法以此版本號比較新舊。安裝時一律視為升級。	无法使用此版本号比较新旧。安装时一律视为升级。	This version number can’t be compared. Installation is always treated as an update.	このバージョン番号は新旧を比較できません。インストール時は常に更新として扱われます。
-conflict_hint	安裝資料夾已被其他程式使用時，改安裝到此資料夾。\n未填寫時使用「{p}」。	安装文件夹已被其他程序使用时，改为安装到此文件夹。\n未填写时使用“{p}”。	Used when the install folder belongs to another program.\nIf left blank, “{p}” is used.	インストール先が別のプログラムで使用されている場合に使用します。\n未入力の場合は「{p}」を使用します。
+version_not_comparable	無法以此版本號比較新舊。安裝時一律視為升級。	无法使用此版本号比较新旧。安装时一律视为升级。	Can’t compare versions. Always installs as an update.	新旧を比較できないため、常に更新として扱われます。
+conflict_hint	安裝資料夾已被其他程式使用時，改安裝到此資料夾。\n未填寫時使用「{p}」。	安装文件夹已被其他程序使用时，改为安装到此文件夹。\n未填写时使用“{p}”。	Used when the install folder belongs to another program.\nIf left blank, “{p}” is used.	インストール先が別のプログラムで使用中の場合に使用します。\n未入力の場合は「{p}」を使用します。
 id_err_empty	未填寫可讀 ID。	未填写可读 ID。	Enter an app ID.	アプリ ID を入力してください。
 id_err_short	可讀 ID 至少需要 {count} 個字元。	可读 ID 至少需要 {count} 个字符。	The app ID must have at least {count} characters.	アプリ ID は {count} 文字以上にしてください。
 id_err_long	可讀 ID 最多 {count} 個字元。	可读 ID 最多 {count} 个字符。	The app ID can have at most {count} characters.	アプリ ID は {count} 文字以内にしてください。

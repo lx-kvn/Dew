@@ -216,7 +216,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [114](m6/114-setup-layout.md) | 修正安裝畫面在四種語言下的排版 | 否 | Sonnet | Opus＋使用者看截圖 | 待做 |
 | [115](m6/115-worker-items.md) | 寫檔程式回報的項目改由畫面翻譯 | 是 | Sonnet | Opus | 待做 |
 | [116](m6/116-message-boxes.md) | 系統訊息框的文字翻譯，並開始使用系統的語言 | 否 | Sonnet | Opus＋使用者看截圖 | 待寫細 |
-| [117](m6/117-packager-texts.md) | 打包工具的文字改用翻譯表 | 否 | DeepSeek | Opus＋使用者看截圖 | 待寫細 |
+| [117](m6/117-packager-texts.md) | 打包工具的文字改用翻譯表 | 否 | Sonnet | Opus＋使用者看截圖 | 待做 |
 | [118](m6/118-packager-settings.md) | 打包工具儲存語言和最近使用的設定檔 | 否 | Sonnet | Opus | 待寫細 |
 | [119](m6/119-welcome-window.md) | 打包工具的歡迎視窗和語言設定 | 否 | Sonnet | Opus＋使用者看實際視窗 | 待寫細 |
 | [120](m6/120-i18n-hand-test.md) | M6 第二項手測 | 否 | Opus | 使用者手動操作 | 待寫細 |
