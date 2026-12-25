@@ -124,6 +124,8 @@ pub struct AllowedRoots {
     reg_key: Vec<String>,
     /// 環境的登錄表根；日誌裡的根要與它相同。
     reg_root: RegRoot,
+    /// 存放 PATH 的機碼（`Env::path_key`）。
+    path_key: String,
     /// 本程式自己的資料夾（`data_dir`）。重新導向點從這層開始查。
     data_dir: Comps,
     /// 解除安裝資料夾 `<data_dir>\<App ID>`（ADR-0009、ADR-0016）：只允許它直接底下的檔案。
@@ -199,7 +201,7 @@ fn call_with_buf(f: impl Fn(Option<&mut [u16]>) -> u32) -> Option<Vec<u16>> {
     }
 }
 
-fn eq_ci(a: &[u16], b: &[u16]) -> bool {
+pub(crate) fn eq_ci(a: &[u16], b: &[u16]) -> bool {
     // SAFETY: 兩個都是有效的切片，函式只讀。
     unsafe { CompareStringOrdinal(a, b, true) == CSTR_EQUAL }
 }
@@ -484,9 +486,32 @@ impl AllowedRoots {
             shortcut_dir: shortcut,
             reg_key,
             reg_root: env.reg_root,
+            path_key: env.path_key.clone(),
             data_dir: data,
             uninstall_dir: uninstall,
         })
+    }
+
+    /// 還原 PATH 時使用的登錄表位置。位置只取自 `Env`，不取自日誌。
+    pub(crate) fn path_location(&self) -> (RegRoot, &str) {
+        (self.reg_root, &self.path_key)
+    }
+
+    /// PATH 項目：`dir` 要等於安裝目錄或在它底下，而且文字可以安全地放進 PATH。
+    /// 這裡只會修改 PATH 的文字，不會開啟資料夾，所以不查資料夾是否存在和重新導向點。
+    fn check_path_entry(&self, dir: &Path) -> Result<(), Reject> {
+        let reject = |rule| Reject {
+            rule,
+            target: dir.display().to_string(),
+        };
+        let c = normalize(dir).map_err(reject)?;
+        if !starts_with(&c, &self.install_dir) {
+            return Err(reject(Rule::OutsideRoots));
+        }
+        if !dir.to_str().is_some_and(payload::path_dir_is_safe) {
+            return Err(reject(Rule::BadChar));
+        }
+        Ok(())
     }
 
     /// 正規化後的安裝目錄。
@@ -670,6 +695,7 @@ impl AllowedRoots {
     /// - `replace_file`：`path` 照 `create_file` 的規則。`remove_file` 的 `path` 在安裝目錄底下，
     ///   或是捷徑資料夾底下直接一層的 `.lnk`（升級時搬走舊捷徑）。
     ///   `backup` 只能在**這一段**（`run`，也就是這行所在的那段）自己的備份位置，見 [`Self::check_backup`]。
+    /// - `add_path_entry`、`remove_path_entry`：`dir` 是安裝目錄或在它底下。
     pub fn check_op(&self, op: &Op, run: &str) -> Result<(), Reject> {
         match op {
             Op::CreateFile { path, .. } => self.check_file(path),
@@ -687,6 +713,9 @@ impl AllowedRoots {
             Op::CreateShortcut { path } => self.check_shortcut(path),
             Op::RegCreateKey { root, key } | Op::RegSetValue { root, key, .. } => {
                 self.check_key(reg_root_name(*root), key)
+            }
+            Op::AddPathEntry { dir, .. } | Op::RemovePathEntry { dir, .. } => {
+                self.check_path_entry(dir)
             }
         }
     }

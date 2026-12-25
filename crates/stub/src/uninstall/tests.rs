@@ -207,7 +207,9 @@ fn 入口在本體全部拆完之後才拆() {
             | Op::ReplaceFile { path, .. }
             | Op::RemoveFile { path, .. } => roots.check_in_uninstall_dir(path).is_ok(),
             Op::RegCreateKey { .. } | Op::RegSetValue { .. } => true,
-            Op::CreateShortcut { .. } => false,
+            Op::CreateShortcut { .. } | Op::AddPathEntry { .. } | Op::RemovePathEntry { .. } => {
+                false
+            }
         })
         .collect();
     let first = is_entry.iter().position(|&e| e).expect("要有入口");

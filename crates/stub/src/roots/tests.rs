@@ -910,3 +910,57 @@ fn 整台電腦範圍的安裝目錄不能在所有人的程式集() {
         );
     }
 }
+
+fn path_ops(dir: &str) -> [Op; 2] {
+    [
+        Op::AddPathEntry {
+            dir: PathBuf::from(dir),
+            created_value: false,
+        },
+        Op::RemovePathEntry {
+            dir: PathBuf::from(dir),
+            index: 0,
+        },
+    ]
+}
+
+#[test]
+fn path_項目_安裝目錄和子資料夾可以() {
+    let r = roots();
+    for s in [r"\Foo", r"\FOO\", r"\Foo\bin", r"\Foo\中文 資料夾\bin"] {
+        for op in path_ops(&format!(r"{LOCAL}\Programs{s}")) {
+            r.check_op(&op, RUN)
+                .unwrap_or_else(|e| panic!("{op:?}：{e}"));
+        }
+    }
+}
+
+#[test]
+fn path_項目_安裝目錄以外和不安全的文字都拒絕() {
+    let r = roots();
+    let cases = [
+        (format!(r"{LOCAL}\Programs"), Rule::OutsideRoots),
+        (format!(r"{LOCAL}\Programs\Foo2"), Rule::OutsideRoots),
+        (
+            r"D:\Users\x\AppData\Local\Programs\Foo".to_string(),
+            Rule::OutsideRoots,
+        ),
+        (format!(r"{LOCAL}\Programs\Foo\..\Bar"), Rule::DotComponent),
+        (format!(r"{LOCAL}\Programs\Foo\a;b"), Rule::BadChar),
+        (format!(r"{LOCAL}\Programs\Foo\%TEMP%"), Rule::BadChar),
+    ];
+    for (dir, rule) in cases {
+        for op in path_ops(&dir) {
+            assert_eq!(rule_of(r.check_op(&op, RUN)), rule, "{dir}");
+        }
+    }
+}
+
+#[test]
+fn path_項目的登錄表位置取自_env() {
+    let env = fake_env();
+    assert_eq!(
+        roots().path_location(),
+        (RegRoot::Hkcu, env.path_key.as_str())
+    );
+}

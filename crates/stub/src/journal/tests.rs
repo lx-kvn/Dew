@@ -59,6 +59,14 @@ fn every_op(dir: &Path) -> Vec<Op> {
             path: dir.join("old.dll"),
             backup: dir.join(".dew-x").join("2"),
         },
+        Op::AddPathEntry {
+            dir: dir.join("bin"),
+            created_value: true,
+        },
+        Op::RemovePathEntry {
+            dir: dir.join("old"),
+            index: 3,
+        },
     ]
 }
 
@@ -789,7 +797,7 @@ fn 名稱清單_涵蓋每一種() {
             seen.push(op.name());
         }
     }
-    assert_eq!(seen.len(), 7);
+    assert_eq!(seen.len(), 9);
     let mut a = seen.clone();
     let mut b = Op::NAMES.to_vec();
     a.sort_unstable();
@@ -824,7 +832,9 @@ fn 檔案內容_每一種() {
             Op::CreateDir { .. }
             | Op::RegCreateKey { .. }
             | Op::RegSetValue { .. }
-            | Op::CreateShortcut { .. } => assert_eq!(got, None),
+            | Op::CreateShortcut { .. }
+            | Op::AddPathEntry { .. }
+            | Op::RemovePathEntry { .. } => assert_eq!(got, None),
         }
     }
 }
@@ -845,7 +855,9 @@ fn 寫入的檔案_每一種() {
             | Op::CreateDir { .. }
             | Op::RegCreateKey { .. }
             | Op::RegSetValue { .. }
-            | Op::CreateShortcut { .. } => assert_eq!(got, None),
+            | Op::CreateShortcut { .. }
+            | Op::AddPathEntry { .. }
+            | Op::RemovePathEntry { .. } => assert_eq!(got, None),
         }
     }
 }
@@ -863,7 +875,9 @@ fn 搬走的檔案_每一種() {
             | Op::CreateFile { .. }
             | Op::RegCreateKey { .. }
             | Op::RegSetValue { .. }
-            | Op::CreateShortcut { .. } => assert_eq!(got, None),
+            | Op::CreateShortcut { .. }
+            | Op::AddPathEntry { .. }
+            | Op::RemovePathEntry { .. } => assert_eq!(got, None),
         }
     }
 }
@@ -908,4 +922,88 @@ fn 讀得懂含_machine_和_hklm_的日誌() {
     assert_eq!(runs[0].begin, begin);
     assert_eq!(runs[0].ops, ops);
     assert!(runs[0].committed);
+}
+
+#[test]
+fn path_項目寫入再讀出相同() {
+    let f = fixture();
+    let ops = vec![
+        Op::AddPathEntry {
+            dir: f.dir.join("中文 bin"),
+            created_value: false,
+        },
+        Op::RemovePathEntry {
+            dir: f.dir.clone(),
+            index: u32::MAX,
+        },
+    ];
+    let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    w.record(&ops).unwrap();
+    w.commit().unwrap();
+    assert_eq!(read(&f.path).unwrap()[0].ops, ops);
+}
+
+#[test]
+fn path_項目的_dir_是相對路徑時拒絕() {
+    let relative = [
+        Op::AddPathEntry {
+            dir: PathBuf::from("bin"),
+            created_value: false,
+        },
+        Op::RemovePathEntry {
+            dir: PathBuf::from("bin"),
+            index: 0,
+        },
+    ];
+    for op in relative {
+        assert!(op.check().is_err(), "{op:?}");
+        let f = fixture();
+        let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+        assert!(w.record(std::slice::from_ref(&op)).is_err(), "{op:?}");
+        drop(w);
+        assert!(read(&f.path).unwrap()[0].ops.is_empty());
+    }
+}
+
+#[test]
+fn path_項目的名稱排在最後() {
+    assert_eq!(Op::NAMES[7..], ["add_path_entry", "remove_path_entry"]);
+}
+
+#[test]
+fn owned_path_entry_的五種情況() {
+    let dir = Path::new(r"C:\x");
+    let add = |name: &str| Op::AddPathEntry {
+        dir: dir.join(name),
+        created_value: false,
+    };
+    let remove = |name: &str| Op::RemovePathEntry {
+        dir: dir.join(name),
+        index: 0,
+    };
+    let run = |ops: Vec<Op>, aborted: bool| Run {
+        id: "r".into(),
+        begin: begin_info(dir),
+        ops,
+        committed: !aborted,
+        aborted,
+    };
+
+    assert_eq!(owned_path_entry(&[run(vec![], false)]), None);
+    assert_eq!(
+        owned_path_entry(&[run(vec![add("a")], false)]),
+        Some(dir.join("a"))
+    );
+    assert_eq!(
+        owned_path_entry(&[run(vec![add("a")], false), run(vec![remove("a")], false)]),
+        None
+    );
+    assert_eq!(
+        owned_path_entry(&[
+            run(vec![add("a")], false),
+            run(vec![remove("a"), add("b")], false),
+        ]),
+        Some(dir.join("b"))
+    );
+    assert_eq!(owned_path_entry(&[run(vec![add("a")], true)]), None);
 }

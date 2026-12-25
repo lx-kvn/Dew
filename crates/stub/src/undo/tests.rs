@@ -943,3 +943,133 @@ fn 目標資料夾開著的時候_它和上層都不能改名() {
     drop(pinned);
     fs::rename(&sub, s.dir.join("sub2")).unwrap();
 }
+
+// ---- PATH 項目（ADR-0017） ----
+
+impl Setup {
+    /// 測試機碼底下的 `Environment`。
+    fn path_key(&self) -> String {
+        assert!(self.t.env.path_key.starts_with(&self.t.reg_root));
+        self.t.env.path_key.clone()
+    }
+
+    fn path_value(&self) -> Option<RegValue> {
+        registry::read_value(RegRoot::Hkcu, &self.path_key(), "Path").unwrap()
+    }
+
+    fn set_path(&self, text: &str) {
+        set_raw(&self.path_key(), "Path", REG_SZ.0, &sz(text));
+    }
+}
+
+#[test]
+fn path_加入的項目在兩種模式都移除() {
+    for mode in [Mode::Rollback, Mode::Uninstall] {
+        let s = Setup::new();
+        let dir = s.dir.join("bin");
+        s.set_path(&format!(r"C:\t\A;{}", dir.display()));
+        let mut w = s.begin();
+        w.record(&[Op::AddPathEntry {
+            dir,
+            created_value: false,
+        }])
+        .unwrap();
+        w.commit().unwrap();
+
+        let r = undo(&s.runs(), mode, &s.roots);
+        assert!(matches!(r.items[0].outcome, Outcome::Done), "{mode:?}");
+        assert_eq!(s.path_value().unwrap().data, sz(r"C:\t\A"), "{mode:?}");
+    }
+}
+
+#[test]
+fn path_移除的項目只有回滾時放回() {
+    for mode in [Mode::Rollback, Mode::Uninstall] {
+        let s = Setup::new();
+        let dir = s.dir.join("bin");
+        s.set_path(r"C:\t\A;C:\t\B");
+        let mut w = s.begin();
+        w.record(&[Op::RemovePathEntry {
+            dir: dir.clone(),
+            index: 1,
+        }])
+        .unwrap();
+        w.commit().unwrap();
+
+        let r = undo(&s.runs(), mode, &s.roots);
+        let expect = match mode {
+            Mode::Rollback => {
+                assert!(matches!(r.items[0].outcome, Outcome::Done));
+                format!(r"C:\t\A;{};C:\t\B", dir.display())
+            }
+            Mode::Uninstall => {
+                assert!(matches!(
+                    r.items[0].outcome,
+                    Outcome::Skipped(Why::NotFound)
+                ));
+                r"C:\t\A;C:\t\B".to_string()
+            }
+        };
+        assert_eq!(s.path_value().unwrap().data, sz(&expect), "{mode:?}");
+    }
+}
+
+#[test]
+fn path_項目在安裝目錄以外時拒絕而且不修改() {
+    for mode in [Mode::Rollback, Mode::Uninstall] {
+        let s = Setup::new();
+        let outside = s.t.env.programs_dir.join("Other");
+        let original = format!(r"C:\t\A;{}", outside.display());
+        s.set_path(&original);
+        let mut w = s.begin();
+        // 直接寫日誌，模擬日誌被改過的情況。
+        w.record(&[
+            Op::AddPathEntry {
+                dir: outside.clone(),
+                created_value: true,
+            },
+            Op::RemovePathEntry {
+                dir: s.t.env.programs_dir.join("Another"),
+                index: 0,
+            },
+        ])
+        .unwrap();
+        w.commit().unwrap();
+
+        let r = undo(&s.runs(), mode, &s.roots);
+        for item in &r.items {
+            assert!(matches!(item.outcome, Outcome::Refused(_)), "{mode:?}");
+        }
+        assert_eq!(s.path_value().unwrap().data, sz(&original), "{mode:?}");
+    }
+}
+
+#[test]
+fn path_經過兩段安裝_解除安裝後值被刪除() {
+    let s = Setup::new();
+    let old = s.dir.join("old");
+    let new = s.dir.join("new");
+    // 目前的狀態：第一段建立值並加入 old，第二段移除 old 再加入 new。
+    s.set_path(&new.display().to_string());
+    let mut w = s.begin();
+    w.record(&[Op::AddPathEntry {
+        dir: old.clone(),
+        created_value: true,
+    }])
+    .unwrap();
+    w.commit().unwrap();
+    let mut w = s.begin();
+    w.record(&[
+        Op::RemovePathEntry { dir: old, index: 0 },
+        Op::AddPathEntry {
+            dir: new,
+            created_value: false,
+        },
+    ])
+    .unwrap();
+    w.commit().unwrap();
+
+    let r = undo(&s.runs(), Mode::Uninstall, &s.roots);
+    assert!(r.is_clean(), "{:?}", outcomes(&r));
+    assert_eq!(s.path_value(), None);
+}

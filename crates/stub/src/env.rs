@@ -38,6 +38,8 @@ pub struct Env {
     /// 解除安裝資訊的上層機碼，是 `reg_root` 底下的相對路徑，
     /// 正式是 Software\Microsoft\Windows\CurrentVersion\Uninstall
     pub uninstall_key_parent: String,
+    /// 存放 PATH 的機碼，是 `reg_root` 底下的相對路徑，值的名稱固定是 `Path`（ADR-0017）。
+    pub path_key: String,
     /// 暫存資料夾：自我刪除時，解除安裝程式從這裡跑（任務單 015）。正式是 %TEMP%。
     /// 整台電腦範圍的自我刪除不能使用這個資料夾，見 ADR-0015。
     pub temp_dir: PathBuf,
@@ -79,6 +81,7 @@ impl Env {
             data_dir: known_folder(&FOLDERID_LocalAppData)?.join(DATA_DIR_NAME),
             uninstall_key_parent: r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
                 .to_string(),
+            path_key: "Environment".to_string(),
             // std 用的是 GetTempPath2W（Windows 自己的 API），不是自己讀環境變數拼。
             temp_dir: std::env::temp_dir(),
         })
@@ -94,6 +97,7 @@ impl Env {
             data_dir: known_folder(&FOLDERID_ProgramFilesCommon)?.join(DATA_DIR_NAME),
             uninstall_key_parent: r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
                 .to_string(),
+            path_key: r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment".to_string(),
             temp_dir: std::env::temp_dir(),
         })
     }
@@ -107,6 +111,7 @@ impl Env {
             start_menu_dir: root.join("StartMenu").join("Programs"),
             data_dir: root.join("Data").join(DATA_DIR_NAME),
             uninstall_key_parent: format!(r"{reg_root}\Uninstall"),
+            path_key: format!(r"{reg_root}\Environment"),
             temp_dir: root.join("Temp"),
         }
     }
@@ -123,6 +128,7 @@ impl Env {
             start_menu_dir: m.join("StartMenu").join("Programs"),
             data_dir: m.join("Data").join(DATA_DIR_NAME),
             uninstall_key_parent: format!(r"{reg_root}\Machine\Uninstall"),
+            path_key: format!(r"{reg_root}\Machine\Environment"),
             temp_dir: m.join("Temp"),
         }
     }
@@ -414,6 +420,15 @@ mod tests {
             Some(std::ffi::OsStr::new(DATA_DIR_NAME))
         );
         assert!(env.data_dir.parent().is_some_and(|p| p.is_dir()));
+    }
+
+    #[test]
+    fn test_env_兩種範圍的_path_key_都在測試機碼底下() {
+        let t = TestEnv::new();
+        let prefix = format!(r"{}\", t.reg_root);
+        assert!(t.env.path_key.starts_with(&prefix));
+        assert!(t.env_all_users.path_key.starts_with(&prefix));
+        assert_ne!(t.env.path_key, t.env_all_users.path_key);
     }
 
     #[test]

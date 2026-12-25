@@ -105,11 +105,15 @@ pub enum Op {
     },
     /// 舊版有、新版沒有的檔案：改名搬到 `backup`（ADR-0013 第 3 點）。
     RemoveFile { path: PathBuf, backup: PathBuf },
+    /// 在 PATH 加入一個項目。`created_value` 代表 `Path` 這個值原本不存在。
+    AddPathEntry { dir: PathBuf, created_value: bool },
+    /// 從 PATH 移除一個由舊版加入的項目。`index` 是它原本的位置，從 0 開始。
+    RemovePathEntry { dir: PathBuf, index: u32 },
 }
 
 impl Op {
     /// 所有種類在日誌裡的 `op` 名稱，順序與列舉的宣告順序相同。讀日誌時用來判斷一行是不是動作。
-    pub const NAMES: [&'static str; 7] = [
+    pub const NAMES: [&'static str; 9] = [
         "create_dir",
         "create_file",
         "reg_create_key",
@@ -117,13 +121,16 @@ impl Op {
         "create_shortcut",
         "replace_file",
         "remove_file",
+        "add_path_entry",
+        "remove_path_entry",
     ];
 
     /// 這一項之後，日誌認為這個檔案路徑上應該是什麼內容。
     ///
     /// - `create_file`、`replace_file`：`Some((path, Some((size, crc32))))`，內容是新寫的檔案。
     /// - `remove_file`：`Some((path, None))`，檔案已經被搬走。
-    /// - `create_dir`、`create_shortcut`、`reg_create_key`、`reg_set_value`：`None`。
+    /// - `create_dir`、`create_shortcut`、`reg_create_key`、`reg_set_value`、`add_path_entry`、
+    ///   `remove_path_entry`：`None`。
     ///   捷徑沒有記錄大小和 CRC32，所以不算。
     pub fn file_content(&self) -> Option<(&Path, Option<(u64, u32)>)> {
         match self {
@@ -135,7 +142,9 @@ impl Op {
             Op::CreateDir { .. }
             | Op::RegCreateKey { .. }
             | Op::RegSetValue { .. }
-            | Op::CreateShortcut { .. } => None,
+            | Op::CreateShortcut { .. }
+            | Op::AddPathEntry { .. }
+            | Op::RemovePathEntry { .. } => None,
         }
     }
 
@@ -157,7 +166,9 @@ impl Op {
             | Op::CreateFile { .. }
             | Op::RegCreateKey { .. }
             | Op::RegSetValue { .. }
-            | Op::CreateShortcut { .. } => None,
+            | Op::CreateShortcut { .. }
+            | Op::AddPathEntry { .. }
+            | Op::RemovePathEntry { .. } => None,
         }
     }
 
@@ -171,6 +182,8 @@ impl Op {
             Op::CreateShortcut { .. } => "create_shortcut",
             Op::ReplaceFile { .. } => "replace_file",
             Op::RemoveFile { .. } => "remove_file",
+            Op::AddPathEntry { .. } => "add_path_entry",
+            Op::RemovePathEntry { .. } => "remove_path_entry",
         }
     }
 
@@ -195,6 +208,11 @@ impl Op {
                     return Err("key 要是不以 \\ 開頭的相對路徑");
                 }
             }
+            Op::AddPathEntry { dir, .. } | Op::RemovePathEntry { dir, .. } => {
+                if !dir.is_absolute() {
+                    return Err("dir 不是絕對路徑");
+                }
+            }
         }
         Ok(())
     }
@@ -215,6 +233,20 @@ pub fn live_runs(runs: &[Run]) -> impl Iterator<Item = &Run> {
 pub fn is_finished(runs: &[Run]) -> bool {
     let mut live = live_runs(runs).peekable();
     live.peek().is_some() && live.all(|r| r.committed)
+}
+
+/// 目前由本程式加進 PATH 的資料夾（ADR-0017）。依照順序走過沒有回滾的段，`add_path_entry`
+/// 記住資料夾，`remove_path_entry` 清除。呼叫的人只傳入已經完成的段。
+pub fn owned_path_entry(runs: &[Run]) -> Option<PathBuf> {
+    let mut owned = None;
+    for op in live_runs(runs).flat_map(|r| &r.ops) {
+        match op {
+            Op::AddPathEntry { dir, .. } => owned = Some(dir.clone()),
+            Op::RemovePathEntry { .. } => owned = None,
+            _ => {}
+        }
+    }
+    owned
 }
 
 impl RunBegin {

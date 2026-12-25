@@ -26,9 +26,9 @@ use windows::Win32::Storage::FileSystem::{
 };
 
 use crate::journal::{Op, Run, RunBegin};
-use crate::ops::registry;
 pub use crate::ops::remove::{Outcome, Why};
 use crate::ops::remove::{delete_empty_dir, delete_file, final_path, to_io};
+use crate::ops::{path_env, registry};
 use crate::roots::{AllowedRoots, Reject, Rule, opened_matches};
 
 /// 還原的模式。
@@ -113,6 +113,19 @@ fn undo_one(op: &Op, run: &str, mode: Mode, roots: &AllowedRoots) -> Outcome {
         Op::RemoveFile { path, backup } => match mode {
             Mode::Uninstall => Outcome::Skipped(Why::NotFound),
             Mode::Rollback => move_back(backup, path, false),
+        },
+        // 登錄表的位置只取自允許的根，日誌沒有記錄位置。
+        Op::AddPathEntry { dir, created_value } => {
+            let (root, key) = roots.path_location();
+            reg(path_env::undo_add(root, key, dir, *created_value))
+        }
+        // 解除安裝：舊版的項目在那一段就移除了，不放回去。回滾：放回原本的位置。
+        Op::RemovePathEntry { dir, index } => match mode {
+            Mode::Uninstall => Outcome::Skipped(Why::NotFound),
+            Mode::Rollback => {
+                let (root, key) = roots.path_location();
+                reg(path_env::undo_remove(root, key, dir, *index))
+            }
         },
     }
 }

@@ -1296,7 +1296,10 @@ fn left_over(report: &Report, install_dir: &Path) -> Vec<Item> {
             | Op::ReplaceFile { path, .. }
             | Op::RemoveFile { path, .. } => Item::from_path(path, install_dir),
             Op::CreateShortcut { .. } => Item::StartMenuShortcut,
-            Op::RegCreateKey { .. } | Op::RegSetValue { .. } => Item::Registry,
+            Op::RegCreateKey { .. }
+            | Op::RegSetValue { .. }
+            | Op::AddPathEntry { .. }
+            | Op::RemovePathEntry { .. } => Item::Registry,
         };
         if !left.contains(&entry) {
             left.push(entry);
