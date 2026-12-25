@@ -2,7 +2,7 @@
 //! 版面照舊專案（600×420、圖示 90、三欄），所有座標都是邏輯單位（DIP）。
 
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -12,7 +12,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use super::gfx::*;
 use super::texts;
 use super::{Blocked, Cause, InstallKind, Mode, Outcome, Screen};
-use crate::busy::BusyApp;
+use crate::busy::{BusyApp, BusyKind};
 use crate::item::Item;
 use ui::color::*;
 use ui::geom::*;
@@ -69,6 +69,8 @@ const GRACE_SECS: f32 = 4.0;
 const GRACE_BAR: f32 = 0.25;
 /// 「復原」按鈕的位置：進度條（y 328～332）下方
 const UNDO_TOP: f32 = 352.0;
+/// 「正在結束」的畫面最少顯示的時間，避免結果很快回來時畫面閃爍。
+const ENDING_MIN: Duration = Duration::from_millis(500);
 /// 拖曳頁下方範圍勾選框那一列的垂直中心
 const OPT_Y: f32 = 366.0;
 /// 完成頁最多有三個按鈕，另外兩個加間距約 270，視窗寬 600、左右各留 32 後剩 536，所以主要按鈕最多約 240。
@@ -225,6 +227,30 @@ enum Act {
     Back,
     /// 撞名的詢問頁按了「安裝到…」：改用改裝的位置開始
     UseProposed,
+    /// 按了「結束並繼續」
+    EndApps,
+    /// 程式正在執行或使用中的頁面按了「再試一次」
+    RetryEnd,
+    /// 按了「強制結束」
+    ForceEnd,
+}
+
+/// 程式正在使用檔案時，目前是哪一個階段。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stage {
+    First,
+    /// 要求結束之後仍有程式在執行
+    Left,
+    /// 強制結束之後仍有程式在執行
+    ForceFailed,
+}
+
+/// 「正在結束」畫面的狀態。
+struct Ending {
+    /// 畫面開始顯示的時間
+    started: Instant,
+    /// 已經收到、還沒有處理的結果
+    result: Option<Outcome>,
 }
 
 struct Btn {
@@ -419,7 +445,7 @@ fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
 pub type InUseSlot = Arc<Mutex<Option<(u32, Vec<BusyApp>)>>>;
 
 /// 畫面要請呼叫的人做的事（畫面自己不開東西、不動檔案）。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Action {
     /// 圖示被收下了：開始安裝／解除安裝
     Start,
@@ -435,6 +461,8 @@ pub enum Action {
     UseProposed,
     /// 使用者切換了範圍（帶切換後的值）
     SetScope(bool),
+    /// 要求結束（`force` 是假）或強制結束畫面上列出的程式
+    EndApps { force: bool, shown: Vec<String> },
 }
 
 pub struct App {
@@ -480,6 +508,10 @@ pub struct App {
     pub result: Option<Outcome>,
     /// 第幾次倒數。每次開始倒數、按復原都加一，舊的倒數查到的結果就認得出來、不理它
     check_gen: u32,
+    /// 正在結束程式時是 `Some`
+    ending: Option<Ending>,
+    /// 目前頁面列出的程式
+    shown_apps: Vec<BusyApp>,
 }
 
 impl App {
@@ -521,6 +553,8 @@ impl App {
             busy: Arc::new(Mutex::new(None)),
             result: None,
             check_gen: 0,
+            ending: None,
+            shown_apps: Vec::new(),
         };
         app.progress = app.fitted_progress();
         if mode == Mode::Install {
@@ -896,41 +930,19 @@ impl App {
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             // 什麼都沒動，只是要等使用者先結束程式：不是錯誤，用「資訊」的符號。
-            Outcome::UninstallInUse(apps) if apps.len() == 1 => {
-                let p = &apps[0].name;
-                self.info(
-                    Glyph::Info,
-                    self.title(texts::TITLE_RUNNING, &[("p", p)], "p"),
-                    self.trf(texts::MSG_RUNNING_UNINSTALL, &[("p", p)]),
-                    vec![],
-                    vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
-                )
+            Outcome::UninstallInUse(apps) | Outcome::InstallInUse(apps) => {
+                self.busy_page(apps, Stage::First).0
             }
-            Outcome::UninstallInUse(apps) => self.info(
-                Glyph::Info,
-                self.title(texts::TITLE_IN_USE, &[("n", n)], "n"),
-                self.tr(texts::MSG_IN_USE_UNINSTALL).to_string(),
-                apps.iter().map(|a| a.name.clone()).collect(),
-                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
-            ),
-            // 升級前先查過，什麼都沒動，只是要等使用者先結束程式（任務單 060）。
-            Outcome::InstallInUse(apps) if apps.len() == 1 => {
-                let p = &apps[0].name;
-                self.info(
-                    Glyph::Info,
-                    self.title(texts::TITLE_RUNNING, &[("p", p)], "p"),
-                    self.trf(texts::MSG_RUNNING_INSTALL, &[("p", p)]),
-                    vec![],
-                    vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
-                )
+            Outcome::AppsLeft { apps, forced } => {
+                let stage = if *forced {
+                    Stage::ForceFailed
+                } else {
+                    Stage::Left
+                };
+                self.busy_page(apps, stage).0
             }
-            Outcome::InstallInUse(apps) => self.info(
-                Glyph::Info,
-                self.title(texts::TITLE_IN_USE, &[("n", n)], "n"),
-                self.tr(texts::MSG_IN_USE_INSTALL).to_string(),
-                apps.iter().map(|a| a.name.clone()).collect(),
-                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
-            ),
+            // 這個結果由 `finish_ending` 直接接著做事，不會顯示結果頁。
+            Outcome::AppsEnded => self.ending_info(false),
             Outcome::InstallInterrupted => self.info(
                 Glyph::Cross,
                 self.fail_title(),
@@ -969,6 +981,176 @@ impl App {
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
         }
+    }
+
+    /// 程式正在執行或使用中的頁面，以及畫面列出的程式（ADR-0018 第 2 節）。
+    fn busy_page(&self, apps: &[BusyApp], stage: Stage) -> (Info, Vec<BusyApp>) {
+        let n = &self.s.name;
+        let has = |kind| apps.iter().any(|a| a.kind == kind);
+        let system = has(BusyKind::System);
+        let explorer = !system && has(BusyKind::Explorer);
+        let listed: Vec<BusyApp> = apps
+            .iter()
+            .filter(|a| {
+                if system {
+                    matches!(a.kind, BusyKind::System | BusyKind::Explorer)
+                } else {
+                    !explorer || a.kind == BusyKind::Explorer
+                }
+            })
+            .cloned()
+            .collect();
+        let one = match listed.as_slice() {
+            [app] => Some(app.name.as_str()),
+            _ => None,
+        };
+        let p = one.unwrap_or_default();
+        // 一個程式和多個程式使用不同的文字
+        let pick = |single: Text, many: Text| {
+            if one.is_some() {
+                self.trf(single, &[("p", p)])
+            } else {
+                self.tr(many).to_string()
+            }
+        };
+        let running_title = || match one {
+            Some(p) => self.title(texts::TITLE_RUNNING, &[("p", p)], "p"),
+            None => self.title(texts::TITLE_IN_USE, &[("n", n)], "n"),
+        };
+        let failed_title = || match one {
+            Some(p) => self.title(texts::TITLE_END_FAILED, &[("p", p)], "p"),
+            None => self.tr(texts::TITLE_END_FAILED_MANY).to_string(),
+        };
+        let retry = || btn(self.tr(texts::RETRY), Act::RetryEnd, true);
+        let close = || btn(self.tr(texts::CLOSE), Act::Done, false);
+        let force = || btn(self.tr(texts::FORCE_END), Act::ForceEnd, false);
+
+        let (title, msg, buttons) = if system {
+            (
+                self.title(texts::TITLE_SYSTEM, &[("n", n)], "n"),
+                pick(texts::MSG_SYSTEM, texts::MSG_SYSTEM_MANY),
+                vec![close(), retry()],
+            )
+        } else if explorer {
+            (
+                self.title(texts::TITLE_EXPLORER, &[("n", n)], "n"),
+                self.trf(texts::MSG_EXPLORER, &[("n", n)]),
+                vec![close(), retry()],
+            )
+        } else if stage == Stage::ForceFailed {
+            (
+                failed_title(),
+                pick(texts::MSG_FORCE_FAILED, texts::MSG_FORCE_FAILED_MANY),
+                vec![close(), retry()],
+            )
+        } else if stage == Stage::Left {
+            (
+                failed_title(),
+                pick(texts::MSG_END_FAILED, texts::MSG_END_FAILED_MANY),
+                vec![force(), retry()],
+            )
+        } else if apps.iter().all(|a| a.kind == BusyKind::NoWindow) {
+            (
+                running_title(),
+                pick(texts::MSG_NO_WINDOW, texts::MSG_NO_WINDOW_MANY),
+                vec![force(), retry()],
+            )
+        } else {
+            (
+                running_title(),
+                pick(texts::MSG_MUST_END, texts::MSG_MUST_END_MANY),
+                vec![
+                    close(),
+                    btn(self.tr(texts::END_CONTINUE), Act::EndApps, true),
+                ],
+            )
+        };
+        let lines = if explorer || one.is_some() {
+            Vec::new()
+        } else {
+            listed.iter().map(|a| a.name.clone()).collect()
+        };
+        let info = self.info(Glyph::Info, title, msg, lines, buttons);
+        (info, listed)
+    }
+
+    /// 「正在結束」的頁面，沒有按鈕。強制結束時程式不會再詢問，所以不顯示說明。
+    fn ending_info(&self, force: bool) -> Info {
+        let (title, msg) = match self.shown_apps.as_slice() {
+            [app] => {
+                let args = [("p", app.name.as_str())];
+                (
+                    self.title(texts::TITLE_ENDING, &args, "p"),
+                    self.trf(texts::MSG_ENDING, &args),
+                )
+            }
+            _ => (
+                self.tr(texts::TITLE_ENDING_MANY).to_string(),
+                self.tr(texts::MSG_ENDING_MANY).to_string(),
+            ),
+        };
+        let msg = if force { String::new() } else { msg };
+        self.info(Glyph::Info, title, msg, Vec::new(), Vec::new())
+    }
+
+    /// 要顯示的結果頁。程式正在使用檔案的頁面同時記下列出的程式。
+    fn result_page(&mut self, outcome: &Outcome) -> Info {
+        let (info, listed) = match outcome {
+            Outcome::UninstallInUse(apps) | Outcome::InstallInUse(apps) => {
+                self.busy_page(apps, Stage::First)
+            }
+            Outcome::AppsLeft { apps, forced } => {
+                let stage = if *forced {
+                    Stage::ForceFailed
+                } else {
+                    Stage::Left
+                };
+                self.busy_page(apps, stage)
+            }
+            _ => return self.info_for(outcome),
+        };
+        self.shown_apps = listed;
+        info
+    }
+
+    /// 送出結束程式的要求，並換到「正在結束」的頁面。
+    fn begin_ending(&mut self, force: bool) {
+        let shown = self.shown_apps.iter().map(|a| a.name.clone()).collect();
+        self.actions.push(Action::EndApps { force, shown });
+        self.ending = Some(Ending {
+            started: Instant::now(),
+            result: None,
+        });
+        let page = self.ending_info(force);
+        self.go_to(Page::Info(page));
+        self.last_tick = Instant::now();
+    }
+
+    /// 處理結束程式的結果。只有 `AppsEnded` 會接著更新或解除安裝。
+    fn finish_ending(&mut self, outcome: Outcome) {
+        if outcome == Outcome::AppsEnded {
+            self.resume_work();
+        } else {
+            let page = self.result_page(&outcome);
+            self.go_to(Page::Info(page));
+        }
+    }
+
+    /// 不經過拖曳，直接開始做事並換到進行中的頁面。解除安裝不倒數。
+    fn resume_work(&mut self) {
+        self.working = true;
+        self.push_start();
+        let mut d = Drag::new(self.mode);
+        d.phase = Phase::Working;
+        d.absorbed = true;
+        d.ghost.x = 0.16;
+        d.ghost.target = 0.16;
+        d.bar_vis.target = 1.0;
+        // 解除安裝沒有逐項的進度。整台電腦範圍等取得權限之後由 `elevation_ready` 設定。
+        if self.has_grace() {
+            d.bar.target = GRACE_BAR;
+        }
+        self.go_to(Page::Drag(d));
     }
 
     fn blocked_info(&self) -> Info {
@@ -1136,7 +1318,17 @@ impl App {
         self.hover = Hit::None;
         self.pressed = None;
         self.update_scope_targets();
-        self.page = Page::Info(self.info_for(outcome));
+        let page = self.result_page(outcome);
+        self.page = Page::Info(page);
+    }
+
+    /// 截圖用：「正在結束」的頁面。
+    pub fn shot_ending(&mut self, apps: &[BusyApp]) {
+        self.prev = None;
+        self.focus = None;
+        self.fade.settle();
+        self.shown_apps = apps.to_vec();
+        self.page = Page::Info(self.ending_info(false));
     }
 
     /// 截圖用：撞名的頁面（不彈出、不淡入）。
@@ -1232,6 +1424,10 @@ impl App {
     // ---------- 動畫 ----------
 
     pub fn animating(&self) -> bool {
+        // 結果已經回來、還在等畫面顯示滿最短時間時，不能休眠
+        if self.ending.as_ref().is_some_and(|e| e.result.is_some()) {
+            return true;
+        }
         if self.prev.is_some() {
             return true;
         }
@@ -1399,8 +1595,15 @@ impl App {
             self.focus = None;
             self.push_start();
         }
+        let ready = self
+            .ending
+            .as_ref()
+            .is_some_and(|e| e.result.is_some() && e.started.elapsed() >= ENDING_MIN);
+        if ready && let Some(result) = self.ending.take().and_then(|e| e.result) {
+            self.finish_ending(result);
+        }
         if let Some(o) = finish {
-            let mut info = self.info_for(&o);
+            let mut info = self.result_page(&o);
             // 減少動態時不縮放，只留換頁的淡入
             if !self.reduced {
                 info.pop.x = POP_FROM;
@@ -1481,11 +1684,16 @@ impl App {
     }
 
     pub fn work_done(&mut self, o: Outcome) {
+        // 結束程式的結果只在「正在結束」的頁面有意義
+        if self.ending.is_none() && matches!(o, Outcome::AppsEnded | Outcome::AppsLeft { .. }) {
+            return;
+        }
         self.working = false;
         self.waiting = false;
         if o == Outcome::ElevationDenied {
             // 按了「否」：不走交給拖曳頁的動畫，立刻回到圖示在原位的拖曳頁並顯示說明。
             self.cancelling = false;
+            self.ending = None;
             self.result = Some(Outcome::ElevationDenied);
             self.denied = true;
             self.go_to(Page::Drag(Drag::new(self.mode)));
@@ -1493,7 +1701,9 @@ impl App {
             return;
         }
         self.result = Some(o.clone());
-        if let Page::Drag(d) = &mut self.page {
+        if let Some(ending) = &mut self.ending {
+            ending.result = Some(o);
+        } else if let Page::Drag(d) = &mut self.page {
             d.done = Some(o);
         }
         self.last_tick = Instant::now();
@@ -1895,16 +2105,10 @@ impl App {
                         };
                         self.s.install_path = path;
                         self.actions.push(Action::UseProposed);
-                        self.working = true;
-                        self.push_start();
-                        let mut d = Drag::new(self.mode);
-                        d.phase = Phase::Working;
-                        d.absorbed = true;
-                        d.ghost.x = 0.16;
-                        d.ghost.target = 0.16;
-                        d.bar_vis.target = 1.0;
-                        self.go_to(Page::Drag(d));
+                        self.resume_work();
                     }
+                    Some(Act::EndApps | Act::RetryEnd) => self.begin_ending(false),
+                    Some(Act::ForceEnd) => self.begin_ending(true),
                     None => {}
                 }
             }
@@ -2930,10 +3134,9 @@ mod grace_tests {
         let a = app(Mode::Install, false);
         let i = a.info_for(&Outcome::InstallInUse(busy(&["Haze"])));
         assert_eq!(i.title, "「Haze」正在執行");
-        assert_eq!(i.msg, "未變更任何檔案。請結束「Haze」後再試一次。");
+        assert_eq!(i.msg, "必須結束「Haze」才能繼續。");
         assert!(i.lines.is_empty());
-        assert_eq!(i.buttons.len(), 1);
-        assert_eq!(i.buttons[0].label, "關閉");
+        assert_eq!(buttons(&i), [("關閉", false), ("結束並繼續", true)]);
     }
 
     #[test]
@@ -2941,9 +3144,370 @@ mod grace_tests {
         let a = app(Mode::Install, false);
         let i = a.info_for(&Outcome::InstallInUse(busy(&["A", "B"])));
         assert_eq!(i.title, "有程式正在使用「Haze」");
-        assert_eq!(i.msg, "未變更任何檔案。請結束下列程式後再試一次：");
+        assert_eq!(i.msg, "必須結束下列程式才能繼續：");
         assert_eq!(i.lines, vec!["A".to_string(), "B".to_string()]);
-        assert_eq!(i.buttons.len(), 1);
+        assert_eq!(buttons(&i), [("關閉", false), ("結束並繼續", true)]);
+    }
+
+    fn kinds(apps: &[(&str, BusyKind)]) -> Vec<BusyApp> {
+        apps.iter()
+            .map(|&(name, kind)| BusyApp {
+                name: name.into(),
+                kind,
+            })
+            .collect()
+    }
+
+    fn buttons(i: &Info) -> Vec<(&str, bool)> {
+        i.buttons
+            .iter()
+            .map(|b| (b.label.as_str(), b.primary))
+            .collect()
+    }
+
+    fn assert_page(
+        i: &Info,
+        title: &str,
+        msg: &str,
+        lines: &[&str],
+        want: &[(&str, bool)],
+        context: &str,
+    ) {
+        assert!(i.glyph == Glyph::Info, "{context}");
+        assert_eq!(i.title, title, "{context}");
+        assert_eq!(i.msg, msg, "{context}");
+        assert_eq!(i.lines, lines, "{context}");
+        assert_eq!(buttons(i), want, "{context}");
+    }
+
+    #[test]
+    fn 程式開著時的頁面() {
+        use BusyKind::*;
+        let a = app(Mode::Install, false);
+        let end = [("關閉", false), ("結束並繼續", true)];
+        let force = [("強制結束", false), ("再試一次", true)];
+        let retry = [("關閉", false), ("再試一次", true)];
+        let one = kinds(&[("甲", Window)]);
+        let two = kinds(&[("甲", Window), ("乙", NoWindow)]);
+        for first in [
+            Outcome::InstallInUse(one.clone()),
+            Outcome::UninstallInUse(one.clone()),
+        ] {
+            assert_page(
+                &a.info_for(&first),
+                "「甲」正在執行",
+                "必須結束「甲」才能繼續。",
+                &[],
+                &end,
+                "第一次，一個",
+            );
+        }
+        assert_page(
+            &a.info_for(&Outcome::UninstallInUse(two.clone())),
+            "有程式正在使用「Haze」",
+            "必須結束下列程式才能繼續：",
+            &["甲", "乙"],
+            &end,
+            "第一次，多個",
+        );
+        assert_page(
+            &a.info_for(&Outcome::InstallInUse(kinds(&[("甲", NoWindow)]))),
+            "「甲」正在執行",
+            "請結束「甲」，然後再試一次。強制結束會遺失未儲存的變更。",
+            &[],
+            &force,
+            "沒有視窗，一個",
+        );
+        assert_page(
+            &a.info_for(&Outcome::InstallInUse(kinds(&[
+                ("甲", NoWindow),
+                ("乙", NoWindow),
+            ]))),
+            "有程式正在使用「Haze」",
+            "請結束下列程式，然後再試一次。強制結束會遺失未儲存的變更。",
+            &["甲", "乙"],
+            &force,
+            "沒有視窗，多個",
+        );
+        let left = |apps: &[BusyApp], forced| {
+            a.info_for(&Outcome::AppsLeft {
+                apps: apps.to_vec(),
+                forced,
+            })
+        };
+        assert_page(
+            &left(&one, false),
+            "無法結束「甲」",
+            "請儲存變更並結束「甲」，然後再試一次。強制結束會遺失未儲存的變更。",
+            &[],
+            &force,
+            "沒有結束，一個",
+        );
+        assert_page(
+            &left(&two, false),
+            "無法結束部分程式",
+            "請儲存變更並結束下列程式，然後再試一次。強制結束會遺失未儲存的變更。",
+            &["甲", "乙"],
+            &force,
+            "沒有結束，多個",
+        );
+        assert_page(
+            &left(&one, true),
+            "無法結束「甲」",
+            "「甲」可能以系統管理員權限執行，或由其他使用者開啟。請結束「甲」，然後再試一次。",
+            &[],
+            &retry,
+            "強制結束沒有成功，一個",
+        );
+        assert_page(
+            &left(&two, true),
+            "無法結束部分程式",
+            "下列程式可能以系統管理員權限執行，或由其他使用者開啟。請結束這些程式，然後再試一次。",
+            &["甲", "乙"],
+            &retry,
+            "強制結束沒有成功，多個",
+        );
+        assert_page(
+            &a.info_for(&Outcome::InstallInUse(kinds(&[("檔案總管", Explorer)]))),
+            "檔案總管正在使用「Haze」",
+            "請關閉「Haze」的資料夾視窗，然後再試一次。如果仍然無法繼續，請重新啟動電腦。",
+            &[],
+            &retry,
+            "檔案總管",
+        );
+        assert_page(
+            &a.info_for(&Outcome::InstallInUse(kinds(&[("服務甲", System)]))),
+            "系統服務正在使用「Haze」",
+            "請停止「服務甲」，或重新啟動電腦，然後再試一次。",
+            &[],
+            &retry,
+            "系統服務，一個",
+        );
+        assert_page(
+            &left(&kinds(&[("服務甲", System), ("服務乙", System)]), true),
+            "系統服務正在使用「Haze」",
+            "請停止下列項目，或重新啟動電腦，然後再試一次。",
+            &["服務甲", "服務乙"],
+            &retry,
+            "系統服務，多個",
+        );
+    }
+
+    #[test]
+    fn 檔案總管和系統服務沒有結束的按鈕() {
+        use BusyKind::*;
+        let retry = [("關閉", false), ("再試一次", true)];
+        let mut a = app(Mode::Install, false);
+        a.show_result(&Outcome::InstallInUse(kinds(&[
+            ("甲", Window),
+            ("檔案總管", Explorer),
+        ])));
+        assert_eq!(a.shown_apps, kinds(&[("檔案總管", Explorer)]));
+        let Page::Info(i) = &a.page else {
+            panic!("應該是結果頁");
+        };
+        assert!(i.lines.is_empty());
+        assert_eq!(buttons(i), retry);
+
+        a.show_result(&Outcome::InstallInUse(kinds(&[
+            ("甲", Window),
+            ("檔案總管", Explorer),
+            ("服務甲", System),
+        ])));
+        assert_eq!(
+            a.shown_apps,
+            kinds(&[("檔案總管", Explorer), ("服務甲", System)])
+        );
+        let Page::Info(i) = &a.page else {
+            panic!("應該是結果頁");
+        };
+        assert_eq!(i.lines, ["檔案總管", "服務甲"]);
+        assert_eq!(buttons(i), retry);
+    }
+
+    /// 顯示程式正在執行的頁面，按下第 `n` 顆按鈕。
+    fn press_on(mut a: App, outcome: Outcome, n: usize) -> App {
+        a.show_result(&outcome);
+        click_button(&mut a, n);
+        a
+    }
+
+    /// 停在「正在結束」頁面的安裝畫面。
+    fn ending_app() -> App {
+        press_on(
+            app(Mode::Install, false),
+            Outcome::InstallInUse(busy(&["Haze"])),
+            1,
+        )
+    }
+
+    /// 讓「正在結束」的頁面看起來已經顯示了 `millis` 毫秒，再往前走一小段。
+    fn after(a: &mut App, millis: u64) {
+        a.ending.as_mut().expect("正在結束").started =
+            Instant::now() - Duration::from_millis(millis);
+        run(a, 0.05);
+    }
+
+    fn title_of(a: &App) -> &str {
+        let Page::Info(i) = &a.page else {
+            panic!("應該是結果頁");
+        };
+        &i.title
+    }
+
+    #[test]
+    fn 按結束並繼續_送出列出的程式() {
+        let mut a = press_on(
+            app(Mode::Install, false),
+            Outcome::InstallInUse(busy(&["A", "B"])),
+            1,
+        );
+        assert_eq!(
+            a.actions,
+            vec![Action::EndApps {
+                force: false,
+                shown: vec!["A".into(), "B".into()],
+            }]
+        );
+        assert_eq!(title_of(&a), "正在結束程式");
+        let Page::Info(i) = &a.page else {
+            panic!("應該是結果頁");
+        };
+        assert_eq!(i.msg, "如果程式詢問是否儲存變更，請先回應。");
+        assert!(i.buttons.is_empty() && i.lines.is_empty());
+        // 沒有按鈕，按 Enter 不會再送一次
+        run(&mut a, 1.0);
+        a.enter();
+        assert_eq!(a.actions.len(), 1);
+        assert!(!a.working && !a.quit);
+
+        let one = ending_app();
+        let Page::Info(i) = &one.page else {
+            panic!("應該是結果頁");
+        };
+        assert_eq!(i.title, "正在結束「Haze」");
+        assert_eq!(i.msg, "如果「Haze」詢問是否儲存變更，請先回應。");
+    }
+
+    #[test]
+    fn 按強制結束_送出強制() {
+        let a = press_on(
+            app(Mode::Install, false),
+            Outcome::AppsLeft {
+                apps: busy(&["Haze"]),
+                forced: false,
+            },
+            0,
+        );
+        assert_eq!(
+            a.actions,
+            vec![Action::EndApps {
+                force: true,
+                shown: vec!["Haze".into()],
+            }]
+        );
+        let Page::Info(i) = &a.page else {
+            panic!("應該是結果頁");
+        };
+        assert_eq!(i.title, "正在結束「Haze」");
+        assert!(i.msg.is_empty() && i.buttons.is_empty());
+    }
+
+    #[test]
+    fn 結束後接著更新() {
+        let mut a = ending_app();
+        a.actions.clear();
+        a.work_done(Outcome::AppsEnded);
+        assert!(a.animating(), "等待處理時不能休眠");
+        after(&mut a, 500);
+        run(&mut a, 1.0);
+        assert_eq!(a.actions, vec![Action::Start]);
+        assert!(a.working && !a.waiting && a.ending.is_none());
+        assert_eq!(drag(&a).bar_vis.target, 1.0);
+        // 再次發現程式正在使用時，回到第一次的頁面
+        a.work_done(Outcome::InstallInUse(busy(&["Haze"])));
+        run(&mut a, 1.0);
+        assert_eq!(title_of(&a), "「Haze」正在執行");
+    }
+
+    #[test]
+    fn 結束後接著解除安裝_不倒數() {
+        let mut a = press_on(
+            app(Mode::Uninstall, false),
+            Outcome::UninstallInUse(busy(&["Haze"])),
+            1,
+        );
+        a.actions.clear();
+        a.work_done(Outcome::AppsEnded);
+        after(&mut a, 500);
+        assert_eq!(a.actions, vec![Action::Start]);
+        assert!(a.working && !a.waiting);
+        assert!(drag(&a).grace.is_none());
+        assert_eq!(drag(&a).bar.target, GRACE_BAR);
+    }
+
+    #[test]
+    fn 結束後接著要求權限() {
+        let mut a = press_on(
+            app_uninstall_machine(),
+            Outcome::UninstallInUse(busy(&["Haze"])),
+            1,
+        );
+        a.actions.clear();
+        a.work_done(Outcome::AppsEnded);
+        after(&mut a, 500);
+        assert_eq!(a.actions, vec![Action::Start]);
+        assert!(a.working && a.waiting);
+        assert_eq!(drag(&a).bar.target, 0.0);
+    }
+
+    #[test]
+    fn 沒有結束時回到選擇的頁面() {
+        let mut a = ending_app();
+        a.actions.clear();
+        a.work_done(Outcome::AppsLeft {
+            apps: busy(&["Haze"]),
+            forced: false,
+        });
+        after(&mut a, 500);
+        assert_eq!(title_of(&a), "無法結束「Haze」");
+        assert!(a.actions.is_empty() && a.ending.is_none() && !a.working);
+    }
+
+    #[test]
+    fn 結果太快時先顯示正在結束() {
+        let mut a = ending_app();
+        a.actions.clear();
+        a.work_done(Outcome::AppsEnded);
+        after(&mut a, 300);
+        assert_eq!(title_of(&a), "正在結束「Haze」");
+        assert!(a.actions.is_empty() && a.animating());
+    }
+
+    #[test]
+    fn 正在結束時可以關閉視窗() {
+        let mut a = ending_app();
+        a.actions.clear();
+        a.request_close();
+        assert!(a.quit);
+        assert!(!a.actions.contains(&Action::Cancel));
+    }
+
+    #[test]
+    fn 沒有在結束時不理會結果() {
+        for o in [
+            Outcome::AppsEnded,
+            Outcome::AppsLeft {
+                apps: busy(&["Haze"]),
+                forced: false,
+            },
+        ] {
+            let mut a = app(Mode::Install, false);
+            a.work_done(o);
+            run(&mut a, 1.0);
+            assert!(a.actions.is_empty() && a.result.is_none());
+            assert!(matches!(a.page, Page::Drag(_)));
+        }
     }
 
     /// 把圖示拖進目的地放開。
@@ -4268,6 +4832,15 @@ mod grace_tests {
             Outcome::UninstallFailed { removed: false },
             Outcome::UninstallFailed { removed: true },
             Outcome::UninstallInterrupted,
+            Outcome::AppsEnded,
+            Outcome::AppsLeft {
+                apps: busy(&["A"]),
+                forced: false,
+            },
+            Outcome::AppsLeft {
+                apps: busy(&["A", "B"]),
+                forced: true,
+            },
         ];
         for lang in Lang::ALL {
             for kind in &kinds {
@@ -4419,7 +4992,7 @@ mod grace_tests {
         measure(&a.dw, s, f, 10_000.0).0
     }
 
-    const TITLES: [Text; 17] = [
+    const TITLES: [Text; 21] = [
         texts::DONE_INSTALL,
         texts::DONE_INSTALL_VERSION,
         texts::DONE_UPDATE,
@@ -4437,6 +5010,10 @@ mod grace_tests {
         texts::TITLE_IN_USE,
         texts::TITLE_ALREADY,
         texts::TITLE_RUNNING,
+        texts::TITLE_ENDING,
+        texts::TITLE_END_FAILED,
+        texts::TITLE_EXPLORER,
+        texts::TITLE_SYSTEM,
     ];
 
     #[test]

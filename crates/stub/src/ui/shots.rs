@@ -15,6 +15,7 @@ use windows::core::{HSTRING, Result};
 use super::gfx::{Fonts, Gfx, IconSources};
 use super::view::{App, H, ICON, W};
 use super::{Lang, Outcome, Screen};
+use crate::busy::BusyApp;
 
 /// 要拍哪一格。
 #[derive(Clone, Debug)]
@@ -41,6 +42,8 @@ pub enum Scene {
     ScopeHover,
     /// 滑鼠在勾選框上並按住
     ScopePressed,
+    /// 「正在結束」的頁面，帶畫面上原本列出的程式
+    Ending(Vec<BusyApp>),
 }
 
 /// 畫截圖用的工具組。建好之後可以拍很多張。
@@ -114,6 +117,7 @@ impl Shooter {
             Scene::Conflict => app.shot_conflict(),
             Scene::ScopeHover => app.shot_scope_hover(),
             Scene::ScopePressed => app.shot_scope_pressed(),
+            Scene::Ending(apps) => app.shot_ending(apps),
         }
         let icons = IconSources::load(&self.wic, &screen.icon);
         let g = Gfx::new(

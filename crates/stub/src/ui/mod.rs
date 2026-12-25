@@ -171,6 +171,10 @@ pub enum Outcome {
     UninstallFailed { removed: bool },
     /// 寫檔程式在解除安裝途中意外結束：有些項目可能已經移除，再解除安裝一次會接著做完
     UninstallInterrupted,
+    /// 要求結束或強制結束之後，已經沒有程式正在使用檔案（ADR-0018）
+    AppsEnded,
+    /// 要求結束或強制結束之後，仍有程式在執行。`forced` 代表剛才的動作是強制結束
+    AppsLeft { apps: Vec<BusyApp>, forced: bool },
 }
 
 /// 呼叫的人實際做事的地方。所有方法都在畫面執行緒被呼叫，要馬上回來，
@@ -182,6 +186,11 @@ pub trait Worker {
     /// 有就呼叫 `notify.in_use`，讓人不用等倒數完才知道。只能查，不能動任何東西；
     /// 倒數完真的開始時 `start` 的核心還要再查一次（倒數中可能又被打開）。安裝不會呼叫。
     fn check(&mut self, _notify: Notifier) {}
+    /// 使用者要求結束正在使用檔案的程式（ADR-0018）。`force` 代表強制結束，`shown` 是畫面上
+    /// 列出的程式名稱。這個方法必須立刻返回，實際的工作在背景執行緒進行，最後以 `notify.done`
+    /// 送出 [`Outcome::AppsEnded`]、[`Outcome::AppsLeft`]、[`Outcome::InstallInUse`] 或
+    /// [`Outcome::UninstallInUse`]。
+    fn end_apps(&mut self, _force: bool, _shown: Vec<String>, _notify: Notifier) {}
     /// 安裝中使用者按了關閉（只會呼叫一次）：請設取消旗標，核心還原完會以
     /// [`Outcome::Cancelled`] 或別的結果收尾。解除安裝不能取消，不會呼叫。
     fn cancel(&mut self) {}

@@ -724,6 +724,16 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
                         busy: busy.clone(),
                         check: n,
                     }),
+                    Action::EndApps { force, shown } => work.end_apps(
+                        force,
+                        shown,
+                        Notifier {
+                            hwnd: hwnd.0 as usize,
+                            inbox: inbox.clone(),
+                            busy: busy.clone(),
+                            check: 0,
+                        },
+                    ),
                     Action::Cancel => work.cancel(),
                     Action::OpenApp => work.open_app(),
                     Action::ShowFolder => work.show_folder(),

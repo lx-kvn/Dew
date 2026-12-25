@@ -74,15 +74,17 @@ fn list(name: &str, items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.replace("Haze", name)).collect()
 }
 
-/// 假的正在使用檔案的程式。畫面目前只使用名稱。
-fn apps(name: &str, items: &[&str]) -> Vec<BusyApp> {
+/// 假的正在使用檔案的程式。
+fn apps_of(name: &str, kind: BusyKind, items: &[&str]) -> Vec<BusyApp> {
     list(name, items)
         .into_iter()
-        .map(|name| BusyApp {
-            name,
-            kind: BusyKind::Window,
-        })
+        .map(|name| BusyApp { name, kind })
         .collect()
+}
+
+/// 假的可以要求結束的程式。
+fn apps(name: &str, items: &[&str]) -> Vec<BusyApp> {
+    apps_of(name, BusyKind::Window, items)
 }
 
 fn paths(name: &str, items: &[&str]) -> Vec<Item> {
@@ -420,6 +422,67 @@ fn main() -> ExitCode {
             "54-install-write-blocked",
             &install,
             Scene::Result(Outcome::InstallRolledBack(Cause::Blocked)),
+        ),
+        (
+            "55-in-use-no-window",
+            &upgrade,
+            Scene::Result(Outcome::InstallInUse(apps_of(
+                &name,
+                BusyKind::NoWindow,
+                &["Haze"],
+            ))),
+        ),
+        (
+            "56-ending-one",
+            &upgrade,
+            Scene::Ending(apps(&name, &["Haze"])),
+        ),
+        (
+            "57-ending-many",
+            &upgrade,
+            Scene::Ending(apps(&name, &["Haze", "記事本"])),
+        ),
+        (
+            "58-end-failed",
+            &upgrade,
+            Scene::Result(Outcome::AppsLeft {
+                apps: apps(&name, &["Haze"]),
+                forced: false,
+            }),
+        ),
+        (
+            "59-end-failed-many",
+            &upgrade,
+            Scene::Result(Outcome::AppsLeft {
+                apps: apps(&name, &["Haze", "記事本"]),
+                forced: false,
+            }),
+        ),
+        (
+            "60-force-failed",
+            &upgrade,
+            Scene::Result(Outcome::AppsLeft {
+                apps: apps(&name, &["Haze"]),
+                forced: true,
+            }),
+        ),
+        (
+            "61-in-use-explorer",
+            &upgrade,
+            Scene::Result(Outcome::InstallInUse(apps_of(
+                &name,
+                BusyKind::Explorer,
+                &["檔案總管"],
+            ))),
+        ),
+        (
+            "62-in-use-system",
+            &upgrade,
+            Scene::Result(Outcome::InstallInUse(apps_of(
+                &name,
+                BusyKind::System,
+                &["Haze Update Service"],
+            ))),
         ),
     ];
 

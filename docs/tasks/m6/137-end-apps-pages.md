@@ -1,6 +1,6 @@
 # 137：結束程式的畫面
 
-- 狀態：進行中
+- 狀態：完成（和這張單的狀態更新是同一個 commit）。英文的「Close」按鈕是否改成「Cancel」等使用者決定
 - 危險區：否
 - 建議模型：Sonnet
 - 審查：Opus，文字和畫面由使用者確認
@@ -49,7 +49,7 @@
 | `MSG_END_FAILED_MANY` | 請儲存變更並結束下列程式，然後再試一次。強制結束會遺失未儲存的變更。 | 请保存更改并退出以下程序，然后重试。强制结束会丢失未保存的更改。 | Save your changes and close these programs, and then try again. Force closing discards unsaved changes. | 変更を保存して次のプログラムを終了してから、もう一度お試しください。強制終了すると、保存されていない変更は失われます。 |
 | `MSG_NO_WINDOW` | 請結束「{p}」，然後再試一次。強制結束會遺失未儲存的變更。 | 请退出“{p}”，然后重试。强制结束会丢失未保存的更改。 | Close “{p}”, and then try again. Force closing discards unsaved changes. | 「{p}」を終了してから、もう一度お試しください。強制終了すると、保存されていない変更は失われます。 |
 | `MSG_NO_WINDOW_MANY` | 請結束下列程式，然後再試一次。強制結束會遺失未儲存的變更。 | 请退出以下程序，然后重试。强制结束会丢失未保存的更改。 | Close these programs, and then try again. Force closing discards unsaved changes. | 次のプログラムを終了してから、もう一度お試しください。強制終了すると、保存されていない変更は失われます。 |
-| `MSG_FORCE_FAILED` | 「{p}」可能以系統管理員權限執行，或由其他使用者開啟。請結束「{p}」，然後再試一次。 | “{p}”可能以管理员权限运行，或由其他用户打开。请退出“{p}”，然后重试。 | “{p}” may be running as administrator or opened by another user. Close it, and then try again. | 「{p}」は管理者権限で実行されているか、別のユーザーが開いている可能性があります。「{p}」を終了してから、もう一度お試しください。 |
+| `MSG_FORCE_FAILED` | 「{p}」可能以系統管理員權限執行，或由其他使用者開啟。請結束「{p}」，然後再試一次。 | “{p}”可能以管理员权限运行，或由其他用户打开。请退出“{p}”，然后重试。 | “{p}” may be running as administrator or opened by another user. Close “{p}”, and then try again. | 「{p}」は管理者権限で実行されているか、別のユーザーが開いている可能性があります。「{p}」を終了してから、もう一度お試しください。 |
 | `MSG_FORCE_FAILED_MANY` | 下列程式可能以系統管理員權限執行，或由其他使用者開啟。請結束這些程式，然後再試一次。 | 以下程序可能以管理员权限运行，或由其他用户打开。请退出这些程序，然后重试。 | These programs may be running as administrator or opened by another user. Close them, and then try again. | 次のプログラムは管理者権限で実行されているか、別のユーザーが開いている可能性があります。終了してから、もう一度お試しください。 |
 | `TITLE_EXPLORER` | 檔案總管正在使用「{n}」 | 文件资源管理器正在使用“{n}” | “{n}” is in use by File Explorer | 「{n}」はエクスプローラーで使用されています |
 | `MSG_EXPLORER` | 請關閉「{n}」的資料夾視窗，然後再試一次。如果仍然無法繼續，請重新啟動電腦。 | 请关闭“{n}”的文件夹窗口，然后重试。如果仍然无法继续，请重新启动电脑。 | Close the “{n}” folder windows, and then try again. If you still can’t continue, restart your PC. | 「{n}」のフォルダーウィンドウを閉じてから、もう一度お試しください。それでも続行できない場合は、PC を再起動してください。 |
