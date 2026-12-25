@@ -2,7 +2,7 @@
 //! 改了畫面之後拿來並排比對。圖是程式自己畫的，不是拍螢幕。
 //!
 //! ```text
-//! cargo run --release --example ui_shots -- <輸出資料夾> [--icon <App 圖示的 PNG>] [--lang <zh-TW|zh-CN|en|ja>] [--scale <1|1.5|2>] [--name <名稱>]
+//! cargo run --release --example ui_shots -- <輸出資料夾> [--icon <App 圖示的 PNG>] [--lang <zh-TW|zh-CN|en|ja>] [--scale <1|1.25|1.5|2>] [--name <名稱>]
 //! ```
 //!
 //! 沒給 `--icon` 就用 Windows 一般的程式圖示。沒給 `--lang` 就用 `zh-TW`。
@@ -18,7 +18,7 @@ use stub::ui::{
 };
 
 const USAGE: &str = "用法：ui_shots <輸出資料夾> [--icon <PNG>] [--lang <zh-TW|zh-CN|en|ja>] \
-                     [--scale <1|1.5|2>] [--name <名稱>]";
+                     [--scale <1|1.25|1.5|2>] [--name <名稱>]";
 
 fn parse_lang(tag: &str) -> Option<Lang> {
     match tag {
@@ -33,6 +33,7 @@ fn parse_lang(tag: &str) -> Option<Lang> {
 fn parse_scale(s: &str) -> Option<f32> {
     match s {
         "1" => Some(1.0),
+        "1.25" => Some(1.25),
         "1.5" => Some(1.5),
         "2" => Some(2.0),
         _ => None,
