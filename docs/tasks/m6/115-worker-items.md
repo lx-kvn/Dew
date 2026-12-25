@@ -55,10 +55,14 @@ impl Item {
 
 - 列出哪些項目、項目的順序和去除重複的條件都不改變。
 - `Op::CreateShortcut` 對應 `StartMenuShortcut`，`Op::RegCreateKey` 和 `Op::RegSetValue` 對應 `Registry`。
-- 清單是空的時候放入一個 `Unknown`。目前這時會顯示 `note`，內容是「刪日誌失敗」這類給開發者看的中文。改為不顯示 `note`，並移除 `left_over` 的這個參數。`note` 已經包含在 `InstallError` 的 `Display` 裡，會寫入 log。實作時要確認這件事，如果沒有寫入，就停下來回報。
+- 清單是空的時候放入一個 `Unknown`。目前這時會顯示 `note`，內容是「刪日誌失敗」這類給開發者看的中文。改為不顯示 `note`，並移除 `left_over` 的這個參數。`note` 仍然包含在 `InstallError` 的 `Display` 裡。
+- 目前使用者範圍的安裝在 `InstallWorker::start` 的執行緒中執行，目前沒有記錄錯誤。改為仿照 `UninstallWorker` 的 `log: Arc<Mutex<Vec<String>>>` 記下 `失敗：{e}`，由 `run_install_ui` 在 `ui::run` 回傳後以 `say` 寫出。只修改 `main.rs`。成功時不需要記錄。
+- 正式環境沒有 `--log`，所以 `note` 不會出現在任何地方。這是接受的結果，因為它是給開發者看的內容，畫面會以 `Unknown` 說明有項目沒有移除。
 - `UninstallError::MoveAway` 對應 `Path(UNINSTALL_EXE)`。
 
 `fit_list` 仍然用於 `apps`。項目另外新增 `fit_items(list: Vec<Item>) -> Vec<Item>`，規則和 `fit_list` 相同，每一項以 `路徑的位元組數 × 2 ＋ 16` 計算，沒有路徑的項目以 32 計算。
+
+安裝和解除安裝的寫檔程式在傳送結果之前都要縮短清單。目前 `fit_finished` 只用於解除安裝，`run_install_worker` 傳送的 `Installed.kept` 和 `Incomplete.left` 太長時會編碼失敗，畫面會誤以為安裝中斷。改為兩者都經過 `fit_finished`。
 
 ### 3. 畫面的文字
 
@@ -96,6 +100,7 @@ impl Item {
 | `認不得的項目種類視為訊息錯誤` | JSON 的種類是 `other` 時回傳 `MsgError::Bad` |
 | `沒有細節時列出不明的項目` | `left_over` 收到空的 `Report` 時是 `[Unknown]` |
 | `項目太多時縮短到一則訊息放得下` | 三千個長路徑經過 `fit_items` 之後，`encode` 成功 |
+| `安裝結果的清單太長時也會縮短` | `Installed.kept` 和 `Incomplete.left` 各三千個長路徑，經過 `fit_finished` 之後 `encode` 成功 |
 | `清單的固定名稱使用畫面的語言` | 英文畫面的 `InstallIncomplete([StartMenuShortcut, Registry])`，清單是英文 |
 
 ## 要跑的指令
