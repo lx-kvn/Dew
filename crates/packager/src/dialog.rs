@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use ui::i18n::Lang;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IBindCtx,
@@ -13,16 +14,19 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+use crate::texts;
+
 /// 讓使用者選一個資料夾。取消或失敗回 `None`。
 /// 對話框開著時會處理訊息，所以呼叫時不能借著視窗的狀態。
-pub fn pick_folder(owner: HWND) -> Option<PathBuf> {
-    // SAFETY: 一般 COM 呼叫；標題字串是靜態的
+pub fn pick_folder(owner: HWND, lang: Lang) -> Option<PathBuf> {
+    let title = HSTRING::from(texts::DLG_FOLDER.get(lang));
+    // SAFETY: 一般 COM 呼叫；title 活到對話方塊關閉之後
     unsafe {
         let d: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         d.SetOptions(d.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
             .ok()?;
-        d.SetTitle(w!("選擇要打包的資料夾")).ok()?;
+        d.SetTitle(&title).ok()?;
         d.Show(Some(owner)).ok()?;
         result_path(&d.GetResult().ok()?)
     }
@@ -30,25 +34,28 @@ pub fn pick_folder(owner: HWND) -> Option<PathBuf> {
 
 /// 讓使用者選之前存的設定檔（`*.dew.json`，也可以改選所有 `*.json`）。取消或失敗回 `None`。
 /// 對話框開著時會處理訊息，所以呼叫時不能借著視窗的狀態。
-pub fn pick_config(owner: HWND) -> Option<PathBuf> {
+pub fn pick_config(owner: HWND, lang: Lang) -> Option<PathBuf> {
+    let title = HSTRING::from(texts::DLG_CONFIG.get(lang));
+    let type_config = HSTRING::from(texts::TYPE_CONFIG.get(lang));
+    let type_json = HSTRING::from(texts::TYPE_JSON.get(lang));
     let filter = [
         COMDLG_FILTERSPEC {
-            pszName: w!("打包設定檔 (*.dew.json)"),
+            pszName: PCWSTR(type_config.as_ptr()),
             pszSpec: w!("*.dew.json"),
         },
         COMDLG_FILTERSPEC {
-            pszName: w!("所有 JSON (*.json)"),
+            pszName: PCWSTR(type_json.as_ptr()),
             pszSpec: w!("*.json"),
         },
     ];
-    // SAFETY: 一般 COM 呼叫；篩選條件和標題字串都是靜態的
+    // SAFETY: 一般 COM 呼叫；副檔名是靜態的，title 和檔案類型名稱活到對話方塊關閉之後
     unsafe {
         let d: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         d.SetOptions(d.GetOptions().ok()? | FOS_FORCEFILESYSTEM)
             .ok()?;
         d.SetFileTypes(&filter).ok()?;
-        d.SetTitle(w!("選擇設定檔")).ok()?;
+        d.SetTitle(&title).ok()?;
         d.Show(Some(owner)).ok()?;
         result_path(&d.GetResult().ok()?)
     }
@@ -56,19 +63,21 @@ pub fn pick_config(owner: HWND) -> Option<PathBuf> {
 
 /// 讓使用者選一張 PNG 當圖示。取消或失敗回 `None`。
 /// 對話框開著時會處理訊息，所以呼叫時不能借著視窗的狀態。
-pub fn pick_png(owner: HWND) -> Option<PathBuf> {
+pub fn pick_png(owner: HWND, lang: Lang) -> Option<PathBuf> {
+    let title = HSTRING::from(texts::DLG_ICON.get(lang));
+    let type_png = HSTRING::from(texts::TYPE_PNG.get(lang));
     let filter = [COMDLG_FILTERSPEC {
-        pszName: w!("PNG 圖片"),
+        pszName: PCWSTR(type_png.as_ptr()),
         pszSpec: w!("*.png"),
     }];
-    // SAFETY: 一般 COM 呼叫；篩選條件和標題字串都是靜態的
+    // SAFETY: 一般 COM 呼叫；副檔名是靜態的，title 和檔案類型名稱活到對話方塊關閉之後
     unsafe {
         let d: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         d.SetOptions(d.GetOptions().ok()? | FOS_FORCEFILESYSTEM)
             .ok()?;
         d.SetFileTypes(&filter).ok()?;
-        d.SetTitle(w!("選擇圖示")).ok()?;
+        d.SetTitle(&title).ok()?;
         d.Show(Some(owner)).ok()?;
         result_path(&d.GetResult().ok()?)
     }
@@ -77,14 +86,16 @@ pub fn pick_png(owner: HWND) -> Option<PathBuf> {
 /// 讓使用者選安裝檔存在哪裡。預設檔名是 `name`，預設資料夾是 `dir`（不存在就用系統預設的）。
 /// 取消或失敗回 `None`。覆蓋同名檔案前系統對話框會自己問。
 /// 對話框開著時會處理訊息，所以呼叫時不能借著視窗的狀態。
-pub fn pick_save(owner: HWND, name: &str, dir: &Path) -> Option<PathBuf> {
+pub fn pick_save(owner: HWND, name: &str, dir: &Path, lang: Lang) -> Option<PathBuf> {
+    let title = HSTRING::from(texts::DLG_SAVE.get(lang));
+    let type_exe = HSTRING::from(texts::TYPE_EXE.get(lang));
     let filter = [COMDLG_FILTERSPEC {
-        pszName: w!("應用程式"),
+        pszName: PCWSTR(type_exe.as_ptr()),
         pszSpec: w!("*.exe"),
     }];
     let name = HSTRING::from(name);
     let dir = HSTRING::from(dir.as_os_str());
-    // SAFETY: 一般 COM 呼叫；篩選條件和標題字串是靜態的，name、dir 活到函式結束
+    // SAFETY: 一般 COM 呼叫；副檔名是靜態的，title、檔案類型名稱、name、dir 活到函式結束
     unsafe {
         let d: IFileSaveDialog =
             CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -93,7 +104,7 @@ pub fn pick_save(owner: HWND, name: &str, dir: &Path) -> Option<PathBuf> {
         d.SetFileTypes(&filter).ok()?;
         d.SetDefaultExtension(w!("exe")).ok()?;
         d.SetFileName(PCWSTR(name.as_ptr())).ok()?;
-        d.SetTitle(w!("儲存安裝檔")).ok()?;
+        d.SetTitle(&title).ok()?;
         // 預設資料夾找不到就算了，交給系統
         if let Ok(item) =
             SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(dir.as_ptr()), None::<&IBindCtx>)

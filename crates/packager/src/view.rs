@@ -10,7 +10,7 @@ use builder::{BuildConfig, IconSource, Scan};
 use payload::InstallScope;
 use ui::color::{DARK, LIGHT, Theme};
 use ui::geom::{inside, rect, wide};
-use ui::i18n::Lang;
+use ui::i18n::{Lang, Text};
 use ui::spring::Spring;
 use ui::system::system_reduced_motion;
 use ui::text::{self, Align};
@@ -20,8 +20,9 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
 use windows_numerics::Vector2;
 
-use crate::form::Form;
+use crate::form::{Form, id_error_text};
 use crate::make::Built;
+use crate::texts;
 
 /// 視窗內容的大小（DIP），照實驗 07。
 pub const W: f32 = 560.0;
@@ -149,11 +150,11 @@ pub const BTN_GAP: f32 = 12.0;
 pub const BTN_MIN_W: f32 = 140.0;
 
 /// 按鈕上的字，版面算寬度和畫的時候都用同一份。
-pub const LABEL_PICK_FOLDER: &str = "選擇資料夾";
-pub const LABEL_PICK_CONFIG: &str = "開啟設定檔";
-pub const LABEL_AGAIN: &str = "製作另一個";
-pub const LABEL_REVEAL: &str = "在檔案總管中顯示";
-pub const LABEL_BACK: &str = "返回";
+pub const LABEL_PICK_FOLDER: Text = texts::PICK_FOLDER;
+pub const LABEL_PICK_CONFIG: Text = texts::PICK_CONFIG;
+pub const LABEL_AGAIN: Text = texts::AGAIN;
+pub const LABEL_REVEAL: Text = texts::REVEAL;
+pub const LABEL_BACK: Text = texts::BACK;
 
 /// 虛線框（也是整個內容區）。
 pub fn zone() -> D2D_RECT_F {
@@ -174,11 +175,11 @@ pub fn error_rect() -> D2D_RECT_F {
 }
 
 /// 四個打字欄位：標籤和標籤的 y（框在標籤下面 20 DIP）。順序是名稱、版本、發行者、可讀 ID。
-pub const FIELDS: [(&str, f32); 4] = [
-    ("名稱", 24.0),
-    ("版本", 84.0),
-    ("發行者（選填）", 164.0),
-    ("可讀 ID", 224.0),
+pub const FIELDS: [(Text, f32); 4] = [
+    (texts::FIELD_NAME, 24.0),
+    (texts::FIELD_VERSION, 84.0),
+    (texts::FIELD_PUBLISHER, 164.0),
+    (texts::FIELD_ID, 224.0),
 ];
 pub const FIELD_X: f32 = 192.0;
 pub const FIELD_R: f32 = W - 32.0;
@@ -212,9 +213,15 @@ pub fn hint_rect() -> D2D_RECT_F {
     rect(FIELD_X, 278.0, FIELD_R, 310.0)
 }
 
-/// 「進階」的點擊範圍。
-pub fn adv_toggle_rect() -> D2D_RECT_F {
-    rect(FIELD_X - 4.0, 374.0, FIELD_X + 60.0, 398.0)
+/// 「進階」的點擊範圍，寬度跟著文字，右緣最少在 `FIELD_X + 60`。文字從 `FIELD_X + 18` 開始。
+pub fn adv_toggle_rect(lang: Lang) -> D2D_RECT_F {
+    let text_right = FIELD_X + 18.0 + est_text_w(texts::ADVANCED.get(lang));
+    rect(
+        FIELD_X - 4.0,
+        374.0,
+        (text_right + 8.0).max(FIELD_X + 60.0),
+        398.0,
+    )
 }
 
 /// 展開後「備用資料夾名稱」標籤的 y。
@@ -258,21 +265,31 @@ pub fn preview_rect() -> D2D_RECT_F {
 }
 
 pub fn note_rect() -> D2D_RECT_F {
-    rect(32.0, 132.0, 160.0, 150.0)
+    rect(16.0, 132.0, 176.0, 150.0)
 }
 
-/// 開關那一整列（點哪裡都算）。
-pub fn switch_row() -> D2D_RECT_F {
-    rect(32.0, 160.0, 160.0, 184.0)
+/// 「套用圓角」文字的左緣和右緣。
+const ROUND_X: f32 = 82.0;
+const ROUND_R: f32 = 184.0;
+
+/// 開關那一整列（點哪裡都算）。右緣跟著文字，在 160 到 184 之間。
+pub fn switch_row(lang: Lang) -> D2D_RECT_F {
+    let right = (ROUND_X + est_text_w(texts::ROUND.get(lang)) + 4.0).clamp(160.0, ROUND_R);
+    rect(32.0, 160.0, right, 184.0)
 }
 
 pub fn switch_track() -> D2D_RECT_F {
     rect(32.0, 160.0, 72.0, 184.0)
 }
 
-/// 填資料頁底下顯示資料夾名稱、檔案數和安裝到哪個資料夾名的地方（最多三行）。
-pub fn info_rect(dy: f32) -> D2D_RECT_F {
-    rect(160.0, 380.0 + dy, 400.0, 432.0 + dy)
+/// 填資料頁底下顯示資料夾名稱、檔案數和安裝到哪個資料夾名的地方（最多三行），夾在兩個按鈕中間。
+pub fn info_rect(dy: f32, lang: Lang) -> D2D_RECT_F {
+    rect(
+        reset_rect(dy, lang).right + 12.0,
+        380.0 + dy,
+        make_rect(dy, lang).left - 12.0,
+        432.0 + dy,
+    )
 }
 
 /// 填資料頁的紅字（預覽失敗、拖進不能用的東西），在按鈕下面。
@@ -280,12 +297,16 @@ pub fn form_error_rect(dy: f32) -> D2D_RECT_F {
     rect(32.0, 434.0 + dy, W - 32.0, 456.0 + dy)
 }
 
-pub fn reset_rect(dy: f32) -> D2D_RECT_F {
-    rect(32.0, 398.0 + dy, 148.0, 430.0 + dy)
+/// 「選擇其他資料夾」：左緣固定，寬度跟著文字，最少 116。
+pub fn reset_rect(dy: f32, lang: Lang) -> D2D_RECT_F {
+    let w = text_button_width(texts::RESET.get(lang), 116.0);
+    rect(32.0, 398.0 + dy, 32.0 + w, 430.0 + dy)
 }
 
-pub fn make_rect(dy: f32) -> D2D_RECT_F {
-    rect(412.0, 398.0 + dy, W - 32.0, 430.0 + dy)
+/// 「製作安裝檔」：右緣固定，寬度跟著文字，最少 116。
+pub fn make_rect(dy: f32, lang: Lang) -> D2D_RECT_F {
+    let w = text_button_width(texts::MAKE.get(lang), 116.0);
+    rect(W - 32.0 - w, 398.0 + dy, W - 32.0, 430.0 + dy)
 }
 
 /// 估一行字多寬（DIP）：中文字 13、半形 7。版面不用碰 DirectWrite，單元測試也能算。
@@ -295,11 +316,16 @@ fn est_text_w(s: &str) -> f32 {
         .sum()
 }
 
+/// 一個按鈕要多寬：字加左右各 16，最少 `min`。
+fn text_button_width(label: &str, min: f32) -> f32 {
+    (est_text_w(label) + 32.0).ceil().max(min)
+}
+
 /// 這幾個按鈕要多寬：最寬的那個字加左右各 16，最少 [`BTN_MIN_W`]。
 pub fn button_width(labels: &[&str]) -> f32 {
     labels
         .iter()
-        .map(|l| (est_text_w(l) + 32.0).ceil())
+        .map(|l| text_button_width(l, BTN_MIN_W))
         .fold(BTN_MIN_W, f32::max)
 }
 
@@ -325,8 +351,11 @@ fn button_pair(y: f32, labels: [&str; 2]) -> (D2D_RECT_F, D2D_RECT_F) {
 }
 
 /// 空白頁的兩個按鈕：（次要「開啟設定檔」在左、主要「選擇資料夾」在右）。
-pub fn empty_buttons() -> (D2D_RECT_F, D2D_RECT_F) {
-    button_pair(240.0, [LABEL_PICK_CONFIG, LABEL_PICK_FOLDER])
+pub fn empty_buttons(lang: Lang) -> (D2D_RECT_F, D2D_RECT_F) {
+    button_pair(
+        240.0,
+        [LABEL_PICK_CONFIG.get(lang), LABEL_PICK_FOLDER.get(lang)],
+    )
 }
 
 /// 製作中頁：圖示 96 → 16 → 標題 → 24 → 進度條 → 8 → 小字 → 8 → 關閉提示（位置先留好）。
@@ -388,7 +417,7 @@ fn note_lines(note: Option<&str>) -> usize {
 }
 
 /// `note_lines` 行提醒（0 就是沒有提醒）的完成頁版面。
-pub fn done_layout(note_lines: usize) -> DoneLayout {
+pub fn done_layout(note_lines: usize, lang: Lang) -> DoneLayout {
     let note_h = note_lines as f32 * LINE_H;
     let mut total = 96.0 + 16.0 + 26.0 + 8.0 + 20.0 + 4.0 + 20.0 + 24.0 + BTN_H;
     if note_lines > 0 {
@@ -410,7 +439,7 @@ pub fn done_layout(note_lines: usize) -> DoneLayout {
         r
     });
     y += 24.0;
-    let (again, reveal) = button_pair(y, [LABEL_AGAIN, LABEL_REVEAL]);
+    let (again, reveal) = button_pair(y, [LABEL_AGAIN.get(lang), LABEL_REVEAL.get(lang)]);
     DoneLayout {
         icon,
         title,
@@ -440,7 +469,7 @@ fn msg_lines(msg: Option<&str>) -> usize {
 }
 
 /// 訊息排 `lines` 行的失敗頁版面。
-pub fn fail_layout(lines: usize) -> FailLayout {
+pub fn fail_layout(lines: usize, lang: Lang) -> FailLayout {
     let msg_h = lines as f32 * LINE_H;
     let total = 48.0 + 16.0 + 26.0 + 8.0 + msg_h + 24.0 + BTN_H;
     let mut y = block_top(total);
@@ -450,7 +479,7 @@ pub fn fail_layout(lines: usize) -> FailLayout {
     y += 26.0 + 8.0;
     let msg = centered(MSG_W, y, msg_h);
     y += msg_h + 24.0;
-    let back = centered(button_width(&[LABEL_BACK]), y, BTN_H);
+    let back = centered(button_width(&[LABEL_BACK.get(lang)]), y, BTN_H);
     FailLayout {
         icon,
         title,
@@ -465,35 +494,36 @@ fn layout_with(
     note_lines: usize,
     fail_lines: usize,
     adv_open: bool,
+    lang: Lang,
 ) -> Vec<(Hit, D2D_RECT_F)> {
     match page {
         Page::Empty => {
-            let (config, folder) = empty_buttons();
+            let (config, folder) = empty_buttons(lang);
             vec![(Hit::PickConfig, config), (Hit::PickFolder, folder)]
         }
         Page::Loading | Page::Working => Vec::new(),
         Page::Form => {
             let dy = form_dy(adv_open);
             let mut v = vec![
-                (Hit::Round, switch_row()),
+                (Hit::Round, switch_row(lang)),
                 (Hit::IconPng, rect(32.0, 196.0, 160.0, 224.0)),
                 (Hit::IconExe, rect(32.0, 230.0, 160.0, 258.0)),
                 (Hit::MainExe, field_box(MAIN_Y)),
-                (Hit::Advanced, adv_toggle_rect()),
+                (Hit::Advanced, adv_toggle_rect(lang)),
             ];
             if adv_open {
                 v.push((Hit::ScopeMachine, scope_machine_row()));
                 v.push((Hit::ScopeChangeable, scope_changeable_row()));
             }
-            v.push((Hit::Reset, reset_rect(dy)));
-            v.push((Hit::Make, make_rect(dy)));
+            v.push((Hit::Reset, reset_rect(dy, lang)));
+            v.push((Hit::Make, make_rect(dy, lang)));
             v
         }
         Page::Done => {
-            let d = done_layout(note_lines);
+            let d = done_layout(note_lines, lang);
             vec![(Hit::Again, d.again), (Hit::Reveal, d.reveal)]
         }
-        Page::Failed => vec![(Hit::Back, fail_layout(fail_lines).back)],
+        Page::Failed => vec![(Hit::Back, fail_layout(fail_lines, lang).back)],
     }
 }
 
@@ -615,6 +645,8 @@ pub fn format_size(bytes: u64) -> String {
 pub struct App {
     pub dpi: f32,
     pub dark: bool,
+    /// 畫面語言
+    pub lang: Lang,
     pub page: Page,
     /// 滑鼠停在哪個按鈕上、按下去的是哪個
     hover: Option<Hit>,
@@ -702,10 +734,11 @@ struct SwitchDraw {
 }
 
 impl App {
-    pub fn new(dpi: f32, dark: bool) -> Self {
+    pub fn new(dpi: f32, dark: bool, lang: Lang) -> Self {
         Self {
             dpi,
             dark,
+            lang,
             page: Page::Empty,
             hover: None,
             pressed: None,
@@ -764,7 +797,7 @@ impl App {
     /// 這一頁現在可以點的東西和位置（完成頁有沒有提醒會影響位置）。
     pub fn layout(&self) -> Vec<(Hit, D2D_RECT_F)> {
         let (note, msg) = self.text_lines();
-        layout_with(self.page, note, msg, self.adv_open)
+        layout_with(self.page, note, msg, self.adv_open, self.lang)
     }
 
     /// 完成頁提醒、失敗頁訊息各排幾行（版面和畫畫都用這個）。
@@ -1347,10 +1380,12 @@ impl App {
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| scan.source.display().to_string());
-        let stats = format!(
-            "{} 個檔案，共 {}",
-            scan.files.len(),
-            format_size(scan.total_bytes)
+        let stats = texts::SOURCE_STATS.fill(
+            self.lang,
+            &[
+                ("count", &scan.files.len().to_string()),
+                ("size", &format_size(scan.total_bytes)),
+            ],
         );
         (folder, stats)
     }
@@ -1442,7 +1477,7 @@ impl App {
             let title = self
                 .pending
                 .as_ref()
-                .map(|(c, v)| format!("正在製作「{}」{}", c.name.trim(), v))
+                .map(|(c, v)| texts::MAKING.fill(self.lang, &[("n", c.name.trim()), ("v", v)]))
                 .unwrap_or_default();
             draw_text(&title, &fonts.title, l.title, alpha(t.text, a));
             let bar = l.bar;
@@ -1469,14 +1504,17 @@ impl App {
                 _ => (done, total),
             };
             draw_text(
-                &format!("已處理 {}／{}", format_size(done), format_size(total)),
+                &texts::PROCESSED.fill(
+                    self.lang,
+                    &[("done", &format_size(done)), ("total", &format_size(total))],
+                ),
                 &fonts.body,
                 l.bytes,
                 alpha(t.sub, a),
             );
             if self.hint_until.is_some() {
                 draw_text(
-                    "製作完成前無法關閉。",
+                    texts::CLOSE_BLOCKED.get(self.lang),
                     &fonts.body,
                     l.hint,
                     alpha(t.warning_text, a),
@@ -1493,19 +1531,19 @@ impl App {
                     rt.FillRoundedRectangle(&z, color(alpha(t.box_bg, 0.6)));
                     rt.DrawRoundedRectangle(&z, color(alpha(t.sub, 0.6)), 1.5, &g.dash);
                     draw_text(
-                        "將 App 的資料夾拖到這裡",
+                        texts::DROP_TITLE.get(self.lang),
                         &fonts.title,
                         title_rect(),
                         t.text,
                     );
                     draw_text(
-                        "也可以拖入之前儲存的 .dew.json 設定檔",
+                        texts::DROP_SUB.get(self.lang),
                         &fonts.body,
                         sub_rect(),
                         t.sub,
                     );
-                    button(Hit::PickConfig, LABEL_PICK_CONFIG, false);
-                    button(Hit::PickFolder, LABEL_PICK_FOLDER, true);
+                    button(Hit::PickConfig, LABEL_PICK_CONFIG.get(self.lang), false);
+                    button(Hit::PickFolder, LABEL_PICK_FOLDER.get(self.lang), true);
                     if let Some(e) = &self.error {
                         draw_text(e, &fonts.error, error_rect(), t.danger_text);
                     }
@@ -1515,7 +1553,7 @@ impl App {
                     rt.FillRoundedRectangle(&z, color(alpha(t.box_bg, 0.6)));
                     rt.DrawRoundedRectangle(&z, color(t.box_border), 1.0, None);
                     draw_text(
-                        &format!("正在讀取「{}」…", self.loading_name),
+                        &texts::LOADING.fill(self.lang, &[("p", &self.loading_name)]),
                         &fonts.title,
                         title_rect(),
                         t.text,
@@ -1532,7 +1570,7 @@ impl App {
                     draw_work(&l, 1.0);
                 }
                 Page::Done => {
-                    let l = done_layout(self.text_lines().0);
+                    let l = done_layout(self.text_lines().0, self.lang);
                     let from = work_layout();
                     // 圖示從製作中的位置滑過來；製作中的字和進度條淡出
                     let icon = lerp_rect(from.icon, l.icon, pop.icon_pos);
@@ -1541,7 +1579,12 @@ impl App {
                     }
                     self.draw_icon(g, icon, &t);
                     self.draw_badge(g, icon, &t, pop.check_scale, pop.check_alpha);
-                    draw_text("已製作安裝檔", &fonts.title, l.title, alpha(t.text, fade));
+                    draw_text(
+                        texts::DONE_TITLE.get(self.lang),
+                        &fonts.title,
+                        l.title,
+                        alpha(t.text, fade),
+                    );
                     if let Some(b) = &self.built {
                         let file = b
                             .out
@@ -1560,18 +1603,23 @@ impl App {
                             draw_text(&shown, &fonts.error, r, alpha(t.warning_text, fade));
                         }
                     }
-                    button(Hit::Again, LABEL_AGAIN, false);
-                    button(Hit::Reveal, LABEL_REVEAL, true);
+                    button(Hit::Again, LABEL_AGAIN.get(self.lang), false);
+                    button(Hit::Reveal, LABEL_REVEAL.get(self.lang), true);
                 }
                 Page::Failed => {
-                    let l = fail_layout(self.text_lines().1);
+                    let l = fail_layout(self.text_lines().1, self.lang);
                     self.draw_cross(g, l.icon, &t);
-                    draw_text("無法製作安裝檔", &fonts.title, l.title, t.text);
+                    draw_text(
+                        texts::FAIL_TITLE.get(self.lang),
+                        &fonts.title,
+                        l.title,
+                        t.text,
+                    );
                     if let Some(m) = &self.fail {
                         let shown = fonts.fit(m, &fonts.msg, MSG_W, MSG_LINES);
                         draw_text(&shown, &fonts.msg, l.msg, t.text);
                     }
-                    button(Hit::Back, LABEL_BACK, true);
+                    button(Hit::Back, LABEL_BACK.get(self.lang), true);
                 }
             }
         }
@@ -1748,6 +1796,7 @@ impl App {
     /// 填資料頁。
     fn draw_form(&self, g: &Gfx, fonts: &Fonts, form: &Form, button: &dyn Fn(Hit, &str, bool)) {
         let t = self.theme();
+        let lang = self.lang;
         let rt = &g.rt;
         let brush = &g.brush;
         let color = |c: D2D1_COLOR_F| {
@@ -1779,11 +1828,11 @@ impl App {
         self.draw_icon(g, preview_rect(), &t);
         let note = match &self.preview {
             Preview::NoIcon => Some(if form.icon == IconSource::None {
-                "沒有圖示"
+                texts::NO_ICON.get(lang)
             } else {
-                "主程式沒有圖示"
+                texts::EXE_NO_ICON.get(lang)
             }),
-            Preview::Failed(_) => Some("無法讀取圖示"),
+            Preview::Failed(_) => Some(texts::ICON_UNREADABLE.get(lang)),
             _ => None,
         };
         if let Some(n) = note {
@@ -1802,24 +1851,24 @@ impl App {
                 hot: self.hover == Some(Hit::Round),
                 stretch: self.switch_stretch(Hit::Round),
                 focus: self.kfocus == Some(Hit::Round),
-                focus_rect: switch_row(),
+                focus_rect: switch_row(lang),
                 alpha: 1.0,
             },
         );
         draw_text(
-            "套用圓角",
+            texts::ROUND.get(lang),
             &fonts.field,
-            rect(82.0, sw.top, 160.0, sw.bottom),
+            rect(ROUND_X, sw.top, ROUND_R, sw.bottom),
             t.text,
         );
-        button(Hit::IconPng, "選擇圖示", false);
-        button(Hit::IconExe, "使用主程式圖示", false);
+        button(Hit::IconPng, texts::PICK_ICON.get(lang), false);
+        button(Hit::IconExe, texts::USE_EXE_ICON.get(lang), false);
 
         // 打字欄位：框自己畫，字由系統輸入框處理
         let id_error = form.id_error();
         for (i, (label, y)) in FIELDS.iter().enumerate() {
             draw_text(
-                label,
+                label.get(lang),
                 &fonts.label,
                 rect(FIELD_X, *y, FIELD_R, y + 16.0),
                 t.sub,
@@ -1840,24 +1889,34 @@ impl App {
                 rt.DrawRoundedRectangle(&bx, color(edge), width, None);
             }
         }
-        if let Some(w) = form.version_warning() {
-            draw_text(w, &fonts.hint, version_hint_rect(), t.warning_text);
+        if form.version_warning() {
+            draw_text(
+                texts::VERSION_NOT_COMPARABLE.get(lang),
+                &fonts.hint,
+                version_hint_rect(),
+                t.warning_text,
+            );
         }
         match &id_error {
-            Some(e) => draw_text(&e.to_string(), &fonts.hint, hint_rect(), t.danger_text),
+            Some(e) => draw_text(
+                &id_error_text(e, lang),
+                &fonts.hint,
+                hint_rect(),
+                t.danger_text,
+            ),
             None => {
                 let hint = if form.id.text.trim().is_empty() {
-                    "例如 com.yourname.app。之後的每個版本都要使用相同的 ID。"
+                    texts::ID_HINT_EMPTY
                 } else {
-                    "每個版本都要用相同的 ID，否則會視為不同的 App。"
+                    texts::ID_HINT
                 };
-                draw_text(hint, &fonts.hint, hint_rect(), t.sub);
+                draw_text(hint.get(lang), &fonts.hint, hint_rect(), t.sub);
             }
         }
 
         // 主程式（下拉）
         draw_text(
-            "主程式",
+            texts::FIELD_MAIN.get(lang),
             &fonts.label,
             rect(FIELD_X, MAIN_Y, FIELD_R, MAIN_Y + 16.0),
             t.sub,
@@ -1889,7 +1948,7 @@ impl App {
             }
         }
         let (shown, shown_color) = if form.main.is_empty() {
-            ("資料夾裡沒有 .exe", t.sub)
+            (texts::NO_EXE.get(lang), t.sub)
         } else if !form.main_ok {
             (form.main.as_str(), t.danger_text)
         } else {
@@ -1938,13 +1997,13 @@ impl App {
             rt.DrawLine(pt(2.0, 0.0), pt(-2.0, 4.0), brush, 1.5, &g.round);
         }
         draw_text(
-            "進階",
+            texts::ADVANCED.get(lang),
             &fonts.field,
-            rect(FIELD_X + 18.0, 374.0, FIELD_X + 60.0, 398.0),
+            rect(FIELD_X + 18.0, 374.0, adv_toggle_rect(lang).right, 398.0),
             toggle_text,
         );
         if self.kfocus == Some(Hit::Advanced) {
-            let r = adv_toggle_rect();
+            let r = adv_toggle_rect(lang);
             // SAFETY: 一般 COM 呼叫
             unsafe {
                 rt.DrawRoundedRectangle(
@@ -1961,7 +2020,7 @@ impl App {
         if adv > 0.001 {
             let label_y = adv_label_y();
             draw_text(
-                "備用資料夾名稱",
+                texts::FIELD_CONFLICT.get(lang),
                 &fonts.label,
                 rect(FIELD_X, label_y, FIELD_R, label_y + 16.0),
                 alpha(t.sub, adv),
@@ -1982,16 +2041,13 @@ impl App {
             }
             match &conflict_error {
                 Some(e) => draw_text(
-                    &e.to_string(),
+                    &e.text(lang),
                     &fonts.hint,
                     adv_hint_rect(),
                     alpha(t.danger_text, adv),
                 ),
                 None => {
-                    let hint = format!(
-                        "安裝資料夾已被其他程式使用時，改安裝到此資料夾。\n未填寫時使用「{}」。",
-                        form.conflict_default()
-                    );
+                    let hint = texts::CONFLICT_HINT.fill(lang, &[("p", &form.conflict_default())]);
                     draw_text(&hint, &fonts.hint, adv_hint_rect(), alpha(t.sub, adv));
                 }
             }
@@ -2012,7 +2068,7 @@ impl App {
                 },
             );
             draw_text(
-                "供此電腦的所有使用者使用",
+                texts::SCOPE_MACHINE.get(lang),
                 &fonts.field,
                 rect(
                     machine_row.left + 50.0,
@@ -2038,7 +2094,7 @@ impl App {
                 },
             );
             draw_text(
-                "允許在安裝時變更安裝範圍",
+                texts::SCOPE_CHANGE.get(lang),
                 &fonts.field,
                 rect(
                     changeable_row.left + 50.0,
@@ -2053,7 +2109,7 @@ impl App {
         // 底下：重選、資料夾資訊、製作
         let dy = form_dy(self.adv_open);
         let (folder, stats) = self.source_lines();
-        let info = info_rect(dy);
+        let info = info_rect(dy, lang);
         let info_w = info.right - info.left;
         draw_text(
             &folder,
@@ -2062,7 +2118,7 @@ impl App {
             t.text,
         );
         // 「N 個檔案，共 X」後面接「安裝到「資料夾名」」，一行放不下就換到第二行
-        let install = format!("安裝到「{}」", form.folder_name());
+        let install = texts::INSTALL_TO.fill(lang, &[("p", &form.folder_name())]);
         let joined = format!("{stats}　{install}");
         let line = |i: usize| {
             rect(
@@ -2079,8 +2135,8 @@ impl App {
             let shown = fonts.fit(&install, &fonts.hint, info_w, 1);
             draw_text(&shown, &fonts.hint, line(1), t.sub);
         }
-        button(Hit::Reset, "選擇其他資料夾", false);
-        button(Hit::Make, "製作安裝檔", true);
+        button(Hit::Reset, texts::RESET.get(lang), false);
+        button(Hit::Make, texts::MAKE.get(lang), true);
 
         let error = self.error.clone().or(match &self.preview {
             Preview::Failed(e) => Some(e.clone()),
@@ -2146,7 +2202,7 @@ pub struct Fonts {
 }
 
 impl Fonts {
-    pub fn new(dw: &IDWriteFactory) -> Result<Self> {
+    pub fn new(dw: &IDWriteFactory, lang: Lang) -> Result<Self> {
         let family = if text::has_family(dw, "Segoe UI Variable Text") {
             "Segoe UI Variable Text"
         } else {
@@ -2154,13 +2210,31 @@ impl Fonts {
         };
         let face = text::Face {
             family,
-            locale: Lang::ZhTw.locale(),
+            locale: lang.locale(),
         };
-        let make = |size: f32, weight: DWRITE_FONT_WEIGHT, align: Align, wrap: bool| -> Result<_> {
-            let f = text::format(dw, face, size, weight, align, wrap, None)?;
+        // 垂直置中的格式
+        let centered = |size: f32,
+                        weight: DWRITE_FONT_WEIGHT,
+                        align: Align,
+                        wrap: bool,
+                        line: Option<(f32, f32)>|
+         -> Result<_> {
+            let f = text::format(dw, face, size, weight, align, wrap, line)?;
             // SAFETY: 一般 COM 呼叫
             unsafe { f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)? };
             Ok(f)
+        };
+        // 單行的字固定行高和基線，基線不會跟著實際用到的字型改變
+        let line = |size: f32| (size * 1.27, size * 1.0156);
+        let one_line = |size: f32, weight: DWRITE_FONT_WEIGHT, align: Align| {
+            centered(size, weight, align, false, Some(line(size)))
+        };
+        let (button_line, button_base) = line(13.0);
+        // 英文沒有漢字，按鈕上的字往上 0.5 DIP 才置中
+        let button_base = if lang == Lang::En {
+            button_base - 0.5
+        } else {
+            button_base
         };
         let hint = text::format(
             dw,
@@ -2172,14 +2246,20 @@ impl Fonts {
             None,
         )?;
         Ok(Self {
-            title: make(20.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, Align::Center, false)?,
-            body: make(13.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center, false)?,
-            button: make(13.0, DWRITE_FONT_WEIGHT_MEDIUM, Align::Center, false)?,
-            error: make(13.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center, true)?,
-            label: make(12.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Leading, false)?,
-            field: make(13.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Leading, false)?,
-            note: make(12.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center, false)?,
-            arrow: make(12.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center, false)?,
+            title: one_line(20.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, Align::Center)?,
+            body: one_line(13.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center)?,
+            button: centered(
+                13.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                Align::Center,
+                false,
+                Some((button_line, button_base)),
+            )?,
+            error: centered(13.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center, true, None)?,
+            label: one_line(12.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Leading)?,
+            field: one_line(13.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Leading)?,
+            note: one_line(12.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center)?,
+            arrow: centered(12.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center, false, None)?,
             msg: text::format(
                 dw,
                 face,
@@ -2237,7 +2317,7 @@ mod tests {
 
     /// 沒有提醒、進階收起時這一頁的按鈕。
     fn layout(page: Page) -> Vec<(Hit, D2D_RECT_F)> {
-        layout_with(page, 0, 1, false)
+        layout_with(page, 0, 1, false, Lang::ZhTw)
     }
 
     fn overlap(a: &D2D_RECT_F, b: &D2D_RECT_F) -> bool {
@@ -2327,7 +2407,7 @@ mod tests {
         all.push(("預覽".into(), preview_rect()));
         all.push(("提示".into(), hint_rect()));
         all.push(("版本提示".into(), version_hint_rect()));
-        all.push(("資料夾資訊".into(), info_rect(form_dy(false))));
+        all.push(("資料夾資訊".into(), info_rect(form_dy(false), Lang::ZhTw)));
         all.push(("紅字".into(), form_error_rect(form_dy(false))));
         for (name, r) in &all {
             assert!(
@@ -2435,7 +2515,7 @@ mod tests {
 
     /// 測試用的 App。動畫一律照常播放，不讀取執行測試的電腦的系統設定。
     fn new_app() -> App {
-        let mut app = App::new(96.0, false);
+        let mut app = App::new(96.0, false, Lang::ZhTw);
         app.read_reduced = || false;
         app
     }
@@ -2507,7 +2587,7 @@ mod tests {
     #[test]
     fn 完成頁有沒有提醒都在視窗內且不重疊_按鈕等寬() {
         for note in [0, 1, 2] {
-            let l = done_layout(note);
+            let l = done_layout(note, Lang::ZhTw);
             let mut items = vec![
                 ("圖示", l.icon),
                 ("標題", l.title),
@@ -2530,7 +2610,7 @@ mod tests {
 
     #[test]
     fn 完成頁有提醒時整塊重新置中() {
-        let (a, b) = (done_layout(0), done_layout(2));
+        let (a, b) = (done_layout(0, Lang::ZhTw), done_layout(2, Lang::ZhTw));
         assert!(b.icon.top < a.icon.top, "多一行字，整塊往上");
         // 兩種情況上下留白差不多（差在往上移 12 的取整）
         let (top, bottom) = (b.icon.top, H - b.reveal.bottom);
@@ -2540,7 +2620,7 @@ mod tests {
     #[test]
     fn 失敗頁的東西都在視窗內且不重疊() {
         for lines in 1..=MSG_LINES {
-            let l = fail_layout(lines);
+            let l = fail_layout(lines, Lang::ZhTw);
             check_block(
                 "失敗",
                 &[
@@ -2558,7 +2638,7 @@ mod tests {
 
     #[test]
     fn 空白頁兩個按鈕等寬且主要在右邊() {
-        let (config, folder) = empty_buttons();
+        let (config, folder) = empty_buttons(Lang::ZhTw);
         assert_eq!(width(&config), width(&folder));
         assert_eq!(folder.left - config.right, BTN_GAP);
         let hits = layout(Page::Empty);
@@ -2571,7 +2651,7 @@ mod tests {
         // SAFETY: 建 DirectWrite 工廠的一般呼叫
         let dw: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.unwrap();
-        let fonts = Fonts::new(&dw).unwrap();
+        let fonts = Fonts::new(&dw, Lang::ZhTw).unwrap();
         let short = "安裝檔不能儲存在來源資料夾「x」中。";
         assert_eq!(fonts.fit(short, &fonts.msg, MSG_W, MSG_LINES), short);
         let long = "很長的訊息".repeat(80);
@@ -2588,8 +2668,8 @@ mod tests {
         // SAFETY: 建 DirectWrite 工廠的一般呼叫
         let dw: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.unwrap();
-        let fonts = Fonts::new(&dw).unwrap();
-        let w = info_rect(0.0).right - info_rect(0.0).left;
+        let fonts = Fonts::new(&dw, Lang::ZhTw).unwrap();
+        let w = info_rect(0.0, Lang::ZhTw).right - info_rect(0.0, Lang::ZhTw).left;
         assert!(fonts.fits_one_line("5 個檔案，共 1.0 MB　安裝到「Haze」", &fonts.hint, w));
         let long = format!(
             "5 個檔案，共 1.0 MB　安裝到「{}」",
@@ -2822,7 +2902,7 @@ mod tests {
 
     #[test]
     fn 圖示的位置在兩頁之間() {
-        let (w, d) = (work_layout().icon, done_layout(0).icon);
+        let (w, d) = (work_layout().icon, done_layout(0, Lang::ZhTw).icon);
         assert_eq!(width(&w), width(&d), "兩頁的圖示一樣大，不縮放");
         assert_eq!(lerp_rect(w, d, 0.0).top, w.top);
         assert_eq!(lerp_rect(w, d, 1.0).top, d.top);
@@ -2897,26 +2977,29 @@ mod tests {
         assert_eq!(form_height(false), 480.0);
         assert_eq!(form_height(true), 648.0);
         // 收起時底下那排往下移 20
-        let closed = layout_with(Page::Form, 0, 1, false);
-        assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 418.0, 148.0, 450.0]);
+        let closed = layout_with(Page::Form, 0, 1, false, Lang::ZhTw);
+        assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 418.0, 155.0, 450.0]);
         assert_rect(
             hit_rect(&closed, Hit::Make),
             [412.0, 418.0, W - 32.0, 450.0],
         );
-        assert_rect(info_rect(form_dy(false)), [160.0, 400.0, 400.0, 452.0]);
+        assert_rect(
+            info_rect(form_dy(false), Lang::ZhTw),
+            [167.0, 400.0, 400.0, 452.0],
+        );
         assert_rect(
             form_error_rect(form_dy(false)),
             [32.0, 454.0, W - 32.0, 476.0],
         );
         assert_rect(
-            adv_toggle_rect(),
+            adv_toggle_rect(Lang::ZhTw),
             [FIELD_X - 4.0, 374.0, FIELD_X + 60.0, 398.0],
         );
         // 展開時都往下 form_dy(true)
-        let open = layout_with(Page::Form, 0, 1, true);
+        let open = layout_with(Page::Form, 0, 1, true, Lang::ZhTw);
         assert_rect(
             hit_rect(&open, Hit::Reset),
-            [32.0, 398.0 + form_dy(true), 148.0, 430.0 + form_dy(true)],
+            [32.0, 398.0 + form_dy(true), 155.0, 430.0 + form_dy(true)],
         );
         assert_rect(
             hit_rect(&open, Hit::Make),
@@ -2928,8 +3011,8 @@ mod tests {
             ],
         );
         assert_rect(
-            info_rect(form_dy(true)),
-            [160.0, 380.0 + form_dy(true), 400.0, 432.0 + form_dy(true)],
+            info_rect(form_dy(true), Lang::ZhTw),
+            [167.0, 380.0 + form_dy(true), 400.0, 432.0 + form_dy(true)],
         );
         assert_rect(
             form_error_rect(form_dy(true)),
@@ -2939,11 +3022,11 @@ mod tests {
         let window = rect(0.0, 0.0, W, form_height(true));
         let label_y = adv_label_y();
         for (name, r) in [
-            ("開關", adv_toggle_rect()),
+            ("開關", adv_toggle_rect(Lang::ZhTw)),
             ("標籤", rect(FIELD_X, label_y, FIELD_R, label_y + 16.0)),
             ("框", field_box(label_y)),
             ("提示", adv_hint_rect()),
-            ("資訊", info_rect(form_dy(true))),
+            ("資訊", info_rect(form_dy(true), Lang::ZhTw)),
             ("紅字", form_error_rect(form_dy(true))),
             ("選擇其他資料夾", hit_rect(&open, Hit::Reset)),
             ("製作", hit_rect(&open, Hit::Make)),
@@ -2973,7 +3056,7 @@ mod tests {
     #[test]
     fn 點進階會切換展開() {
         let mut app = app_with_form();
-        let r = adv_toggle_rect();
+        let r = adv_toggle_rect(Lang::ZhTw);
         let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         app.mouse_down(cx, cy);
         assert_eq!(app.mouse_up(cx, cy), Some(Hit::Advanced));
@@ -3135,15 +3218,15 @@ mod tests {
 
     #[test]
     fn 進階展開時範圍開關在備用資料夾名稱下面() {
-        let hits = layout_with(Page::Form, 0, 1, true);
+        let hits = layout_with(Page::Form, 0, 1, true, Lang::ZhTw);
         let machine = hit_rect(&hits, Hit::ScopeMachine);
         let changeable = hit_rect(&hits, Hit::ScopeChangeable);
         assert_eq!(machine, scope_machine_row());
         assert_eq!(changeable, scope_changeable_row());
         assert!(machine.top > adv_hint_rect().bottom);
         assert!(changeable.top > machine.bottom);
-        assert!(make_rect(form_dy(true)).top > scope_changeable_row().bottom + 12.0);
-        assert!(info_rect(form_dy(true)).top >= scope_changeable_row().bottom + 12.0);
+        assert!(make_rect(form_dy(true), Lang::ZhTw).top > scope_changeable_row().bottom + 12.0);
+        assert!(info_rect(form_dy(true), Lang::ZhTw).top >= scope_changeable_row().bottom + 12.0);
     }
 
     #[test]
@@ -3302,5 +3385,165 @@ mod tests {
         let app = app_with_form();
         assert!(!app.form.as_ref().unwrap().scope_locked());
         assert_eq!(app.knob_changeable.x, 1.0);
+    }
+
+    fn factory() -> IDWriteFactory {
+        // SAFETY: 建 DirectWrite 工廠的一般呼叫
+        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.unwrap()
+    }
+
+    const PAGES: [Page; 6] = [
+        Page::Empty,
+        Page::Loading,
+        Page::Form,
+        Page::Working,
+        Page::Done,
+        Page::Failed,
+    ];
+
+    #[test]
+    fn 按鈕在四種語言都不重疊也不超出視窗() {
+        for lang in Lang::ALL {
+            for page in PAGES {
+                for adv in [false, true] {
+                    let height = if page == Page::Form {
+                        form_height(adv)
+                    } else {
+                        H
+                    };
+                    for (note, lines) in [(0, 1), (1, 2), (2, 3)] {
+                        let hits = layout_with(page, note, lines, adv, lang);
+                        for (i, (ha, a)) in hits.iter().enumerate() {
+                            assert!(
+                                a.left >= 0.0 && a.right <= W && a.top >= 0.0 && a.bottom <= height,
+                                "{lang:?} {page:?}：{ha:?} 超出視窗"
+                            );
+                            for (hb, b) in &hits[i + 1..] {
+                                assert!(!overlap(a, b), "{lang:?} {page:?}：{ha:?} 跟 {hb:?} 重疊");
+                            }
+                        }
+                    }
+                }
+            }
+            for adv in [false, true] {
+                let info = info_rect(form_dy(adv), lang);
+                assert!(info.right > info.left, "{lang:?}：資料夾資訊沒有寬度");
+            }
+        }
+    }
+
+    #[test]
+    fn 按鈕放得下文字() {
+        let dw = factory();
+        let mut bad = Vec::new();
+        for lang in Lang::ALL {
+            let fonts = Fonts::new(&dw, lang).unwrap();
+            for page in PAGES {
+                for (hit, r) in layout_with(page, 0, 1, false, lang) {
+                    let label = match hit {
+                        Hit::PickConfig => LABEL_PICK_CONFIG,
+                        Hit::PickFolder => LABEL_PICK_FOLDER,
+                        Hit::IconPng => texts::PICK_ICON,
+                        Hit::IconExe => texts::USE_EXE_ICON,
+                        Hit::Reset => texts::RESET,
+                        Hit::Make => texts::MAKE,
+                        Hit::Again => LABEL_AGAIN,
+                        Hit::Reveal => LABEL_REVEAL,
+                        Hit::Back => LABEL_BACK,
+                        _ => continue,
+                    }
+                    .get(lang);
+                    let need = text::measure(&dw, label, &fonts.button, 10_000.0).0 + 16.0;
+                    if need > width(&r) {
+                        bad.push(format!("{lang:?} {label}：需要 {need}，只有 {}", width(&r)));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
+    fn 一行的文字放得下() {
+        let dw = factory();
+        let mut bad = Vec::new();
+        for lang in Lang::ALL {
+            let fonts = Fonts::new(&dw, lang).unwrap();
+            let row = |r: D2D_RECT_F| FIELD_R - (r.left + 50.0);
+            let mut items = vec![
+                (
+                    texts::VERSION_NOT_COMPARABLE,
+                    &fonts.hint,
+                    width(&version_hint_rect()),
+                ),
+                (texts::ROUND, &fonts.field, ROUND_R - ROUND_X),
+                (texts::SCOPE_MACHINE, &fonts.field, row(scope_machine_row())),
+                (
+                    texts::SCOPE_CHANGE,
+                    &fonts.field,
+                    row(scope_changeable_row()),
+                ),
+                (texts::NO_ICON, &fonts.note, width(&note_rect())),
+                (texts::EXE_NO_ICON, &fonts.note, width(&note_rect())),
+                (texts::ICON_UNREADABLE, &fonts.note, width(&note_rect())),
+                (texts::FIELD_MAIN, &fonts.label, FIELD_R - FIELD_X),
+                (texts::FIELD_CONFLICT, &fonts.label, FIELD_R - FIELD_X),
+            ];
+            for (label, _) in FIELDS {
+                items.push((label, &fonts.label, FIELD_R - FIELD_X));
+            }
+            for (item, format, room) in items {
+                let s = item.get(lang);
+                let need = text::measure(&dw, s, format, 10_000.0).0;
+                if need > room {
+                    bad.push(format!("{lang:?} {s}：需要 {need}，只有 {room}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
+    fn 提示不超過兩行() {
+        use builder::IdError;
+        let dw = factory();
+        let mut bad = Vec::new();
+        for lang in Lang::ALL {
+            let fonts = Fonts::new(&dw, lang).unwrap();
+            let room = width(&hint_rect());
+            assert_eq!(room, width(&adv_hint_rect()));
+            let (_, one) = text::measure(&dw, "Ag字", &fonts.hint, room);
+            let mut shown = vec![
+                texts::ID_HINT_EMPTY.get(lang).to_string(),
+                texts::ID_HINT.get(lang).to_string(),
+                texts::CONFLICT_HINT.fill(lang, &[("p", "Haze 2")]),
+            ];
+            shown.extend(
+                [
+                    IdError::Empty,
+                    IdError::TooShort,
+                    IdError::TooLong,
+                    IdError::BadChar('_'),
+                    IdError::NoDot,
+                    IdError::BadEdge,
+                    IdError::DoubleDot,
+                ]
+                .iter()
+                .map(|e| id_error_text(e, lang)),
+            );
+            for s in shown {
+                let h = text::measure(&dw, &s, &fonts.hint, room).1;
+                if h > one * 2.0 + 0.5 {
+                    let widest = s
+                        .lines()
+                        .map(|l| text::measure(&dw, l, &fonts.hint, 10_000.0).0)
+                        .fold(0.0, f32::max);
+                    bad.push(format!(
+                        "{lang:?} {s}：高 {h}（一行 {one}），最長的一段寬 {widest}，欄寬 {room}"
+                    ));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 }

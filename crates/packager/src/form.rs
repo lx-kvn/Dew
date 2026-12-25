@@ -1,6 +1,5 @@
 //! 填資料頁的欄位值和規則。不碰視窗，所以不用開視窗就能測。
 
-use std::fmt;
 use std::path::{Path, PathBuf};
 
 use builder::{
@@ -8,6 +7,9 @@ use builder::{
     suggest_readable_id,
 };
 use payload::InstallScope;
+use ui::i18n::Lang;
+
+use crate::texts;
 
 /// 撞名時的名稱不合格的原因。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,18 +22,31 @@ pub enum ConflictError {
     SameAsFolder(String),
 }
 
-impl fmt::Display for ConflictError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ConflictError {
+    /// 畫面上顯示的原因。
+    pub fn text(&self, lang: Lang) -> String {
         match self {
-            Self::NonAscii => write!(f, "只能使用英文字母、數字和符號。"),
-            Self::BadChar => write!(f, r#"不能包含下列字元：\ / : * ? " < > |"#),
-            Self::Trailing => write!(f, "結尾不能是空格或句點。"),
-            Self::Reserved => write!(f, "這是 Windows 保留的名稱。"),
-            Self::TooLong => write!(f, "名稱過長。"),
-            Self::SameAsFolder(name) => {
-                write!(f, "不能與安裝資料夾「{name}」相同。")
-            }
+            Self::NonAscii => texts::NAME_ERR_ASCII.get(lang).to_string(),
+            Self::BadChar => texts::NAME_ERR_CHAR.get(lang).to_string(),
+            Self::Trailing => texts::NAME_ERR_TRAILING.get(lang).to_string(),
+            Self::Reserved => texts::NAME_ERR_RESERVED.get(lang).to_string(),
+            Self::TooLong => texts::NAME_ERR_LONG.get(lang).to_string(),
+            Self::SameAsFolder(name) => texts::NAME_ERR_SAME.fill(lang, &[("p", name)]),
         }
+    }
+}
+
+/// 可讀 ID 的錯誤在畫面上顯示的話。命令列的文字見 `IdError` 的 `Display`。
+pub fn id_error_text(e: &IdError, lang: Lang) -> String {
+    let count = |text: ui::i18n::Text, n: usize| text.fill(lang, &[("count", &n.to_string())]);
+    match e {
+        IdError::Empty => texts::ID_ERR_EMPTY.get(lang).to_string(),
+        IdError::TooShort => count(texts::ID_ERR_SHORT, builder::ID_MIN_LEN),
+        IdError::TooLong => count(texts::ID_ERR_LONG, builder::ID_MAX_LEN),
+        IdError::BadChar(c) => texts::ID_ERR_CHAR.fill(lang, &[("c", &c.to_string())]),
+        IdError::NoDot => texts::ID_ERR_NO_DOT.get(lang).to_string(),
+        IdError::BadEdge => texts::ID_ERR_EDGE.get(lang).to_string(),
+        IdError::DoubleDot => texts::ID_ERR_DOUBLE_DOT.get(lang).to_string(),
     }
 }
 
@@ -216,8 +231,8 @@ impl Form {
     }
 
     /// 版本號比不出新舊時的提示。不影響「製作安裝檔」能不能按。
-    pub fn version_warning(&self) -> Option<&'static str> {
-        builder::version_warning(&self.version)
+    pub fn version_warning(&self) -> bool {
+        builder::version_warning(&self.version).is_some()
     }
 
     /// 「製作安裝檔」能不能按。
@@ -438,7 +453,7 @@ mod tests {
         let mut f = Form::new(&scan(&["Haze.exe"]), None);
         f.version = "v1.2".into();
         f.id.user_edit("com.lai.haze");
-        assert!(f.version_warning().is_some());
+        assert!(f.version_warning());
         assert!(f.can_make());
     }
 
@@ -447,7 +462,7 @@ mod tests {
         let mut f = Form::new(&scan(&["Haze.exe"]), None);
         f.version = "1.2.0".into();
         f.id.user_edit("com.lai.haze");
-        assert_eq!(f.version_warning(), None);
+        assert!(!f.version_warning());
     }
 
     #[test]
@@ -609,7 +624,11 @@ mod tests {
         ] {
             f.set_conflict(name);
             assert_eq!(f.conflict_error(), Some(want), "{name:?}");
-            assert_eq!(f.conflict_error().unwrap().to_string(), msg, "{name:?}");
+            assert_eq!(
+                f.conflict_error().unwrap().text(Lang::ZhTw),
+                msg,
+                "{name:?}"
+            );
             assert!(!f.can_make(), "{name:?}");
         }
     }
@@ -623,7 +642,7 @@ mod tests {
             Some(ConflictError::SameAsFolder("Haze".into()))
         );
         assert_eq!(
-            f.conflict_error().unwrap().to_string(),
+            f.conflict_error().unwrap().text(Lang::ZhTw),
             "不能與安裝資料夾「Haze」相同。"
         );
         assert!(!f.can_make());

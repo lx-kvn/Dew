@@ -8,13 +8,17 @@
 mod dialog;
 mod form;
 mod make;
+mod texts;
 mod view;
 mod window;
+
+use ui::i18n::Lang;
 
 fn main() {
     let mut dark = None;
     let mut open = None;
     let mut out = None;
+    let mut lang = Lang::ZhTw;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -25,11 +29,27 @@ fn main() {
             "--open" => open = args.next().map(std::path::PathBuf::from),
             // 給手測用、不公開：按下「製作安裝檔…」時不跳存檔對話框，直接存在這個路徑
             "--out" => out = args.next().map(std::path::PathBuf::from),
+            // 給截圖和手測用、不公開：指定畫面語言
+            "--lang" => lang = parse_lang(args.next().as_deref()),
             _ => {}
         }
     }
-    if let Err(e) = window::run(dark, open, out) {
+    if let Err(e) = window::run(dark, open, out, lang) {
         // 沒有主控台可以印，只能跳訊息框
-        window::fatal(&format!("無法開啟視窗。{e}"));
+        window::fatal(&format!(
+            "{} (0x{:08X})",
+            texts::FATAL_WINDOW.get(lang),
+            e.code().0 as u32
+        ));
+    }
+}
+
+/// `--lang` 的值。沒有值或不認得時用繁體中文。
+fn parse_lang(value: Option<&str>) -> Lang {
+    match value {
+        Some("zh-CN") => Lang::ZhCn,
+        Some("en") => Lang::En,
+        Some("ja") => Lang::Ja,
+        _ => Lang::ZhTw,
     }
 }

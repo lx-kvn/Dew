@@ -28,17 +28,16 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 
 use crate::dialog;
 use crate::make;
+use crate::texts;
 use crate::view::{
     App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop, W,
     adv_edit_rect, edit_rect, field_box, form_height,
 };
 use ui::color::{DARK, LIGHT};
+use ui::i18n::Lang;
 use ui::image;
 use ui::product::PRODUCT_NAME;
 use ui::system::{ms_since_process_start, system_dark};
-
-/// 拖進來或選到的東西不能用時，紅字顯示的話。
-const NOT_ACCEPTED: &str = "請拖入資料夾或 .dew.json 設定檔。";
 
 /// 背景掃描做完，結果放在 [`INBOX`]。
 const WM_LOADED: u32 = WM_APP + 1;
@@ -145,18 +144,18 @@ fn classify(path: &Path) -> Dropped {
 }
 
 /// 在背景執行緒跑的事：掃資料夾，或先讀設定檔再掃它指的資料夾。
-fn load(target: Dropped) -> Loaded {
+fn load(target: Dropped, lang: Lang) -> Loaded {
     let result = match target {
         Dropped::Folder(p) => builder::scan(&p)
             .map(|s| (s, None))
-            .map_err(|e| make::friendly(&e)),
+            .map_err(|e| make::friendly(&e, lang)),
         Dropped::Config(p) => builder::BuildConfig::load(&p)
-            .map_err(|e| make::friendly_config(&e))
+            .map_err(|e| make::friendly_config(&e, lang))
             .and_then(|cfg| {
-                let scan = builder::scan(&cfg.source).map_err(|e| make::friendly(&e))?;
+                let scan = builder::scan(&cfg.source).map_err(|e| make::friendly(&e, lang))?;
                 Ok((scan, Some((p, cfg))))
             }),
-        Dropped::Other => Err(NOT_ACCEPTED.to_string()),
+        Dropped::Other => Err(texts::DROP_REJECTED.get(lang).to_string()),
     };
     Loaded { result }
 }
@@ -164,8 +163,11 @@ fn load(target: Dropped) -> Loaded {
 /// 收下一個路徑：能用就開始背景掃描，不能用就顯示紅字。
 fn begin(hwnd: HWND, path: PathBuf) {
     let target = classify(&path);
+    let Some(lang) = with_app(|a| a.lang) else {
+        return;
+    };
     if target == Dropped::Other {
-        with_app(|a| a.reject(NOT_ACCEPTED));
+        with_app(|a| a.reject(texts::DROP_REJECTED.get(lang)));
         invalidate(hwnd);
         return;
     }
@@ -181,7 +183,7 @@ fn begin(hwnd: HWND, path: PathBuf) {
     invalidate(hwnd);
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
-        let loaded = load(target);
+        let loaded = load(target, lang);
         if let Ok(mut slot) = INBOX.lock() {
             *slot = Some(loaded);
         }
@@ -469,11 +471,12 @@ fn sync_edits(hwnd: HWND) {
 
 /// 製作安裝檔：問存在哪裡（手測可以用 `--out` 跳過），換到製作中頁，開背景執行緒做。
 fn make_installer(hwnd: HWND) {
-    let Some(Some(req)) = with_app(|a| a.prepare_make()) else {
+    let Some((Some(req), lang)) = with_app(|a| (a.prepare_make(), a.lang)) else {
         return;
     };
     let test_out = with_res(|r| r.test_out.clone()).flatten();
-    let Some(out) = test_out.or_else(|| dialog::pick_save(hwnd, &req.file_name, &req.dir)) else {
+    let Some(out) = test_out.or_else(|| dialog::pick_save(hwnd, &req.file_name, &req.dir, lang))
+    else {
         return;
     };
     let out = std::path::absolute(&out).unwrap_or(out);
@@ -513,6 +516,7 @@ fn make_installer(hwnd: HWND) {
                     post(WM_PROGRESS);
                 }
             },
+            lang,
         );
         if let Ok(mut slot) = BUILT_INBOX.lock() {
             *slot = Some(result);
@@ -538,14 +542,17 @@ fn reveal(path: &Path) {
 
 /// 點到或按鍵觸發的動作。對話框和選單開著時會處理訊息，所以呼叫時不能借著狀態。
 fn do_action(hwnd: HWND, hit: Hit) {
+    let Some(lang) = with_app(|a| a.lang) else {
+        return;
+    };
     match hit {
         Hit::PickFolder => {
-            if let Some(path) = dialog::pick_folder(hwnd) {
+            if let Some(path) = dialog::pick_folder(hwnd, lang) {
                 begin(hwnd, path);
             }
         }
         Hit::PickConfig => {
-            if let Some(path) = dialog::pick_config(hwnd) {
+            if let Some(path) = dialog::pick_config(hwnd, lang) {
                 begin(hwnd, path);
             }
         }
@@ -560,7 +567,7 @@ fn do_action(hwnd: HWND, hit: Hit) {
             with_app(|a| a.toggle_scope_changeable());
         }
         Hit::IconPng => {
-            if let Some(path) = dialog::pick_png(hwnd) {
+            if let Some(path) = dialog::pick_png(hwnd, lang) {
                 with_app(|a| a.set_png_icon(&path));
                 request_preview(hwnd);
             }
@@ -725,14 +732,14 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
 
 /// 在背景算預覽（套圓角要一點時間），算好用 `WM_ICON` 通知。
 fn request_preview(hwnd: HWND) {
-    let Some(req) = with_app(|a| a.preview_request()).flatten() else {
+    let Some((Some(req), lang)) = with_app(|a| (a.preview_request(), a.lang)) else {
         invalidate(hwnd);
         return;
     };
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
         let result = builder::icon_png(&req.source, &req.main, &req.icon, req.round)
-            .map_err(|e| e.to_string());
+            .map_err(|e| make::friendly(&e, lang));
         if let Ok(mut slot) = ICON_INBOX.lock() {
             // 只收比手上的新（或一樣新）的
             if slot.as_ref().is_none_or(|(g, _)| *g <= req.gen_id) {
@@ -1050,13 +1057,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 
 /// 開視窗、跑到使用者關掉為止。`dark` 是命令列強制的深淺色，`None` 就跟系統；
 /// `open` 是手測用的，開起來就當作這個路徑被拖進來；`out` 也是手測用的，按下製作時不跳存檔對話框。
-pub fn run(dark: Option<bool>, open: Option<PathBuf>, out: Option<PathBuf>) -> Result<()> {
+pub fn run(
+    dark: Option<bool>,
+    open: Option<PathBuf>,
+    out: Option<PathBuf>,
+    lang: Lang,
+) -> Result<()> {
     // SAFETY: 一般的行程設定和 COM 初始化
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
-    let ran = run_inner(dark, open, out);
+    let ran = run_inner(dark, open, out, lang);
     // 先放掉所有 COM 物件，再收掉 COM
     APP.with(|a| a.borrow_mut().take());
     if let Some(r) = RES.with(|r| r.borrow_mut().take()) {
@@ -1081,12 +1093,13 @@ fn run_inner(
     forced_dark: Option<bool>,
     open: Option<PathBuf>,
     test_out: Option<PathBuf>,
+    lang: Lang,
 ) -> Result<()> {
     // SAFETY: 以下都是建立視窗、COM 物件的一般呼叫
     unsafe {
         let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-        let fonts = Fonts::new(&dw)?;
+        let fonts = Fonts::new(&dw, lang)?;
         let dash = d2d.CreateStrokeStyle(
             &D2D1_STROKE_STYLE_PROPERTIES {
                 dashStyle: D2D1_DASH_STYLE_DASH,
@@ -1188,7 +1201,7 @@ fn run_inner(
                 Some(LPARAM(1)),
             );
         }
-        APP.with(|a| *a.borrow_mut() = Some(App::new(real_dpi as f32, dark)));
+        APP.with(|a| *a.borrow_mut() = Some(App::new(real_dpi as f32, dark, lang)));
         RES.with(|r| {
             *r.borrow_mut() = Some(Res {
                 d2d,
@@ -1357,13 +1370,13 @@ mod tests {
         let dir = t.0.join("app");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("App.exe"), "MZ").unwrap();
-        let ok = load(Dropped::Folder(dir)).result.unwrap();
+        let ok = load(Dropped::Folder(dir), Lang::ZhTw).result.unwrap();
         assert_eq!(ok.0.files.len(), 1);
         assert!(ok.1.is_none());
 
         let bad = t.0.join("bad.json");
         std::fs::write(&bad, "不是 json").unwrap();
-        let err = load(Dropped::Config(bad)).result.unwrap_err();
+        let err = load(Dropped::Config(bad), Lang::ZhTw).result.unwrap_err();
         assert!(err.contains("bad.json"), "{err}");
     }
 }

@@ -21,7 +21,10 @@ use payload::{FileEntry, InstallScope, Manifest};
 
 pub use config::{BuildConfig, ConfigError};
 pub use error::BuildError;
-pub use id::{IdError, app_id_from, normalize_readable_id, suggest_readable_id};
+pub use id::{
+    IdError, MAX_LEN as ID_MAX_LEN, MIN_LEN as ID_MIN_LEN, app_id_from, normalize_readable_id,
+    suggest_readable_id,
+};
 pub use name::{NameError, check_folder_name};
 pub use name::{default_folder_name, folder_from_id, folder_from_name};
 pub use scan::{Scan, ScanFile, default_output_name, exe_product_name, exe_version, scan};

@@ -10,8 +10,10 @@ use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHas
 
 /// 算 App ID 時加在可讀 ID 前面的固定字串。不能改（見模組說明）。
 const APP_ID_PREFIX: &str = "dew-app-id-v1:";
-const MIN_LEN: usize = 3;
-const MAX_LEN: usize = 100;
+/// 可讀 ID 最少幾個字元。
+pub const MIN_LEN: usize = 3;
+/// 可讀 ID 最多幾個字元。
+pub const MAX_LEN: usize = 100;
 
 /// 可讀 ID 哪一條規則沒過。
 #[derive(Clone, Debug, PartialEq, Eq)]
