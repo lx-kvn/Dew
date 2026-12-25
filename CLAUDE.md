@@ -91,6 +91,7 @@
 - 「允許的根」檢查：`crates/stub/src/roots.rs`
 - 讀 exe 檔頭、找負載起點：`crates/payload/src/pe.rs`、`read.rs`
 - 自我刪除：`crates/stub/src/self_delete.rs`
+- 結束其他程式：`crates/stub/src/end_apps.rs`（任務單 136 建立）
 - 任何會刪檔案、刪資料夾、刪登錄表的程式：`crates/stub/src/ops/`、`install.rs`、`install/`
 
 ## 自動檢查
