@@ -2544,6 +2544,7 @@ mod tests {
             out: PathBuf::from("Out").join(name),
             size: 5,
             note: None,
+            config: None,
         }
     }
 

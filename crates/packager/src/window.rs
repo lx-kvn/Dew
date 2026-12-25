@@ -28,6 +28,7 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 
 use crate::dialog;
 use crate::make;
+use crate::settings::Store;
 use crate::texts;
 use crate::view::{
     App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop, W,
@@ -88,6 +89,8 @@ struct Res {
     forced_dark: Option<bool>,
     /// 手測用：按下製作時不問、直接存在這個路徑
     test_out: Option<PathBuf>,
+    /// 打包工具的設定檔；取不到系統資料夾時是 `None`
+    store: Option<Store>,
 }
 
 thread_local! {
@@ -117,6 +120,16 @@ pub fn fatal(msg: &str) {
             MB_OK | MB_ICONERROR,
         );
     }
+}
+
+/// 把設定檔記到最近使用的清單。寫入失敗不影響打包，所以不顯示錯誤。
+fn remember(store: Option<&Store>, path: &Path, name: &str) {
+    let Some(store) = store else {
+        return;
+    };
+    // 手測參數可能給相對路徑，清單只收絕對路徑
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let _ = store.update(|s| s.remember(&path, name));
 }
 
 // ---------- 拖放和掃描 ----------
@@ -488,6 +501,7 @@ fn make_installer(hwnd: HWND) {
 
     PROG_DONE.store(0, Ordering::Relaxed);
     PROG_TOTAL.store(0, Ordering::Relaxed);
+    let store = with_res(|r| r.store.clone()).flatten();
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
         let post = |msg: u32| {
@@ -518,6 +532,11 @@ fn make_installer(hwnd: HWND) {
             },
             lang,
         );
+        if let Ok(built) = &result
+            && let Some(config) = &built.config
+        {
+            remember(store.as_ref(), config, &req.config.name);
+        }
         if let Ok(mut slot) = BUILT_INBOX.lock() {
             *slot = Some(result);
         }
@@ -913,6 +932,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_LOADED => {
             let loaded = INBOX.lock().ok().and_then(|mut slot| slot.take());
             if let Some(l) = loaded {
+                // 從設定檔開啟成功的才記到最近使用的清單
+                if let Ok((_, Some((path, cfg)))) = &l.result {
+                    let store = with_res(|r| r.store.clone()).flatten();
+                    remember(store.as_ref(), path, &cfg.name);
+                }
                 with_app(|a| a.finish_loading(l));
                 fit_window(hwnd);
                 sync_edits(hwnd);
@@ -1062,13 +1086,14 @@ pub fn run(
     open: Option<PathBuf>,
     out: Option<PathBuf>,
     lang: Lang,
+    store: Option<Store>,
 ) -> Result<()> {
     // SAFETY: 一般的行程設定和 COM 初始化
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
-    let ran = run_inner(dark, open, out, lang);
+    let ran = run_inner(dark, open, out, lang, store);
     // 先放掉所有 COM 物件，再收掉 COM
     APP.with(|a| a.borrow_mut().take());
     if let Some(r) = RES.with(|r| r.borrow_mut().take()) {
@@ -1094,6 +1119,7 @@ fn run_inner(
     open: Option<PathBuf>,
     test_out: Option<PathBuf>,
     lang: Lang,
+    store: Option<Store>,
 ) -> Result<()> {
     // SAFETY: 以下都是建立視窗、COM 物件的一般呼叫
     unsafe {
@@ -1216,6 +1242,7 @@ fn run_inner(
                 first_frame: true,
                 forced_dark,
                 test_out,
+                store,
             })
         });
         apply_theme(dark);

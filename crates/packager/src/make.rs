@@ -14,6 +14,8 @@ pub struct Built {
     pub out: PathBuf,
     pub size: u64,
     pub note: Option<String>,
+    /// 成功儲存的設定檔。沒有儲存時是 `None`。
+    pub config: Option<PathBuf>,
 }
 
 /// 安裝檔旁邊那個設定檔要不要寫。
@@ -159,14 +161,21 @@ pub fn run(
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let note = match sidecar_action(&cfg_path, &cfg.readable_id) {
-        Sidecar::Save => cfg.save(&cfg_path).err().map(|e| friendly_config(&e, lang)),
-        Sidecar::KeepOther => Some(texts::CFG_KEPT_OTHER.fill(lang, &[("p", &shown)])),
+    let (note, config) = match sidecar_action(&cfg_path, &cfg.readable_id) {
+        Sidecar::Save => match cfg.save(&cfg_path) {
+            Ok(()) => (None, Some(cfg_path)),
+            Err(e) => (Some(friendly_config(&e, lang)), None),
+        },
+        Sidecar::KeepOther => (
+            Some(texts::CFG_KEPT_OTHER.fill(lang, &[("p", &shown)])),
+            None,
+        ),
     };
     Ok(Built {
         out: out.to_path_buf(),
         size: summary.output_size,
         note,
+        config,
     })
 }
 
@@ -294,6 +303,34 @@ mod tests {
                 .contains("DewTestApp.dew.json")
         );
         assert_eq!(BuildConfig::load(&side).unwrap().readable_id, "com.x.a");
+    }
+
+    #[test]
+    fn 製作完成後記得設定檔() {
+        let t = Tmp::new("remember");
+        let src = t.0.join("src");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("App.exe"), b"MZ fake").unwrap();
+        let out = t.0.join("x.exe");
+        let stub = std::env::current_exe().unwrap();
+        let make = |id: &str| {
+            run(
+                &config(id, &src),
+                "1.0",
+                &out,
+                &stub,
+                &mut |_| {},
+                Lang::ZhTw,
+            )
+            .unwrap()
+        };
+
+        assert_eq!(
+            make("com.x.a").config,
+            Some(t.0.join("DewTestApp.dew.json"))
+        );
+        // 旁邊是別的程式的設定檔（KeepOther）：沒有儲存
+        assert_eq!(make("com.x.other").config, None);
     }
 
     #[test]
