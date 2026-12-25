@@ -484,6 +484,15 @@ fn main() -> ExitCode {
                 &["Haze Update Service"],
             ))),
         ),
+        (
+            "63-in-use-protected",
+            &upgrade,
+            Scene::Result(Outcome::InstallInUse(apps_of(
+                &name,
+                BusyKind::Protected,
+                &["Haze"],
+            ))),
+        ),
     ];
 
     let shooter = match Shooter::new(lang, scale) {

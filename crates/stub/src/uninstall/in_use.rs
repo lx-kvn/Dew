@@ -34,11 +34,12 @@ pub fn who_uses(files: &[PathBuf]) -> io::Result<Vec<BusyApp>> {
 }
 
 /// 合併名稱相同的行程。順序是每個名稱第一次出現的順序。
-/// 種類不同時依序採用 `System`、`Explorer`、`Window`、`NoWindow`。
+/// 種類不同時依序採用 `System`、`Explorer`、`Protected`、`Window`、`NoWindow`。
 pub fn merge(list: &[Using]) -> Vec<BusyApp> {
     let rank = |kind| match kind {
-        BusyKind::System => 3,
-        BusyKind::Explorer => 2,
+        BusyKind::System => 4,
+        BusyKind::Explorer => 3,
+        BusyKind::Protected => 2,
         BusyKind::Window => 1,
         BusyKind::NoWindow => 0,
     };
@@ -54,11 +55,16 @@ pub fn merge(list: &[Using]) -> Vec<BusyApp> {
 }
 
 /// Restart Manager 的種類（`RM_APP_TYPE`）對應到 [`BusyKind`]。不認得的值當作系統程式。
-fn kind_of(rm_type: i32) -> BusyKind {
+///
+/// `session` 是行程所在的工作階段。畫面行程的權限不足時，以系統管理員權限執行的 App
+/// 也回報成 1000（重要行程），所以要以工作階段分辨。0 是系統服務使用的工作階段，
+/// `u32::MAX` 代表無法取得。
+fn kind_of(rm_type: i32, session: u32) -> BusyKind {
     match rm_type {
         1 | 2 => BusyKind::Window,
         0 | 5 => BusyKind::NoWindow,
         4 => BusyKind::Explorer,
+        1000 if session != 0 && session != u32::MAX => BusyKind::Protected,
         _ => BusyKind::System,
     }
 }
@@ -122,7 +128,7 @@ fn list(session: u32, files: &[PathBuf]) -> io::Result<Vec<Using>> {
         out.push(Using {
             app: BusyApp {
                 name,
-                kind: kind_of(p.ApplicationType.0),
+                kind: kind_of(p.ApplicationType.0, p.TSSessionId),
             },
             pid: p.Process.dwProcessId,
             started: (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime),
@@ -168,11 +174,21 @@ mod tests {
             (3, BusyKind::System),
             (4, BusyKind::Explorer),
             (5, BusyKind::NoWindow),
-            (1000, BusyKind::System),
             (77, BusyKind::System),
             (-1, BusyKind::System),
         ] {
-            assert_eq!(kind_of(rm_type), kind, "{rm_type}");
+            assert_eq!(kind_of(rm_type, 1), kind, "{rm_type}");
+        }
+        for (session, kind) in [
+            (0, BusyKind::System),
+            (1, BusyKind::Protected),
+            (2, BusyKind::Protected),
+            (u32::MAX, BusyKind::System),
+        ] {
+            assert_eq!(kind_of(1000, session), kind, "工作階段 {session}");
+        }
+        for session in [0, 1] {
+            assert_eq!(kind_of(3, session), BusyKind::System, "工作階段 {session}");
         }
     }
 
@@ -196,6 +212,10 @@ mod tests {
             (BusyKind::System, BusyKind::Window, BusyKind::System),
             (BusyKind::Window, BusyKind::Explorer, BusyKind::Explorer),
             (BusyKind::Explorer, BusyKind::Window, BusyKind::Explorer),
+            (BusyKind::Protected, BusyKind::Window, BusyKind::Protected),
+            (BusyKind::Window, BusyKind::Protected, BusyKind::Protected),
+            (BusyKind::Protected, BusyKind::Explorer, BusyKind::Explorer),
+            (BusyKind::Explorer, BusyKind::Protected, BusyKind::Explorer),
         ] {
             let got = merge(&[using("A", first, 1), using("A", second, 2)]);
             assert_eq!(got, vec![app("A", kind)], "{first:?}、{second:?}");

@@ -989,13 +989,19 @@ impl App {
         let has = |kind| apps.iter().any(|a| a.kind == kind);
         let system = has(BusyKind::System);
         let explorer = !system && has(BusyKind::Explorer);
+        let protected = !system && !explorer && has(BusyKind::Protected);
         let listed: Vec<BusyApp> = apps
             .iter()
             .filter(|a| {
                 if system {
-                    matches!(a.kind, BusyKind::System | BusyKind::Explorer)
+                    matches!(
+                        a.kind,
+                        BusyKind::System | BusyKind::Explorer | BusyKind::Protected
+                    )
+                } else if explorer {
+                    a.kind == BusyKind::Explorer
                 } else {
-                    !explorer || a.kind == BusyKind::Explorer
+                    !protected || a.kind == BusyKind::Protected
                 }
             })
             .cloned()
@@ -1037,6 +1043,12 @@ impl App {
                 self.trf(texts::MSG_EXPLORER, &[("n", n)]),
                 vec![close(), retry()],
             )
+        } else if protected {
+            (
+                running_title(),
+                pick(texts::MSG_FORCE_FAILED, texts::MSG_FORCE_FAILED_MANY),
+                vec![close(), retry()],
+            )
         } else if stage == Stage::ForceFailed {
             (
                 failed_title(),
@@ -1060,7 +1072,8 @@ impl App {
                 running_title(),
                 pick(texts::MSG_MUST_END, texts::MSG_MUST_END_MANY),
                 vec![
-                    close(),
+                    // 英文版的「Close」容易和「Close and continue」混淆。
+                    btn(self.tr(texts::END_CANCEL), Act::Done, false),
                     btn(self.tr(texts::END_CONTINUE), Act::EndApps, true),
                 ],
             )
@@ -3323,6 +3336,83 @@ mod grace_tests {
         };
         assert_eq!(i.lines, ["檔案總管", "服務甲"]);
         assert_eq!(buttons(i), retry);
+    }
+
+    #[test]
+    fn 權限不足的程式沒有結束的按鈕() {
+        use BusyKind::*;
+        let retry = [("關閉", false), ("再試一次", true)];
+        let stages = |apps: &[BusyApp]| {
+            [
+                Outcome::InstallInUse(apps.to_vec()),
+                Outcome::UninstallInUse(apps.to_vec()),
+                Outcome::AppsLeft {
+                    apps: apps.to_vec(),
+                    forced: false,
+                },
+                Outcome::AppsLeft {
+                    apps: apps.to_vec(),
+                    forced: true,
+                },
+            ]
+        };
+        let a = app(Mode::Install, false);
+        for outcome in stages(&kinds(&[("甲", Protected)])) {
+            assert_page(
+                &a.info_for(&outcome),
+                "「甲」正在執行",
+                "「甲」可能以系統管理員權限執行，或由其他使用者開啟。請結束「甲」，然後再試一次。",
+                &[],
+                &retry,
+                "一個",
+            );
+        }
+        for outcome in stages(&kinds(&[("甲", Protected), ("乙", Protected)])) {
+            assert_page(
+                &a.info_for(&outcome),
+                "有程式正在使用「Haze」",
+                "下列程式可能以系統管理員權限執行，或由其他使用者開啟。請結束這些程式，然後再試一次。",
+                &["甲", "乙"],
+                &retry,
+                "多個",
+            );
+        }
+        let mixed = kinds(&[("甲", Window), ("乙", Protected), ("丙", Protected)]);
+        for outcome in stages(&mixed) {
+            let mut a = app(Mode::Install, false);
+            a.show_result(&outcome);
+            assert_eq!(a.shown_apps, kinds(&[("乙", Protected), ("丙", Protected)]));
+            let Page::Info(i) = &a.page else {
+                panic!("應該是結果頁");
+            };
+            assert_eq!(i.lines, ["乙", "丙"]);
+            assert_eq!(buttons(i), retry);
+        }
+        let mut a = app(Mode::Install, false);
+        a.show_result(&Outcome::InstallInUse(kinds(&[
+            ("甲", Window),
+            ("乙", Protected),
+            ("服務甲", System),
+        ])));
+        assert_eq!(
+            a.shown_apps,
+            kinds(&[("乙", Protected), ("服務甲", System)])
+        );
+    }
+
+    #[test]
+    fn 英文版結束並繼續旁邊是取消() {
+        let a = app_lang(Lang::En, Mode::Install, false);
+        let first = a.info_for(&Outcome::InstallInUse(busy(&["Haze"])));
+        assert_eq!(
+            buttons(&first),
+            [("Cancel", false), ("Close and continue", true)]
+        );
+        let protected = a.info_for(&Outcome::InstallInUse(kinds(&[(
+            "Haze",
+            BusyKind::Protected,
+        )])));
+        assert_eq!(buttons(&protected)[0], ("Close", false));
     }
 
     /// 顯示程式正在執行的頁面，按下第 `n` 顆按鈕。

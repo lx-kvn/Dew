@@ -9,6 +9,8 @@ pub enum BusyKind {
     Window,
     NoWindow,
     Explorer,
+    /// 畫面行程沒有權限結束的 App，例如以系統管理員權限執行的程式。
+    Protected,
     System,
 }
 

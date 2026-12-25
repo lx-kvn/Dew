@@ -79,6 +79,7 @@ fn 種類可以來回轉換成json() {
         BusyKind::Window,
         BusyKind::NoWindow,
         BusyKind::Explorer,
+        BusyKind::Protected,
         BusyKind::System,
     ]
     .map(|kind| BusyApp {

@@ -1,6 +1,7 @@
 //! 結束正在使用檔案的程式（ADR-0018 第 2、4、5 節）。
 //!
-//! 只結束畫面上列出的程式。清單和畫面不同，或含有檔案總管、系統程式時，不結束任何程式。
+//! 只結束畫面上列出的程式。清單和畫面不同，或含有檔案總管、沒有權限結束的 App、系統程式時，
+//! 不結束任何程式。
 //! [`ask`] 和 [`force`] 會等待，呼叫端必須在背景執行緒呼叫。
 
 use std::io;
@@ -40,7 +41,7 @@ const FORCE_LIMIT: Duration = Duration::from_secs(5);
 pub enum Ended {
     /// 沒有程式正在使用檔案。無法查詢時也是這個結果，之後由核心自行檢查。
     All,
-    /// 清單和畫面不同，或含有 `Explorer`、`System`。沒有結束任何程式。
+    /// 清單和畫面不同，或含有 `Explorer`、`Protected`、`System`。沒有結束任何程式。
     Changed(Vec<BusyApp>),
     /// 已經要求或強制結束，仍有程式在執行。
     Left(Vec<BusyApp>),
@@ -91,12 +92,22 @@ fn others(files: &[PathBuf]) -> io::Result<Vec<Using>> {
 
 /// 動手之前的檢查。傳回 `Ok` 時，清單裡的行程才可以結束；傳回 `Err` 時，不可以採取任何動作。
 fn allowed(files: &[PathBuf], shown: &[String]) -> Result<Vec<Using>, Ended> {
-    let list = match others(files) {
-        Ok(list) if !list.is_empty() => list,
-        _ => return Err(Ended::All),
-    };
+    match others(files) {
+        Ok(list) => check(list, shown),
+        Err(_) => Err(Ended::All),
+    }
+}
+
+/// [`allowed`] 對查詢結果的判斷。這個函式不查詢 Windows。
+fn check(list: Vec<Using>, shown: &[String]) -> Result<Vec<Using>, Ended> {
+    if list.is_empty() {
+        return Err(Ended::All);
+    }
     let refused = list.iter().any(|u| {
-        matches!(u.app.kind, BusyKind::Explorer | BusyKind::System) || !shown.contains(&u.app.name)
+        matches!(
+            u.app.kind,
+            BusyKind::Explorer | BusyKind::Protected | BusyKind::System
+        ) || !shown.contains(&u.app.name)
     });
     if refused {
         return Err(Ended::Changed(in_use::merge(&list)));
@@ -450,6 +461,29 @@ mod tests {
             assert!(matches!(ended, Ended::Changed(_)), "{ended:?}");
             assert!(f.apps[0].running());
         }
+    }
+
+    #[test]
+    fn 只有可以結束的種類才會動手() {
+        let using = |name: &str, kind| Using {
+            app: BusyApp {
+                name: name.into(),
+                kind,
+            },
+            pid: 1,
+            started: 1,
+        };
+        let shown: Vec<String> = vec!["甲".into(), "乙".into()];
+        for kind in [BusyKind::Explorer, BusyKind::Protected, BusyKind::System] {
+            let list = vec![using("甲", BusyKind::Window), using("乙", kind)];
+            let want = Ended::Changed(in_use::merge(&list));
+            assert_eq!(check(list, &shown), Err(want), "{kind:?}");
+        }
+        let list = vec![
+            using("甲", BusyKind::Window),
+            using("乙", BusyKind::NoWindow),
+        ];
+        assert_eq!(check(list.clone(), &shown), Ok(list));
     }
 
     #[test]

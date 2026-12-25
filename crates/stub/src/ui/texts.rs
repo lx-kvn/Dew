@@ -67,6 +67,7 @@ ui::texts! {
     // 程式正在執行或使用中
     TITLE_RUNNING { tw: "「{p}」正在執行", cn: "“{p}”正在运行", en: "“{p}” is running", ja: "「{p}」が実行中です" },
     TITLE_IN_USE { tw: "有程式正在使用「{n}」", cn: "有程序正在使用“{n}”", en: "“{n}” is in use by other programs", ja: "「{n}」は他のプログラムで使用されています" },
+    END_CANCEL { tw: "關閉", cn: "关闭", en: "Cancel", ja: "閉じる" },
     END_CONTINUE { tw: "結束並繼續", cn: "退出并继续", en: "Close and continue", ja: "終了して続行" },
     RETRY { tw: "再試一次", cn: "重试", en: "Try again", ja: "再試行" },
     FORCE_END { tw: "強制結束", cn: "强制结束", en: "Force close", ja: "強制終了" },
