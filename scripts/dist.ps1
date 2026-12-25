@@ -1,6 +1,7 @@
 #Requires -Version 7
-# 編譯發行版，並整理成品資料夾（任務單 125）。
-# 成品是 Dew.exe、stub.exe 和 bin\dew.exe。只覆蓋這三個檔案，不刪除任何東西。
+# 編譯發行版，並整理成品資料夾（任務單 125、127）。
+# 先編譯空殼 stub.exe，再透過環境變數 DEW_STUB 把它放進 Dew.exe 和命令列。
+# 成品是 Dew.exe 和 bin\dew.exe。只覆蓋這兩個檔案，不刪除任何東西。
 param(
     [Parameter(Mandatory)][string]$Out
 )
@@ -10,10 +11,12 @@ $ErrorActionPreference = 'Stop'
 # 相對路徑以呼叫腳本時的位置計算，所以要在切換位置之前展開。
 $outDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 $encoding = [Console]::OutputEncoding
+$hadStub = Test-Path -LiteralPath Env:DEW_STUB
+$previousStub = $env:DEW_STUB
 
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
-    cargo build --release --locked -p stub -p builder -p packager
+    cargo build --release --locked -p stub
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build 失敗，結束代碼 $LASTEXITCODE。"
     }
@@ -25,8 +28,21 @@ try {
         throw "cargo metadata 失敗，結束代碼 $LASTEXITCODE。"
     }
     $release = Join-Path ($metadata | ConvertFrom-Json).target_directory 'release'
+    [Console]::OutputEncoding = $encoding
+
+    $env:DEW_STUB = Join-Path $release 'stub.exe'
+    cargo build --release --locked -p builder -p packager
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build 失敗，結束代碼 $LASTEXITCODE。"
+    }
 }
 finally {
+    if ($hadStub) {
+        $env:DEW_STUB = $previousStub
+    }
+    elseif (Test-Path -LiteralPath Env:DEW_STUB) {
+        Remove-Item -LiteralPath Env:DEW_STUB
+    }
     [Console]::OutputEncoding = $encoding
     Pop-Location
 }
@@ -36,7 +52,6 @@ $null = [System.IO.Directory]::CreateDirectory($binDir)
 
 $files = @(
     @{ From = 'Dew.exe'; To = Join-Path $outDir 'Dew.exe' }
-    @{ From = 'stub.exe'; To = Join-Path $outDir 'stub.exe' }
     @{ From = 'dew-builder.exe'; To = Join-Path $binDir 'dew.exe' }
 )
 foreach ($file in $files) {

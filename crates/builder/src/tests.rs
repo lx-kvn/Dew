@@ -27,8 +27,8 @@ impl Drop for TempDir {
 }
 
 /// 測試程式自己當空殼（它是真的 exe，沒有負載）。
-fn stub() -> PathBuf {
-    std::env::current_exe().unwrap()
+fn stub() -> Stub {
+    Stub::File(std::env::current_exe().unwrap())
 }
 
 /// 在 `root` 底下建來源資料夾，回傳路徑。
@@ -112,6 +112,35 @@ fn 打包後讀得回來() {
 }
 
 #[test]
+fn 內嵌和檔案打包的結果相同() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let exe = std::env::current_exe().unwrap();
+    // `Embedded` 需要靜態資料。測試結束時行程就結束，所以刻意不回收這塊記憶體。
+    let bytes: &'static [u8] = Box::leak(fs::read(&exe).unwrap().into_boxed_slice());
+
+    let embedded = t.0.join("embedded.exe");
+    let from_file = t.0.join("file.exe");
+    build(
+        &plan(&src),
+        &Stub::Embedded(bytes),
+        &embedded,
+        &mut no_progress(),
+    )
+    .unwrap();
+    build(
+        &plan(&src),
+        &Stub::File(exe),
+        &from_file,
+        &mut no_progress(),
+    )
+    .unwrap();
+
+    // 不用 `assert_eq!`，失敗時才不會把整個檔案印出來。
+    assert!(fs::read(&embedded).unwrap() == fs::read(&from_file).unwrap());
+}
+
+#[test]
 fn 輸出在來源裡面就拒絕() {
     let t = TempDir::new();
     let src = make_source(&t.0);
@@ -159,7 +188,7 @@ fn 失敗時不動原本的輸出檔() {
     // 空殼讀不到也一樣。
     let err = build(
         &plan(&src),
-        &t.0.join("no-such-stub.exe"),
+        &Stub::File(t.0.join("no-such-stub.exe")),
         &out,
         &mut no_progress(),
     )
@@ -355,7 +384,10 @@ fn has_group_icon(exe: &Path) -> bool {
 fn check_payload_ok(out: &Path) {
     let p = payload::open(out).unwrap().expect("要有負載");
     assert!(
-        p.stub_len() > fs::metadata(stub()).unwrap().len(),
+        p.stub_len()
+            > fs::metadata(std::env::current_exe().unwrap())
+                .unwrap()
+                .len(),
         "資源讓空殼變大"
     );
     let mut fr = p.files().unwrap();

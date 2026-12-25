@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use builder::{BuildConfig, Progress, build_message, config_message};
+use builder::{BuildConfig, Progress, Stub, build_message, config_message};
 use ui::i18n::Lang;
 
 use crate::texts;
@@ -44,12 +44,9 @@ pub fn sidecar_path(out: &Path, folder_name: &str) -> PathBuf {
     out.with_file_name(format!("{folder_name}.dew.json"))
 }
 
-/// 空殼放在 `Dew.exe` 旁邊。命令列在 `bin` 資料夾裡，會從上一層找到同一個空殼（任務單 125）。
-pub fn stub_path() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("stub.exe")))
-        .unwrap_or_else(|| PathBuf::from("stub.exe"))
+/// 打包用的空殼。成品使用內嵌的空殼，開發時使用 `Dew.exe` 旁邊的 `stub.exe`（任務單 127）。
+pub fn stub() -> Stub {
+    std::env::current_exe().map_or_else(|_| Stub::File("stub.exe".into()), |p| Stub::for_exe(&p))
 }
 
 /// 打包，成功再存設定檔。錯誤回要給使用者看的訊息。
@@ -57,7 +54,7 @@ pub fn run(
     cfg: &BuildConfig,
     version: &str,
     out: &Path,
-    stub: &Path,
+    stub: &Stub,
     progress: &mut dyn FnMut(Progress),
     lang: Lang,
 ) -> Result<Built, String> {
@@ -183,7 +180,7 @@ mod tests {
         std::fs::create_dir(&out_dir).unwrap();
         let out = out_dir.join("x.exe");
         // 測試程式自己當空殼
-        let stub = std::env::current_exe().unwrap();
+        let stub = Stub::File(std::env::current_exe().unwrap());
 
         let cfg = config("com.x.a", &src);
         let built = run(&cfg, "1.0", &out, &stub, &mut |_| {}, Lang::ZhTw).unwrap();
@@ -221,7 +218,7 @@ mod tests {
         std::fs::create_dir(&src).unwrap();
         std::fs::write(src.join("App.exe"), b"MZ fake").unwrap();
         let out = t.0.join("x.exe");
-        let stub = std::env::current_exe().unwrap();
+        let stub = Stub::File(std::env::current_exe().unwrap());
         let make = |id: &str| {
             run(
                 &config(id, &src),
@@ -248,7 +245,7 @@ mod tests {
         let src = t.0.join("src");
         std::fs::create_dir(&src).unwrap();
         std::fs::write(src.join("App.exe"), b"MZ fake").unwrap();
-        let stub = std::env::current_exe().unwrap();
+        let stub = Stub::File(std::env::current_exe().unwrap());
         let err = run(
             &config("com.x.a", &src),
             "1.0",

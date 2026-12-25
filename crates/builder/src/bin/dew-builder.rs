@@ -14,7 +14,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use builder::{BuildConfig, IconSource, Progress};
+use builder::{BuildConfig, IconSource, Progress, Stub};
 use payload::InstallScope;
 
 const USAGE: &str = "\
@@ -91,21 +91,6 @@ fn positionals(a: Vec<String>, n: usize, what: &str) -> Result<Vec<String>, Fail
 
 fn absolute(p: &str) -> Result<PathBuf, Fail> {
     std::path::absolute(p).or_else(|e| failed(format!("算不出 {p} 的完整路徑：{e}")))
-}
-
-/// 沒有指定 `--stub` 時使用的空殼。先找命令列旁邊，再找上一層。
-/// 只有命令列所在的資料夾名稱是 `bin` 時才找上一層。
-fn find_stub(exe: &Path) -> Option<PathBuf> {
-    let dir = exe.parent()?;
-    let beside = dir.join("stub.exe");
-    if beside.is_file() {
-        return Some(beside);
-    }
-    // 限制資料夾名稱，避免誤用無關的上一層資料夾裡的檔案。
-    if !dir.file_name()?.eq_ignore_ascii_case("bin") {
-        return None;
-    }
-    Some(dir.parent()?.join("stub.exe")).filter(|p| p.is_file())
 }
 
 fn init(mut a: Vec<String>) -> Result<(), Fail> {
@@ -289,14 +274,11 @@ fn build(mut a: Vec<String>) -> Result<(), Fail> {
     };
 
     let stub = match stub_arg {
-        Some(s) => absolute(&s)?,
-        None => match std::env::current_exe().ok().and_then(|p| find_stub(&p)) {
-            Some(p) => p,
-            None => {
-                return failed(
-                    "找不到 stub.exe。請將它放在 Dew.exe 所在的資料夾，或以 --stub 指定位置。",
-                );
-            }
+        Some(s) => Stub::File(absolute(&s)?),
+        None => match std::env::current_exe().ok().map(|p| Stub::for_exe(&p)) {
+            Some(Stub::File(p)) if p.is_file() => Stub::File(p),
+            Some(s @ Stub::Embedded(_)) => s,
+            _ => return failed("找不到 stub.exe。請以 --stub 指定位置。"),
         },
     };
 
@@ -365,77 +347,5 @@ fn main() -> ExitCode {
             eprintln!("失敗：{m}");
             ExitCode::from(1)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static N: AtomicU32 = AtomicU32::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "DewBuilderStubTest-{}-{}",
-                std::process::id(),
-                N.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir_all(&dir).unwrap();
-            TempDir(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    /// 建立 `<root>\<folder>` 資料夾，回傳其中命令列的路徑。命令列本身不需要存在。
-    fn exe_in(root: &Path, folder: &str) -> PathBuf {
-        let dir = root.join(folder);
-        fs::create_dir_all(&dir).unwrap();
-        dir.join("dew.exe")
-    }
-
-    #[test]
-    fn 空殼先用旁邊的() {
-        let t = TempDir::new();
-        let exe = exe_in(&t.0, "bin");
-        let beside = t.0.join("bin").join("stub.exe");
-        fs::write(&beside, b"beside").unwrap();
-        fs::write(t.0.join("stub.exe"), b"above").unwrap();
-        assert_eq!(find_stub(&exe), Some(beside));
-    }
-
-    #[test]
-    fn 在_bin_裡會找上一層() {
-        for folder in ["bin", "BIN"] {
-            let t = TempDir::new();
-            let exe = exe_in(&t.0, folder);
-            let above = t.0.join("stub.exe");
-            fs::write(&above, b"above").unwrap();
-            assert_eq!(find_stub(&exe), Some(above), "{folder}");
-        }
-    }
-
-    #[test]
-    fn 不在_bin_裡不找上一層() {
-        let t = TempDir::new();
-        let exe = exe_in(&t.0, "tools");
-        fs::write(t.0.join("stub.exe"), b"above").unwrap();
-        assert_eq!(find_stub(&exe), None);
-    }
-
-    #[test]
-    fn 同名的資料夾不算空殼() {
-        let t = TempDir::new();
-        let exe = exe_in(&t.0, "tools");
-        fs::create_dir_all(t.0.join("tools").join("stub.exe")).unwrap();
-        assert_eq!(find_stub(&exe), None);
     }
 }

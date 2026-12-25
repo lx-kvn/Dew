@@ -127,7 +127,7 @@ Cargo workspace 有五個 crate。`experiments/` 不在 workspace 裡，每個�
 | `packager` | `Dew.exe`（打包工具） | 打包工具的畫面，製作時呼叫 `builder` |
 | `ui` | 程式庫 | 安裝檔和打包工具共用的畫法：顏色（`color.rs`，ADR-0014）、字型、彈簧動畫、讀系統設定。不放任何會寫檔案或登錄表的程式 |
 
-`Dew.exe` 從自己旁邊找 `stub.exe`。命令列在成品中的檔名是 `bin\dew.exe`，它先找自己旁邊，再找 `bin` 的上一層，也可以用 `--stub` 指定。Windows 的檔名不分大小寫，所以編譯時命令列仍然叫 `dew-builder.exe`，避免和 `Dew.exe` 互相覆蓋。成品資料夾用 `pwsh -File scripts/dist.ps1 -Out <資料夾>` 產生（任務單 125）。
+成品中的 `Dew.exe` 和命令列都內嵌空殼，各自都能單獨打包（任務單 127）。編譯 `builder` 時，環境變數 `DEW_STUB` 指定要內嵌的空殼，由 `scripts/dist.ps1` 設定。平常開發時沒有設定這個變數，兩支程式都改用自己旁邊的 `stub.exe`，命令列也可以用 `--stub` 指定。命令列在成品中的檔名是 `bin\dew.exe`。Windows 的檔名不分大小寫，所以編譯時命令列仍然叫 `dew-builder.exe`，避免和 `Dew.exe` 互相覆蓋。成品資料夾用 `pwsh -File scripts/dist.ps1 -Out <資料夾>` 產生（任務單 125）。
 
 安裝的流程如下。每一個會留在使用者電腦上的變更，都先寫進日誌（ADR-0002）再執行，所以失敗、取消或當機時，可以依照日誌倒著還原（`undo.rs`，ADR-0007）。升級、重新安裝和降版在同一份日誌後面接著記一段新的安裝（ADR-0013）。解除安裝程式是空殼的複本，放在 `%LOCALAPPDATA%\Dew\Uninstall` 底下，讀同一份日誌倒著拆（ADR-0009）。
 

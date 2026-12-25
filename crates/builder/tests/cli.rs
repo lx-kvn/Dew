@@ -245,17 +245,16 @@ fn help_印用法並成功() {
     assert!(!out.contains("dew-builder"), "{out}");
 }
 
+// 這個測試假設編譯時沒有設定 `DEW_STUB`，也就是命令列沒有內嵌空殼。
 #[test]
-fn 從_bin_打包會用上一層的空殼() {
+fn 沒有內嵌時用旁邊的空殼() {
     let t = TempDir::new();
     let src = make_source(&t.0);
     let cfg = t.0.join("app.dew.json");
     let o = cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
 
-    let bin = t.0.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    let dew = bin.join("dew.exe");
+    let dew = t.0.join("dew.exe");
     fs::copy(env!("CARGO_BIN_EXE_dew-builder"), &dew).unwrap();
     fs::copy(stub(), t.0.join("stub.exe")).unwrap();
 
@@ -269,6 +268,31 @@ fn 從_bin_打包會用上一層的空殼() {
         .unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
     assert!(out.is_file());
+}
+
+// 這個測試假設編譯時沒有設定 `DEW_STUB`，也就是命令列沒有內嵌空殼。
+#[test]
+fn 沒有空殼時提示用_stub_指定() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+
+    let dew = t.0.join("dew.exe");
+    fs::copy(env!("CARGO_BIN_EXE_dew-builder"), &dew).unwrap();
+
+    let out = t.0.join("setup.exe");
+    let o = Command::new(&dew)
+        .arg("build")
+        .arg(&cfg)
+        .args(["--version", "1.0", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stderr));
+    assert!(text(&o.stderr).contains("--stub"), "{}", text(&o.stderr));
+    assert!(!out.exists());
 }
 
 /// 1×1 的 PNG（RGBA 一個藍點）。

@@ -685,7 +685,7 @@ fn make_installer(hwnd: HWND) {
             &req.config,
             &req.version,
             &out,
-            &make::stub_path(),
+            &make::stub(),
             &mut |p| {
                 PROG_DONE.store(p.done_bytes, Ordering::Relaxed);
                 PROG_TOTAL.store(p.total_bytes, Ordering::Relaxed);

@@ -12,6 +12,7 @@ mod name;
 mod res;
 mod round;
 mod scan;
+mod stub;
 pub mod texts;
 
 use std::cell::RefCell;
@@ -31,6 +32,7 @@ pub use messages::{build_message, config_message, id_message, io_reason};
 pub use name::{NameError, check_folder_name};
 pub use name::{default_folder_name, folder_from_id, folder_from_name};
 pub use scan::{Scan, ScanFile, default_output_name, exe_product_name, exe_version, scan};
+pub use stub::Stub;
 
 /// 進度回報的間隔：大約每讀／寫這麼多位元組報一次（每個檔案結束也會報）。
 const REPORT_EVERY: u64 = 1 << 20;
@@ -102,10 +104,10 @@ pub struct Summary {
     pub icon_png_len: Option<usize>,
 }
 
-/// 打包。`stub_exe` 是空殼，`out` 是輸出的安裝檔。
+/// 打包。`stub` 是空殼的來源，`out` 是輸出的安裝檔。
 pub fn build(
     plan: &Plan,
-    stub_exe: &Path,
+    stub: &Stub,
     out: &Path,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Summary, BuildError> {
@@ -178,10 +180,7 @@ pub fn build(
     // 先檢查清單（含圖示），不合格就不建任何檔案。
     manifest.validate().map_err(BuildError::Manifest)?;
 
-    let stub_bytes = fs::read(stub_exe).map_err(|e| BuildError::ReadStub {
-        path: stub_exe.display().to_string(),
-        source: e,
-    })?;
+    let stub_bytes = stub.read()?;
 
     let info = res::ExeInfo {
         description: format!("{} Setup", manifest.app_name),
