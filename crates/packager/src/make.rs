@@ -45,7 +45,7 @@ pub fn sidecar_path(out: &Path, folder_name: &str) -> PathBuf {
     out.with_file_name(format!("{folder_name}.dew.json"))
 }
 
-/// 空殼放在 `Dew.exe` 旁邊（跟 `dew-builder` 一樣；正式怎麼帶進來還沒定，見路線圖）。
+/// 空殼放在 `Dew.exe` 旁邊。命令列在 `bin` 資料夾裡，會從上一層找到同一個空殼（任務單 125）。
 pub fn stub_path() -> PathBuf {
     std::env::current_exe()
         .ok()

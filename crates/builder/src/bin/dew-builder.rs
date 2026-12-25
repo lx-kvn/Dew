@@ -1,10 +1,11 @@
-//! `dew-builder`：打包命令列（任務單 034）。給自動化用，**不問問題**。
+//! `dew`：打包命令列（任務單 034）。給自動化用，**不問問題**。
+//! 編譯出來的檔名是 `dew-builder.exe`，由 `scripts/dist.ps1` 改名為 `dew.exe`（任務單 125）。
 //!
 //! ```text
-//! dew-builder init  <來源資料夾> -o <設定檔> [--id <可讀 ID>] [--name …] [--publisher …]
-//!                   [--main …] [--icon <PNG>] [--round-icon] [--folder <安裝資料夾名>]
-//!                   [--conflict-folder-name <名稱>] [--scope <user|machine>] [--lock-scope]
-//! dew-builder build <設定檔> [--source <來源資料夾>] [--version <版本>] [-o <輸出 exe>] [--stub <空殼 exe>]
+//! dew init  <來源資料夾> -o <設定檔> [--id <可讀 ID>] [--name …] [--publisher …]
+//!           [--main …] [--icon <PNG>] [--round-icon] [--folder <安裝資料夾名>]
+//!           [--conflict-folder-name <名稱>] [--scope <user|machine>] [--lock-scope]
+//! dew build <設定檔> [--source <來源資料夾>] [--version <版本>] [-o <輸出 exe>] [--stub <空殼 exe>]
 //! ```
 //!
 //! 結束代碼：成功 0、使用錯誤 2、打包失敗 1。
@@ -18,11 +19,11 @@ use payload::InstallScope;
 
 const USAGE: &str = "\
 用法：
-  dew-builder init  <來源資料夾> -o <設定檔> [--id <可讀 ID>] [--name <名稱>] [--publisher <發行者>]
-                    [--main <主程式相對路徑>] [--icon <PNG>] [--round-icon]
-                    [--folder <安裝資料夾名>] [--conflict-folder-name <名稱>]
-                    [--scope <user|machine>] [--lock-scope]
-  dew-builder build <設定檔> [--source <來源資料夾>] [--version <版本>] [-o <輸出 exe>] [--stub <空殼 exe>]
+  dew init  <來源資料夾> -o <設定檔> [--id <可讀 ID>] [--name <名稱>] [--publisher <發行者>]
+            [--main <主程式相對路徑>] [--icon <PNG>] [--round-icon]
+            [--folder <安裝資料夾名>] [--conflict-folder-name <名稱>]
+            [--scope <user|machine>] [--lock-scope]
+  dew build <設定檔> [--source <來源資料夾>] [--version <版本>] [-o <輸出 exe>] [--stub <空殼 exe>]
 
 init   掃描來源資料夾、猜好值，寫出設定檔（已經存在就不覆蓋）。
        --round-icon 把圖示切成 Apple 的圓角方形（預設不切）。
@@ -90,6 +91,21 @@ fn positionals(a: Vec<String>, n: usize, what: &str) -> Result<Vec<String>, Fail
 
 fn absolute(p: &str) -> Result<PathBuf, Fail> {
     std::path::absolute(p).or_else(|e| failed(format!("算不出 {p} 的完整路徑：{e}")))
+}
+
+/// 沒有指定 `--stub` 時使用的空殼。先找命令列旁邊，再找上一層。
+/// 只有命令列所在的資料夾名稱是 `bin` 時才找上一層。
+fn find_stub(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    let beside = dir.join("stub.exe");
+    if beside.is_file() {
+        return Some(beside);
+    }
+    // 限制資料夾名稱，避免誤用無關的上一層資料夾裡的檔案。
+    if !dir.file_name()?.eq_ignore_ascii_case("bin") {
+        return None;
+    }
+    Some(dir.parent()?.join("stub.exe")).filter(|p| p.is_file())
 }
 
 fn init(mut a: Vec<String>) -> Result<(), Fail> {
@@ -274,20 +290,14 @@ fn build(mut a: Vec<String>) -> Result<(), Fail> {
 
     let stub = match stub_arg {
         Some(s) => absolute(&s)?,
-        None => {
-            let beside = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.join("stub.exe")))
-                .filter(|p| p.is_file());
-            match beside {
-                Some(p) => p,
-                None => {
-                    return failed(
-                        "找不到空殼：請用 --stub 指定，或把 stub.exe 放在 dew-builder.exe 旁邊",
-                    );
-                }
+        None => match std::env::current_exe().ok().and_then(|p| find_stub(&p)) {
+            Some(p) => p,
+            None => {
+                return failed(
+                    "找不到 stub.exe。請將它放在 Dew.exe 所在的資料夾，或以 --stub 指定位置。",
+                );
             }
-        }
+        },
     };
 
     let plan = config
@@ -355,5 +365,77 @@ fn main() -> ExitCode {
             eprintln!("失敗：{m}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static N: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "DewBuilderStubTest-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// 建立 `<root>\<folder>` 資料夾，回傳其中命令列的路徑。命令列本身不需要存在。
+    fn exe_in(root: &Path, folder: &str) -> PathBuf {
+        let dir = root.join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("dew.exe")
+    }
+
+    #[test]
+    fn 空殼先用旁邊的() {
+        let t = TempDir::new();
+        let exe = exe_in(&t.0, "bin");
+        let beside = t.0.join("bin").join("stub.exe");
+        fs::write(&beside, b"beside").unwrap();
+        fs::write(t.0.join("stub.exe"), b"above").unwrap();
+        assert_eq!(find_stub(&exe), Some(beside));
+    }
+
+    #[test]
+    fn 在_bin_裡會找上一層() {
+        for folder in ["bin", "BIN"] {
+            let t = TempDir::new();
+            let exe = exe_in(&t.0, folder);
+            let above = t.0.join("stub.exe");
+            fs::write(&above, b"above").unwrap();
+            assert_eq!(find_stub(&exe), Some(above), "{folder}");
+        }
+    }
+
+    #[test]
+    fn 不在_bin_裡不找上一層() {
+        let t = TempDir::new();
+        let exe = exe_in(&t.0, "tools");
+        fs::write(t.0.join("stub.exe"), b"above").unwrap();
+        assert_eq!(find_stub(&exe), None);
+    }
+
+    #[test]
+    fn 同名的資料夾不算空殼() {
+        let t = TempDir::new();
+        let exe = exe_in(&t.0, "tools");
+        fs::create_dir_all(t.0.join("tools").join("stub.exe")).unwrap();
+        assert_eq!(find_stub(&exe), None);
     }
 }

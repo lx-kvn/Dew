@@ -1,0 +1,45 @@
+#Requires -Version 7
+# 編譯發行版，並整理成品資料夾（任務單 125）。
+# 成品是 Dew.exe、stub.exe 和 bin\dew.exe。只覆蓋這三個檔案，不刪除任何東西。
+param(
+    [Parameter(Mandatory)][string]$Out
+)
+
+$ErrorActionPreference = 'Stop'
+
+# 相對路徑以呼叫腳本時的位置計算，所以要在切換位置之前展開。
+$outDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$encoding = [Console]::OutputEncoding
+
+Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
+try {
+    cargo build --release --locked -p stub -p builder -p packager
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build 失敗，結束代碼 $LASTEXITCODE。"
+    }
+
+    # 編譯輸出的路徑可能含有中文。
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    $metadata = cargo metadata --no-deps --format-version 1 --locked
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo metadata 失敗，結束代碼 $LASTEXITCODE。"
+    }
+    $release = Join-Path ($metadata | ConvertFrom-Json).target_directory 'release'
+}
+finally {
+    [Console]::OutputEncoding = $encoding
+    Pop-Location
+}
+
+$binDir = Join-Path $outDir 'bin'
+$null = [System.IO.Directory]::CreateDirectory($binDir)
+
+$files = @(
+    @{ From = 'Dew.exe'; To = Join-Path $outDir 'Dew.exe' }
+    @{ From = 'stub.exe'; To = Join-Path $outDir 'stub.exe' }
+    @{ From = 'dew-builder.exe'; To = Join-Path $binDir 'dew.exe' }
+)
+foreach ($file in $files) {
+    Copy-Item -LiteralPath (Join-Path $release $file.From) -Destination $file.To
+}
+$files | ForEach-Object { $_.To }

@@ -240,7 +240,35 @@ fn 使用錯誤結束代碼是_2() {
 fn help_印用法並成功() {
     let o = cli(&[&"--help"]);
     assert_eq!(o.status.code(), Some(0));
-    assert!(text(&o.stdout).contains("dew-builder init"));
+    let out = text(&o.stdout);
+    assert!(out.contains("dew init"), "{out}");
+    assert!(!out.contains("dew-builder"), "{out}");
+}
+
+#[test]
+fn 從_bin_打包會用上一層的空殼() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+
+    let bin = t.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let dew = bin.join("dew.exe");
+    fs::copy(env!("CARGO_BIN_EXE_dew-builder"), &dew).unwrap();
+    fs::copy(stub(), t.0.join("stub.exe")).unwrap();
+
+    let out = t.0.join("setup.exe");
+    let o = Command::new(&dew)
+        .arg("build")
+        .arg(&cfg)
+        .args(["--version", "1.0", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(out.is_file());
 }
 
 /// 1×1 的 PNG（RGBA 一個藍點）。
