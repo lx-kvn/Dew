@@ -11,6 +11,7 @@ use windows::Win32::System::Pipes::{
 use windows::core::HSTRING;
 
 use super::*;
+use crate::item::Item;
 use crate::product::PRODUCT_NAME;
 
 fn pid() -> u32 {
@@ -23,7 +24,10 @@ fn all_to_ui() -> Vec<ToUi> {
         ToUi::Foreground,
         ToUi::Progress { done: 3, total: 10 },
         finished(Finished::Installed {
-            kept: vec!["a.dll".to_string(), "b\\c.txt".to_string()],
+            kept: vec![
+                Item::Path("a.dll".to_string()),
+                Item::Path("b\\c.txt".to_string()),
+            ],
             left_behind: true,
             main_exe: PathBuf::from(r"C:\Program Files\Foo\foo.exe"),
         }),
@@ -37,7 +41,7 @@ fn all_to_ui() -> Vec<ToUi> {
             cause: WireCause::Other,
         }),
         finished(Finished::Incomplete {
-            left: vec!["捷徑".to_string()],
+            left: vec![Item::StartMenuShortcut],
         }),
         finished(Finished::AlreadyInstalled),
         finished(Finished::Cancelled),
@@ -45,10 +49,10 @@ fn all_to_ui() -> Vec<ToUi> {
             apps: vec!["Foo".to_string()],
         }),
         finished(Finished::Uninstalled {
-            kept: vec!["data\\readme.txt".to_string()],
+            kept: vec![Item::Path("data\\readme.txt".to_string())],
         }),
         finished(Finished::UninstallIncomplete {
-            left: vec!["uninstall.exe".to_string()],
+            left: vec![Item::Path("uninstall.exe".to_string())],
         }),
         finished(Finished::UninstallInUse {
             apps: vec!["Foo".to_string()],
@@ -72,6 +76,35 @@ fn 每一種訊息都轉得出也讀得回() {
     let line = encode(&ToWorker::Cancel).unwrap();
     let got: Vec<ToWorker> = push_all(&mut LineReader::new(), &line);
     assert_eq!(got, vec![ToWorker::Cancel]);
+}
+
+#[test]
+fn 每一種項目都能來回轉換() {
+    for item in [
+        Item::Path(r"data\a.bin".to_string()),
+        Item::InstallDir,
+        Item::StartMenuShortcut,
+        Item::Registry,
+        Item::Unknown,
+    ] {
+        let line = encode(&item).unwrap();
+        let got: Vec<Item> = push_all(&mut LineReader::new(), &line);
+        assert_eq!(got, vec![item]);
+    }
+}
+
+#[test]
+fn 認不得的項目種類視為訊息錯誤() {
+    for kind in [r#""other""#, r#"{"other":"x"}"#] {
+        let line = format!("{kind}\n");
+        let r = LineReader::new().push::<Item>(line.as_bytes());
+        assert!(matches!(r, Err(MsgError::Bad(_))), "{kind}：{r:?}");
+        let message = format!(
+            "{{\"msg\":\"finished\",\"result\":{{\"kind\":\"incomplete\",\"left\":[{kind}]}}}}\n"
+        );
+        let r = LineReader::new().push::<ToUi>(message.as_bytes());
+        assert!(matches!(r, Err(MsgError::Bad(_))), "{kind}：{r:?}");
+    }
 }
 
 #[test]
@@ -156,7 +189,7 @@ fn 錯誤之後一直回傳同樣的錯誤() {
 fn message_of_len(len: usize) -> ToUi {
     let make = |n: usize| ToUi::Finished {
         result: Finished::Incomplete {
-            left: vec!["x".repeat(n)],
+            left: vec![Item::Path("x".repeat(n))],
         },
     };
     let base = encode(&make(0)).unwrap().len() - 1;

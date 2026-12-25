@@ -90,6 +90,12 @@ ui::texts! {
     MSG_CONFLICT { tw: "此資料夾不是由「{n}」安裝的，不會變更其中的檔案。", cn: "此文件夹不是由“{n}”安装的，其中的文件不会更改。", en: "This folder wasn’t installed by “{n}”. The files in it won’t be changed.", ja: "このフォルダーは「{n}」によってインストールされたものではありません。中のファイルは変更されません。" },
     MSG_CONFLICT_FULL { tw: "安裝位置已有名為「{existing}」的資料夾，替代的名稱也都已使用。未安裝任何項目。", cn: "安装位置已存在名为“{existing}”的文件夹，替代名称也均已被占用。未安装任何项目。", en: "A folder named “{existing}” already exists in the install location, and all alternative names are also in use. Nothing was installed.", ja: "インストール先に「{existing}」という名前のフォルダーが既に存在し、代わりの名前もすべて使用されています。何もインストールされていません。" },
 
+    // 結果頁清單中的固定名稱
+    ITEM_INSTALL_DIR { tw: "安裝資料夾", cn: "安装文件夹", en: "Install folder", ja: "インストール先のフォルダー" },
+    ITEM_SHORTCUT { tw: "「開始」功能表的捷徑", cn: "“开始”菜单快捷方式", en: "Start menu shortcut", ja: "スタート メニューのショートカット" },
+    ITEM_REGISTRY { tw: "登錄中的項目", cn: "注册表中的项目", en: "Registry entries", ja: "レジストリの項目" },
+    ITEM_UNKNOWN { tw: "部分已安裝的項目", cn: "部分已安装的项目", en: "Some installed items", ja: "インストールされた項目の一部" },
+
     // 視窗標題
     WINDOW_INSTALL { tw: "安裝「{n}」", cn: "安装“{n}”", en: "Install “{n}”", ja: "「{n}」のインストール" },
     WINDOW_UNINSTALL { tw: "解除安裝「{n}」", cn: "卸载“{n}”", en: "Uninstall “{n}”", ja: "「{n}」のアンインストール" },

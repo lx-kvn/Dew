@@ -3,6 +3,7 @@
 pub mod elevated;
 pub mod env;
 pub mod install;
+pub mod item;
 pub mod journal;
 pub mod ops;
 pub mod pending;

@@ -19,6 +19,7 @@ use windows::Win32::System::Threading::{
 
 use stub::elevated::{DriveError, Event, Finished, PipeServer, ToUi, WorkerProcess, drive};
 use stub::env::testing::{TestEnv, hkcu_key_exists, manifest_for, write_installer};
+use stub::item::Item;
 use stub::product::TRASH_DIR_NAME;
 use stub::roots::uninstall_dir;
 
@@ -329,7 +330,7 @@ fn 使用者改過的檔案留著() {
     let readme = f.install_dir.join("data").join("readme.txt");
     fs::write(&readme, "使用者改過").unwrap();
     let run = f.uninstall();
-    let kept = vec![r"data\readme.txt".to_string()];
+    let kept = vec![Item::Path(r"data\readme.txt".to_string())];
     assert_run(&f, &run, &Finished::Uninstalled { kept }, 0);
     assert_eq!(fs::read_to_string(&readme).unwrap(), "使用者改過");
     assert!(!f.install_dir.join("app.exe").exists());

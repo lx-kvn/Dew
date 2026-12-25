@@ -19,6 +19,8 @@ pub use window::{Notifier, RunOptions, run, run_with};
 
 use std::path::PathBuf;
 
+use crate::item::Item;
+
 /// 這個畫面是安裝還是解除安裝（對應 ADR-0001 的兩種身分）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -135,27 +137,24 @@ pub enum Cause {
     Other,
 }
 
-/// `Worker` 做完的結果。清單裡的字串是顯示用的（例如相對安裝目錄的路徑），文字的其他部分由畫面組。
+/// `Worker` 做完的結果。清單裡的 [`Item`] 由畫面轉成目前語言的文字。`apps` 類的清單是程式名稱。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Outcome {
     /// 安裝完成。`kept` 是升級時改名保留的檔案（相對安裝資料夾的路徑），
     /// `left_behind` 表示有刪不掉、留到下次處理的暫存檔。
-    Installed {
-        kept: Vec<String>,
-        left_behind: bool,
-    },
+    Installed { kept: Vec<Item>, left_behind: bool },
     /// 安裝失敗，已全部還原
     InstallRolledBack(Cause),
     /// 安裝失敗，還有沒拆掉的東西
-    InstallIncomplete(Vec<String>),
+    InstallIncomplete(Vec<Item>),
     /// 開畫面之後才發現已經有人裝好了：改顯示「已安裝」頁
     AlreadyInstalled,
     /// 使用者中途取消，而且已全部還原：顯示「已取消安裝」頁，講清楚什麼都沒裝
     Cancelled,
     /// 解除安裝完成。`kept` 是因為安裝後被改過而保留的檔案（沒有就空的）
-    Uninstalled { kept: Vec<String> },
+    Uninstalled { kept: Vec<Item> },
     /// 解除安裝沒做完，列出還在的東西
-    UninstallIncomplete(Vec<String>),
+    UninstallIncomplete(Vec<Item>),
     /// 有程式開著要刪的檔案，什麼都沒動（程式名稱，任務單 024）
     UninstallInUse(Vec<String>),
     /// 有程式開著升級要取代或搬走的檔案，什麼都沒動（程式名稱，任務單 060）

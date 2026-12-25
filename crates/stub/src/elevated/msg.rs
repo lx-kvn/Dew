@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::item::Item;
+
 /// 一行訊息的長度上限，單位是 bytes，不含結尾的 `\n`。
 pub const MAX_LINE: usize = 64 * 1024;
 
@@ -29,24 +31,24 @@ pub enum Finished {
     /// 安裝完成。`kept` 是升級時改名保留的檔案（相對安裝資料夾的路徑），
     /// `left_behind` 表示有刪不掉、留到下次處理的暫存檔，`main_exe` 是主程式的絕對路徑。
     Installed {
-        kept: Vec<String>,
+        kept: Vec<Item>,
         left_behind: bool,
         main_exe: PathBuf,
     },
     /// 安裝失敗，已全部還原。
     RolledBack { cause: WireCause },
-    /// 安裝失敗，還有沒拆掉的東西。`left` 是顯示用的項目。
-    Incomplete { left: Vec<String> },
+    /// 安裝失敗，還有沒拆掉的東西。
+    Incomplete { left: Vec<Item> },
     /// 已經裝過，而且無法升級。
     AlreadyInstalled,
     /// 使用者取消，已全部還原。
     Cancelled,
     /// 有程式開著升級要取代或搬走的檔案，什麼都沒動。`apps` 是程式名稱。
     InUse { apps: Vec<String> },
-    /// 解除安裝完成。`kept` 是留下的檔案和資料夾，內容是顯示用的文字。
-    Uninstalled { kept: Vec<String> },
-    /// 解除安裝沒有做完。`left` 是顯示用的項目，入口還在，可以再解除安裝一次。
-    UninstallIncomplete { left: Vec<String> },
+    /// 解除安裝完成。`kept` 是留下的檔案和資料夾。
+    Uninstalled { kept: Vec<Item> },
+    /// 解除安裝沒有做完。入口還在，可以再解除安裝一次。
+    UninstallIncomplete { left: Vec<Item> },
     /// 有程式開著要刪除的檔案，什麼都沒動。
     UninstallInUse { apps: Vec<String> },
     /// 解除安裝失敗。`removed` 是 `true` 時程式已經移除，只是收尾沒有做完。

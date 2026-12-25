@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use stub::item::Item;
 use stub::ui::{
     AppIcon, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Mode, Outcome, Scene, ScopeOption,
     ScopeTarget, Screen, Shooter,
@@ -69,6 +70,10 @@ fn user_path(folder: &str) -> String {
 /// 假的清單內容。「Haze」換成指定的程式名稱。
 fn list(name: &str, items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.replace("Haze", name)).collect()
+}
+
+fn paths(name: &str, items: &[&str]) -> Vec<Item> {
+    list(name, items).into_iter().map(Item::Path).collect()
 }
 
 fn main() -> ExitCode {
@@ -206,7 +211,7 @@ fn main() -> ExitCode {
     blocked_locked_user.blocked = Some(Blocked::LockedToUser);
     let mut blocked_both = screen(lang, &name, Mode::Install, &icon, false);
     blocked_both.blocked = Some(Blocked::InstalledInBoth);
-    let kept = list(
+    let kept = paths(
         &name,
         &[
             "config\\settings.json",
@@ -246,10 +251,11 @@ fn main() -> ExitCode {
         (
             "07-install-incomplete",
             &install,
-            Scene::Result(Outcome::InstallIncomplete(list(
-                &name,
-                &["Haze.exe（使用中）", "「開始」功能表捷徑"],
-            ))),
+            Scene::Result(Outcome::InstallIncomplete({
+                let mut left = paths(&name, &["Haze.exe"]);
+                left.extend([Item::StartMenuShortcut, Item::Registry]);
+                left
+            })),
         ),
         ("08-already-installed", &blocked, Scene::Initial),
         ("09-uninstall", &uninstall, Scene::Initial),
@@ -267,7 +273,7 @@ fn main() -> ExitCode {
         (
             "13-uninstall-incomplete",
             &uninstall,
-            Scene::Result(Outcome::UninstallIncomplete(list(&name, &["Haze.exe"]))),
+            Scene::Result(Outcome::UninstallIncomplete(paths(&name, &["Haze.exe"]))),
         ),
         ("14-uninstall-progress", &uninstall, Scene::Working),
         (
@@ -316,7 +322,7 @@ fn main() -> ExitCode {
             "30-upgrade-done-kept",
             &upgrade,
             Scene::Result(Outcome::Installed {
-                kept: list(
+                kept: paths(
                     &name,
                     &["settings (0.2.0).json", "themes\\dark (0.2.0).css"],
                 ),

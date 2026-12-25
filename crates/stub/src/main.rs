@@ -65,6 +65,7 @@ use stub::install::{
     self, BlockedWhy, Check, Conflict, InstallError, InstallReport, Kind as CheckKind, Progress,
     ScopeCheck, ScopeDecision, TEST_REG_PREFIX,
 };
+use stub::item::Item;
 use stub::journal::{self, Op, RegRoot};
 use stub::ops::registry;
 use stub::product::PRODUCT_NAME;
@@ -750,6 +751,7 @@ fn run_install_ui(
         install_dir: check.install_dir.clone(),
         proposed: check.conflict.as_ref().and_then(|c| c.proposed.clone()),
     };
+    let log = Arc::new(Mutex::new(Vec::new()));
     let worker = InstallWorker {
         user: slot(user, &sc.user),
         machine: slot(machine, &sc.machine),
@@ -759,8 +761,13 @@ fn run_install_ui(
         launcher: runas_worker,
         cancel: Arc::new(AtomicBool::new(false)),
         main_exe: Arc::new(Mutex::new(None)),
+        log: log.clone(),
     };
-    match ui::run(screen_for(&sc), worker) {
+    let result = ui::run(screen_for(&sc), worker);
+    for line in log.lock().map(|l| l.clone()).unwrap_or_default() {
+        say(&line);
+    }
+    match result {
         Ok(Some(UiOutcome::Installed { .. })) => {
             say("成功");
             0
@@ -817,6 +824,8 @@ struct InstallWorker {
     cancel: Arc<AtomicBool>,
     /// 裝好後主程式的位置，給「開啟」用。
     main_exe: Arc<Mutex<Option<PathBuf>>>,
+    /// 目前使用者範圍的安裝錯誤。畫面關閉後由 `run_install_ui` 寫進記錄。
+    log: Arc<Mutex<Vec<String>>>,
 }
 
 impl InstallWorker {
@@ -884,6 +893,7 @@ impl Worker for InstallWorker {
         let install_dir = self.user.install_dir.clone();
         let cancel = self.cancel.clone();
         let main_exe = self.main_exe.clone();
+        let log = self.log.clone();
         let for_thread = notify.clone();
         let spawned = thread::Builder::new()
             .name("install".into())
@@ -895,6 +905,11 @@ impl Worker for InstallWorker {
                 };
                 let result =
                     install::install_watched(&env, &exe, &install_dir, &mut progress, &cancel);
+                if let Err(e) = &result
+                    && let Ok(mut l) = log.lock()
+                {
+                    l.push(format!("失敗：{e}"));
+                }
                 let (outcome, installed) = outcome_of(result, &install_dir);
                 if let (Some(path), Ok(mut slot)) = (installed, main_exe.lock()) {
                     *slot = Some(path);
@@ -1117,7 +1132,7 @@ fn finished_of(result: Result<InstallReport, InstallError>, install_dir: &Path) 
             let kept = r
                 .kept_beside
                 .iter()
-                .map(|p| shown(p, &r.install_dir))
+                .map(|p| Item::from_path(p, &r.install_dir))
                 .collect();
             let left_behind = !r.left_behind.is_empty();
             return Finished::Installed {
@@ -1135,11 +1150,11 @@ fn finished_of(result: Result<InstallReport, InstallError>, install_dir: &Path) 
         InstallError::RolledBack { cause, .. } => Finished::RolledBack {
             cause: wire_cause(cause_of(&*cause)),
         },
-        InstallError::RollbackIncomplete { report, note, .. } => Finished::Incomplete {
-            left: left_over(&report, note.as_deref(), install_dir),
+        InstallError::RollbackIncomplete { report, .. } => Finished::Incomplete {
+            left: left_over(&report, install_dir),
         },
         InstallError::PreviousCleanupIncomplete { report } => Finished::Incomplete {
-            left: left_over(&report, None, install_dir),
+            left: left_over(&report, install_dir),
         },
         InstallError::InUse { apps } => Finished::InUse { apps },
         other => Finished::RolledBack {
@@ -1209,25 +1224,24 @@ fn cause_of(e: &(dyn std::error::Error + 'static)) -> Cause {
     }
 }
 
-/// 沒拆掉的項目，用使用者看得懂的話：檔案和資料夾寫相對安裝資料夾的路徑，
-/// 登錄表和捷徑用白話。
-fn left_over(report: &Report, note: Option<&str>, install_dir: &Path) -> Vec<String> {
-    let mut left: Vec<String> = Vec::new();
+/// 沒拆掉的項目。沒有可列的項目時回傳 [`Item::Unknown`]，清單不會是空的。
+fn left_over(report: &Report, install_dir: &Path) -> Vec<Item> {
+    let mut left: Vec<Item> = Vec::new();
     for item in report.problems() {
-        let text = match &item.op {
+        let entry = match &item.op {
             Op::CreateFile { path, .. }
             | Op::CreateDir { path }
             | Op::ReplaceFile { path, .. }
-            | Op::RemoveFile { path, .. } => shown(path, install_dir),
-            Op::CreateShortcut { .. } => "開始功能表的捷徑".to_string(),
-            Op::RegCreateKey { .. } | Op::RegSetValue { .. } => "登錄表中的項目".to_string(),
+            | Op::RemoveFile { path, .. } => Item::from_path(path, install_dir),
+            Op::CreateShortcut { .. } => Item::StartMenuShortcut,
+            Op::RegCreateKey { .. } | Op::RegSetValue { .. } => Item::Registry,
         };
-        if !left.contains(&text) {
-            left.push(text);
+        if !left.contains(&entry) {
+            left.push(entry);
         }
     }
     if left.is_empty() {
-        left.push(note.map_or_else(|| "部分已安裝的項目".to_string(), str::to_string));
+        left.push(Item::Unknown);
     }
     left
 }
@@ -1422,7 +1436,7 @@ fn run_install_worker(
     if let Err(e) = &result {
         say(&format!("失敗：{e}"));
     }
-    let finished = finished_of(result, install_to);
+    let finished = fit_finished(finished_of(result, install_to));
     say(&format!("結果：{finished:?}"));
     let code = if matches!(finished, Finished::Installed { .. }) {
         0
@@ -1533,14 +1547,44 @@ fn fit_list(list: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// 縮短解除安裝結果裡的清單。
+/// 和 [`fit_list`] 相同，對象是結果頁的項目。
+fn fit_items(list: Vec<Item>) -> Vec<Item> {
+    let mut used = 0usize;
+    list.into_iter()
+        .take_while(|item| {
+            used += match item {
+                // 路徑乘以 2 的理由和 `fit_list` 相同。另外加上種類名稱、括號、引號和逗號。
+                Item::Path(path) => path.len() * 2 + 16,
+                Item::InstallDir | Item::StartMenuShortcut | Item::Registry | Item::Unknown => 32,
+            };
+            used <= LIST_LIMIT
+        })
+        .collect()
+}
+
+/// 縮短安裝和解除安裝結果裡的清單。
 fn fit_finished(finished: Finished) -> Finished {
     match finished {
+        Finished::Installed {
+            kept,
+            left_behind,
+            main_exe,
+        } => Finished::Installed {
+            kept: fit_items(kept),
+            left_behind,
+            main_exe,
+        },
+        Finished::Incomplete { left } => Finished::Incomplete {
+            left: fit_items(left),
+        },
+        Finished::InUse { apps } => Finished::InUse {
+            apps: fit_list(apps),
+        },
         Finished::Uninstalled { kept } => Finished::Uninstalled {
-            kept: fit_list(kept),
+            kept: fit_items(kept),
         },
         Finished::UninstallIncomplete { left } => Finished::UninstallIncomplete {
-            left: fit_list(left),
+            left: fit_items(left),
         },
         Finished::UninstallInUse { apps } => Finished::UninstallInUse {
             apps: fit_list(apps),
@@ -2049,11 +2093,11 @@ fn uninstall_finished(
             kept: kept_list(r, install_dir),
         },
         Err(UninstallError::Incomplete(r)) => Finished::UninstallIncomplete {
-            left: left_over(&r.report, None, install_dir),
+            left: left_over(&r.report, install_dir),
         },
         // 入口還在，可以再解除安裝一次。
         Err(UninstallError::MoveAway(_)) => Finished::UninstallIncomplete {
-            left: vec![install::UNINSTALL_EXE.to_string()],
+            left: vec![Item::Path(install::UNINSTALL_EXE.to_string())],
         },
         // 有程式開著要刪的檔案：什麼都沒動，請使用者先結束它們（任務單 024）。
         Err(UninstallError::InUse(names)) => Finished::UninstallInUse {
@@ -2067,27 +2111,22 @@ fn uninstall_finished(
 }
 
 /// 留下來的東西：改過的檔案，加上裡面有新東西的資料夾（已經因為留下的檔案而在的就不重複列）。
-fn kept_list(r: &UninstallReport, install_dir: &Path) -> Vec<String> {
-    let mut kept: Vec<String> = r.kept_files.iter().map(|p| shown(p, install_dir)).collect();
+fn kept_list(r: &UninstallReport, install_dir: &Path) -> Vec<Item> {
+    let mut kept: Vec<Item> = r
+        .kept_files
+        .iter()
+        .map(|p| Item::from_path(p, install_dir))
+        .collect();
     for d in &r.kept_dirs {
         if r.kept_files.iter().any(|f| f.starts_with(d)) {
             continue;
         }
-        let text = shown(d, install_dir);
-        if !kept.contains(&text) {
-            kept.push(text);
+        let entry = Item::from_path(d, install_dir);
+        if !kept.contains(&entry) {
+            kept.push(entry);
         }
     }
     kept
-}
-
-/// 檔案和資料夾給使用者看的寫法：相對安裝資料夾的路徑，安裝資料夾本身寫「安裝資料夾」。
-fn shown(path: &Path, install_dir: &Path) -> String {
-    match path.strip_prefix(install_dir) {
-        Ok(rel) if rel.as_os_str().is_empty() => "安裝資料夾".to_string(),
-        Ok(rel) => rel.display().to_string(),
-        Err(_) => path.display().to_string(),
-    }
 }
 
 fn say_done(r: &UninstallReport, say: &mut dyn FnMut(&str)) {
@@ -2115,6 +2154,7 @@ fn say_done(r: &UninstallReport, say: &mut dyn FnMut(&str)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stub::item::Item as ListItem;
 
     #[test]
     fn 解除安裝畫面的圖示_只認合格的_icon_png() {
@@ -2642,7 +2682,8 @@ mod tests {
 
     #[test]
     fn 解除安裝的四種結果對到畫面() {
-        let list = vec!["a".to_string()];
+        let list = vec![ListItem::Path("a".to_string())];
+        let apps = vec!["a".to_string()];
         for (finished, outcome) in [
             (
                 Finished::Uninstalled { kept: list.clone() },
@@ -2653,8 +2694,8 @@ mod tests {
                 UiOutcome::UninstallIncomplete(list.clone()),
             ),
             (
-                Finished::UninstallInUse { apps: list.clone() },
-                UiOutcome::UninstallInUse(list.clone()),
+                Finished::UninstallInUse { apps: apps.clone() },
+                UiOutcome::UninstallInUse(apps.clone()),
             ),
             (
                 Finished::UninstallFailed { removed: true },
@@ -2677,7 +2718,7 @@ mod tests {
     fn 搬不走時算沒有拆完() {
         let dir = PathBuf::from(r"C:\t\Foo");
         let result = Err(UninstallError::MoveAway(io::Error::from_raw_os_error(5)));
-        let left = vec!["uninstall.exe".to_string()];
+        let left = vec![ListItem::Path("uninstall.exe".to_string())];
         assert_eq!(
             uninstall_finished(&result, &dir),
             Finished::UninstallIncomplete { left: left.clone() }
@@ -2686,6 +2727,47 @@ mod tests {
             uninstall_outcome(&result, &dir),
             UiOutcome::UninstallIncomplete(left)
         );
+    }
+
+    #[test]
+    fn 沒有細節時列出不明的項目() {
+        assert_eq!(
+            left_over(&Report::default(), Path::new(r"C:\t\Foo")),
+            vec![ListItem::Unknown]
+        );
+    }
+
+    fn long_items() -> Vec<ListItem> {
+        vec![ListItem::Path(r"folder\".repeat(30)); 3000]
+    }
+
+    #[test]
+    fn 項目太多時縮短到一則訊息放得下() {
+        let long = long_items();
+        let cut = fit_items(long.clone());
+        assert!(!cut.is_empty() && cut.len() < long.len(), "{}", cut.len());
+        assert_eq!(cut[..], long[..cut.len()]);
+        let message = ToUi::Finished {
+            result: Finished::Uninstalled { kept: cut },
+        };
+        elevated::encode(&message).unwrap();
+    }
+
+    #[test]
+    fn 安裝結果的清單太長時也會縮短() {
+        for result in [
+            Finished::Installed {
+                kept: long_items(),
+                left_behind: true,
+                main_exe: PathBuf::from(r"C:\t\Foo\a.exe"),
+            },
+            Finished::Incomplete { left: long_items() },
+        ] {
+            let message = ToUi::Finished {
+                result: fit_finished(result),
+            };
+            elevated::encode(&message).unwrap();
+        }
     }
 
     #[test]
@@ -2699,7 +2781,7 @@ mod tests {
             assert!(!cut.is_empty() && cut.len() < long.len(), "{}", cut.len());
             assert_eq!(cut[..], long[..cut.len()]);
             let message = ToUi::Finished {
-                result: Finished::Uninstalled { kept: cut },
+                result: Finished::UninstallInUse { apps: cut },
             };
             elevated::encode(&message).unwrap();
         }
@@ -2741,12 +2823,12 @@ mod tests {
         let cases = [
             (
                 Finished::Installed {
-                    kept: vec!["a.dll".into()],
+                    kept: vec![ListItem::Path("a.dll".into())],
                     left_behind: true,
                     main_exe: exe.clone(),
                 },
                 UiOutcome::Installed {
-                    kept: vec!["a.dll".into()],
+                    kept: vec![ListItem::Path("a.dll".into())],
                     left_behind: true,
                 },
                 Some(exe),
@@ -2774,9 +2856,9 @@ mod tests {
             ),
             (
                 Finished::Incomplete {
-                    left: vec!["x".into()],
+                    left: vec![ListItem::Path("x".into())],
                 },
-                UiOutcome::InstallIncomplete(vec!["x".into()]),
+                UiOutcome::InstallIncomplete(vec![ListItem::Path("x".into())]),
                 None,
             ),
             (
@@ -2869,7 +2951,7 @@ mod tests {
         assert_eq!(
             o,
             UiOutcome::Installed {
-                kept: vec![r"sub\a (1.0).txt".into()],
+                kept: vec![ListItem::Path(r"sub\a (1.0).txt".into())],
                 left_behind: true
             }
         );
@@ -3087,11 +3169,11 @@ mod tests {
         assert_eq!(
             o,
             UiOutcome::InstallIncomplete(vec![
-                r"data\a.bin".into(),
-                "安裝資料夾".into(),
-                "開始功能表的捷徑".into(),
-                "登錄表中的項目".into(),
-                r"D:\elsewhere\x".into(),
+                ListItem::Path(r"data\a.bin".into()),
+                ListItem::InstallDir,
+                ListItem::StartMenuShortcut,
+                ListItem::Registry,
+                ListItem::Path(r"D:\elsewhere\x".into()),
             ])
         );
         // 沒有可列的項目時也不能給空清單
@@ -3129,14 +3211,14 @@ mod tests {
                 vec![dir.join("conf"), dir.clone()],
             )),
             UiOutcome::Uninstalled {
-                kept: vec![r"conf\a.ini".into()]
+                kept: vec![ListItem::Path(r"conf\a.ini".into())]
             }
         );
         // 只有資料夾（裡面是程式後來自己寫的檔案）：列資料夾，安裝資料夾本身用白話
         assert_eq!(
             o(uninstalled(vec![], vec![dir.join("cache"), dir.clone()])),
             UiOutcome::Uninstalled {
-                kept: vec!["cache".into(), "安裝資料夾".into()]
+                kept: vec![ListItem::Path("cache".into()), ListItem::InstallDir]
             }
         );
     }
@@ -3161,7 +3243,7 @@ mod tests {
                 kept_files: vec![],
                 kept_dirs: vec![],
             })),
-            UiOutcome::UninstallIncomplete(vec!["Foo.exe".into()])
+            UiOutcome::UninstallIncomplete(vec![ListItem::Path("Foo.exe".into())])
         );
         assert_eq!(
             o(UninstallError::Cleanup("刪不掉".into())),
@@ -3442,6 +3524,7 @@ mod tests {
             launcher: never_launch,
             cancel: Arc::new(AtomicBool::new(false)),
             main_exe: Arc::new(Mutex::new(None)),
+            log: Arc::new(Mutex::new(Vec::new())),
         };
         w.set_scope(true);
         w.use_proposed();
@@ -3562,7 +3645,8 @@ mod tests {
 
     #[test]
     fn 解除安裝的驅動結果_對應畫面() {
-        let list = vec!["a".to_string()];
+        let list = vec![ListItem::Path("a".to_string())];
+        let apps = vec!["a".to_string()];
         let e = || io::Error::other("x");
         for (result, outcome) in [
             (
@@ -3574,8 +3658,8 @@ mod tests {
                 UiOutcome::UninstallIncomplete(list.clone()),
             ),
             (
-                Ok(Finished::UninstallInUse { apps: list.clone() }),
-                UiOutcome::UninstallInUse(list.clone()),
+                Ok(Finished::UninstallInUse { apps: apps.clone() }),
+                UiOutcome::UninstallInUse(apps.clone()),
             ),
             (
                 Ok(Finished::UninstallFailed { removed: true }),

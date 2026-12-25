@@ -1,6 +1,6 @@
 # 115：寫檔程式回報的項目改由畫面翻譯
 
-- 狀態：待做
+- 狀態：完成（commit 訊息開頭為「feat(stub): 結果清單的項目改由畫面翻譯」）
 - 危險區：是。修改管道的訊息格式，以及安裝和解除安裝結果的整理
 - 建議模型：Sonnet
 - 審查：Opus
@@ -123,3 +123,7 @@ cargo test --locked -p stub -- --test-threads=1
 - 不要執行安裝檔或解除安裝程式，不要使用 runas，不要使用 `--cleanup`，不要寫入 HKLM 和 Program Files。
 - 不要 commit，也不要推送。
 - 單子沒有寫到而需要自行判斷的地方，在回報中逐項列出。
+
+## 結果
+
+`fit_finished` 也會縮短安裝結果中的程式名稱清單。`tests/uninstall_worker.rs` 只因為型別改變而調整。`ui/texts.rs` 新增的四項不在實驗 15 的 `strings.tsv` 中。

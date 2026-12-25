@@ -12,6 +12,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use super::gfx::*;
 use super::texts;
 use super::{Blocked, Cause, InstallKind, Mode, Outcome, Screen};
+use crate::item::Item;
 use ui::color::*;
 use ui::geom::*;
 use ui::i18n::Text;
@@ -629,6 +630,20 @@ impl App {
         }
     }
 
+    /// 清單項目在目前語言的文字。
+    fn item_lines(&self, items: &[Item]) -> Vec<String> {
+        items
+            .iter()
+            .map(|item| match item {
+                Item::Path(path) => path.clone(),
+                Item::InstallDir => self.tr(texts::ITEM_INSTALL_DIR).to_string(),
+                Item::StartMenuShortcut => self.tr(texts::ITEM_SHORTCUT).to_string(),
+                Item::Registry => self.tr(texts::ITEM_REGISTRY).to_string(),
+                Item::Unknown => self.tr(texts::ITEM_UNKNOWN).to_string(),
+            })
+            .collect()
+    }
+
     fn info_for(&self, outcome: &Outcome) -> Info {
         let n = &self.s.name;
         // 文字原則：標題只講結果，內文只放能幫上忙的資訊；按鈕用動詞；
@@ -667,7 +682,7 @@ impl App {
                 }
                 buttons.push(btn(self.tr(texts::CLOSE), Act::Done, false));
                 buttons.push(btn(&self.open_label(), Act::OpenApp, true));
-                self.info(Glyph::Check, title, msg, kept.clone(), buttons)
+                self.info(Glyph::Check, title, msg, self.item_lines(kept), buttons)
             }
             Outcome::InstallRolledBack(cause) => self.info(
                 Glyph::Cross,
@@ -684,7 +699,7 @@ impl App {
                 Glyph::Bang,
                 self.fail_title(),
                 self.trf(texts::MSG_INSTALL_INCOMPLETE, &[]),
-                left.clone(),
+                self.item_lines(left),
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             Outcome::AlreadyInstalled => self.blocked_info(),
@@ -717,7 +732,7 @@ impl App {
                 Glyph::Check,
                 self.title(texts::DONE_UNINSTALL, &[("n", n)], "n"),
                 self.tr(texts::MSG_UNINSTALL_KEPT).to_string(),
-                kept.clone(),
+                self.item_lines(kept),
                 vec![
                     btn(self.tr(texts::SHOW_IN_EXPLORER), Act::OpenFolder, false),
                     btn(self.tr(texts::CLOSE), Act::Done, true),
@@ -737,7 +752,7 @@ impl App {
                 Glyph::Bang,
                 self.title(texts::FAIL_UNINSTALL_PARTIAL, &[("n", n)], "n"),
                 self.trf(texts::MSG_UNINSTALL_INCOMPLETE, &[("n", n)]),
-                left.clone(),
+                self.item_lines(left),
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             // 什麼都沒動，只是要等使用者先結束程式：不是錯誤，用「資訊」的符號。
@@ -3252,7 +3267,7 @@ mod grace_tests {
         );
         let kept = vec!["a.txt".to_string(), r"sub\b.txt".to_string()];
         let i = a.info_for(&Outcome::Installed {
-            kept: kept.clone(),
+            kept: kept.iter().cloned().map(Item::Path).collect(),
             left_behind: false,
         });
         assert_eq!(i.msg, "下列檔案在安裝後有變更，已重新命名並保留：");
@@ -3296,7 +3311,7 @@ mod grace_tests {
         );
         a.s.name = "DewTest Upgrade".into();
         let i = a.info_for(&Outcome::Installed {
-            kept: vec!["a.txt".to_string()],
+            kept: vec![Item::Path("a.txt".to_string())],
             left_behind: false,
         });
         assert_eq!(i.buttons.len(), 3);
@@ -3319,7 +3334,7 @@ mod grace_tests {
         );
         let kept = vec!["a.txt".to_string()];
         let i = a.info_for(&Outcome::Installed {
-            kept: kept.clone(),
+            kept: kept.iter().cloned().map(Item::Path).collect(),
             left_behind: true,
         });
         assert_eq!(
@@ -3357,7 +3372,7 @@ mod grace_tests {
             let i = a.info_for(&Outcome::InstallRolledBack(Cause::Other));
             assert_eq!(i.title, format!("無法{verb}「Haze」"));
             assert_eq!(i.msg, "所有變更都已還原。");
-            let i = a.info_for(&Outcome::InstallIncomplete(vec!["x".into()]));
+            let i = a.info_for(&Outcome::InstallIncomplete(vec![Item::Path("x".into())]));
             assert_eq!(i.title, format!("無法{verb}「Haze」"));
             assert_eq!(i.msg, "下列項目無法移除，下次執行安裝程式時會再試一次。");
             let i = a.info_for(&Outcome::Cancelled);
@@ -4045,7 +4060,7 @@ mod grace_tests {
                 left_behind: false,
             },
             Outcome::Installed {
-                kept: vec!["a.txt".into()],
+                kept: vec![Item::Path("a.txt".into())],
                 left_behind: false,
             },
             Outcome::Installed {
@@ -4053,20 +4068,20 @@ mod grace_tests {
                 left_behind: true,
             },
             Outcome::Installed {
-                kept: vec!["a.txt".into()],
+                kept: vec![Item::Path("a.txt".into())],
                 left_behind: true,
             },
             Outcome::InstallRolledBack(Cause::DiskFull),
             Outcome::InstallRolledBack(Cause::Blocked),
             Outcome::InstallRolledBack(Cause::Other),
-            Outcome::InstallIncomplete(vec!["a.txt".into()]),
+            Outcome::InstallIncomplete(vec![Item::Path("a.txt".into())]),
             Outcome::AlreadyInstalled,
             Outcome::Cancelled,
             Outcome::Uninstalled { kept: vec![] },
             Outcome::Uninstalled {
-                kept: vec!["a.txt".into()],
+                kept: vec![Item::Path("a.txt".into())],
             },
-            Outcome::UninstallIncomplete(vec!["a.txt".into()]),
+            Outcome::UninstallIncomplete(vec![Item::Path("a.txt".into())]),
             Outcome::UninstallInUse(vec!["A".into()]),
             Outcome::UninstallInUse(vec!["A".into(), "B".into()]),
             Outcome::InstallInUse(vec!["A".into()]),
@@ -4192,6 +4207,16 @@ mod grace_tests {
         let a = app_lang(Lang::En, Mode::Install, false);
         let info = a.info_for(&Outcome::InstallNotStarted);
         assert_eq!(info.title, "“Haze” couldn’t be installed");
+    }
+
+    #[test]
+    fn 清單的固定名稱使用畫面的語言() {
+        let a = app_lang(Lang::En, Mode::Install, false);
+        let info = a.info_for(&Outcome::InstallIncomplete(vec![
+            Item::StartMenuShortcut,
+            Item::Registry,
+        ]));
+        assert_eq!(info.lines, ["Start menu shortcut", "Registry entries"]);
     }
 
     #[test]
