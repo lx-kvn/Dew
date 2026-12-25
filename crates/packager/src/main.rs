@@ -3,7 +3,7 @@
 
 //! 打包工具 `Dew.exe`：把一個程式的資料夾打包成安裝檔的畫面。
 //!
-//! 檔案拆法：`window` 是視窗和訊息迴圈，`form` 是填資料頁的欄位和規則，`view` 是狀態、版面和畫畫，`make` 是背景製作和存設定檔，`settings` 是打包工具自己的設定，`dialog` 是系統的檔案對話框。
+//! 檔案拆法：`window` 是視窗和訊息迴圈，`form` 是填資料頁的欄位和規則，`view` 是狀態、版面和畫畫，`welcome` 是歡迎頁和設定面板的版面和畫畫，`make` 是背景製作和存設定檔，`settings` 是打包工具自己的設定，`dialog` 是系統的檔案對話框。
 
 mod dialog;
 mod form;
@@ -11,9 +11,10 @@ mod make;
 mod settings;
 mod texts;
 mod view;
+mod welcome;
 mod window;
 
-use settings::Store;
+use settings::{LangChoice, Store};
 use ui::i18n::Lang;
 
 fn main() {
@@ -22,7 +23,7 @@ fn main() {
     let mut out = None;
     let mut lang = None;
     let mut settings = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             // 給截圖和手測用：不跟系統，強制深色或淺色
@@ -35,21 +36,26 @@ fn main() {
             // 給截圖和手測用、不公開：指定畫面語言
             "--lang" => lang = Some(parse_lang(args.next().as_deref())),
             // 給測試和手測用、不公開：指定設定檔的位置
-            "--settings" => settings = args.next().map(std::path::PathBuf::from),
+            // 後面沒有值時完全不讀寫設定，不可以改用使用者的設定檔
+            "--settings" => {
+                settings = Some(
+                    args.next_if(|v| !v.is_empty() && !v.starts_with("--"))
+                        .map(std::path::PathBuf::from),
+                )
+            }
             _ => {}
         }
     }
-    let store = settings.map(Store::at).or_else(Store::for_user);
+    let store = match settings {
+        Some(path) => path.map(Store::at),
+        None => Store::for_user(),
+    };
     // 介面語言：`--lang` 優先，其次是設定檔
-    let lang = lang.unwrap_or_else(|| {
-        store
-            .as_ref()
-            .map(Store::load)
-            .unwrap_or_default()
-            .language
-            .lang()
-    });
-    if let Err(e) = window::run(dark, open, out, lang, store) {
+    let choice = lang
+        .map(LangChoice::Fixed)
+        .unwrap_or_else(|| store.as_ref().map(Store::load).unwrap_or_default().language);
+    let lang = choice.lang();
+    if let Err(e) = window::run(dark, open, out, choice, store) {
         // 沒有主控台可以印，只能跳訊息框
         window::fatal(&format!(
             "{} (0x{:08X})",

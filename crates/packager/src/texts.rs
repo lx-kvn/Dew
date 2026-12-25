@@ -1,11 +1,65 @@
 //! 打包工具畫面上的文字（四種語言）。內容照任務單 117 的 `117-packager-strings.tsv`。
 
 ui::texts! {
-    PICK_FOLDER {
-        tw: "選擇資料夾",
-        cn: "选择文件夹",
-        en: "Choose Folder",
-        ja: "フォルダーを選択",
+    WELCOME_FOLDER {
+        tw: "選擇 App 資料夾",
+        cn: "选择应用文件夹",
+        en: "Choose App Folder",
+        ja: "アプリのフォルダーを選択",
+    }
+    SETTINGS {
+        tw: "設定",
+        cn: "设置",
+        en: "Settings",
+        ja: "設定",
+    }
+    RECENT {
+        tw: "最近使用",
+        cn: "最近使用",
+        en: "Recent",
+        ja: "最近使用した項目",
+    }
+    RECENT_EMPTY {
+        tw: "沒有最近使用的設定檔",
+        cn: "没有最近使用的配置文件",
+        en: "No recent configurations",
+        ja: "最近使用した設定ファイルはありません",
+    }
+    RECENT_MISSING {
+        tw: "找不到設定檔「{p}」。已從清單移除。",
+        cn: "找不到配置文件“{p}”。已从列表中移除。",
+        en: "The configuration file “{p}” wasn’t found. It was removed from the list.",
+        ja: "設定ファイル「{p}」が見つかりません。一覧から削除しました。",
+    }
+    WELCOME_DROP_HINT {
+        tw: "也可以將 App 的資料夾或 .dew.json 設定檔拖到此視窗。",
+        cn: "也可以将应用的文件夹或 .dew.json 配置文件拖到此窗口。",
+        en: "You can also drag an app folder or a .dew.json file to this window.",
+        ja: "アプリのフォルダーや .dew.json ファイルをこのウィンドウにドラッグすることもできます。",
+    }
+    LANGUAGE {
+        tw: "語言",
+        cn: "语言",
+        en: "Language",
+        ja: "言語",
+    }
+    LANG_SYSTEM {
+        tw: "跟隨系統",
+        cn: "跟随系统",
+        en: "Use system language",
+        ja: "システムに合わせる",
+    }
+    DONE {
+        tw: "完成",
+        cn: "完成",
+        en: "Done",
+        ja: "完了",
+    }
+    SETTINGS_SAVE_FAILED {
+        tw: "無法儲存設定。",
+        cn: "无法保存设置。",
+        en: "The settings couldn’t be saved.",
+        ja: "設定を保存できませんでした。",
     }
     PICK_CONFIG {
         tw: "開啟設定檔",
@@ -120,18 +174,6 @@ ui::texts! {
         cn: "安装到“{p}”",
         en: "Installs to “{p}”",
         ja: "インストール先: 「{p}」",
-    }
-    DROP_TITLE {
-        tw: "將 App 的資料夾拖到這裡",
-        cn: "将应用的文件夹拖到此处",
-        en: "Drag your app’s folder here",
-        ja: "アプリのフォルダーをここにドラッグ",
-    }
-    DROP_SUB {
-        tw: "也可以拖入之前儲存的 .dew.json 設定檔",
-        cn: "也可以拖入之前保存的 .dew.json 配置文件",
-        en: "You can also drag in a saved .dew.json configuration file",
-        ja: "保存済みの .dew.json 設定ファイルもドラッグできます",
     }
     DROP_REJECTED {
         tw: "請拖入資料夾或 .dew.json 設定檔。",

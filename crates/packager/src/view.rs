@@ -22,7 +22,9 @@ use windows_numerics::Vector2;
 
 use crate::form::{Form, id_error_text};
 use crate::make::Built;
+use crate::settings::{LangChoice, Recent};
 use crate::texts;
+use crate::welcome::{self, RecentItem, Welcome};
 
 /// 視窗內容的大小（DIP），照實驗 07。
 pub const W: f32 = 560.0;
@@ -43,6 +45,16 @@ pub enum Hit {
     PickFolder,
     /// 開啟之前存的設定檔（`.dew.json`）
     PickConfig,
+    /// 歡迎頁的「設定」
+    Settings,
+    /// 最近使用清單的第幾列
+    Recent(usize),
+    /// 設定面板的語言下拉
+    Language,
+    /// 設定面板的「完成」
+    Done,
+    /// 設定面板以外的地方
+    Backdrop,
     /// 「套用圓角」開關
     Round,
     /// 選擇圖示（選 PNG）
@@ -79,7 +91,7 @@ impl Hit {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
-    /// 還沒選東西，等使用者拖進來
+    /// 歡迎頁：還沒選東西
     Empty,
     /// 背景在掃描
     Loading,
@@ -150,28 +162,17 @@ pub const BTN_GAP: f32 = 12.0;
 pub const BTN_MIN_W: f32 = 140.0;
 
 /// 按鈕上的字，版面算寬度和畫的時候都用同一份。
-pub const LABEL_PICK_FOLDER: Text = texts::PICK_FOLDER;
-pub const LABEL_PICK_CONFIG: Text = texts::PICK_CONFIG;
 pub const LABEL_AGAIN: Text = texts::AGAIN;
 pub const LABEL_REVEAL: Text = texts::REVEAL;
 pub const LABEL_BACK: Text = texts::BACK;
 
-/// 虛線框（也是整個內容區）。
+/// 讀取中頁的框（也是整個內容區）。
 pub fn zone() -> D2D_RECT_F {
     rect(32.0, 32.0, W - 32.0, H - 56.0)
 }
 
 pub fn title_rect() -> D2D_RECT_F {
     rect(48.0, 160.0, W - 48.0, 186.0)
-}
-
-pub fn sub_rect() -> D2D_RECT_F {
-    rect(48.0, 192.0, W - 48.0, 212.0)
-}
-
-/// 錯誤訊息，在虛線框下面，最多兩行。
-pub fn error_rect() -> D2D_RECT_F {
-    rect(32.0, 412.0, W - 32.0, 452.0)
 }
 
 /// 四個打字欄位：標籤和標籤的 y（框在標籤下面 20 DIP）。順序是名稱、版本、發行者、可讀 ID。
@@ -350,14 +351,6 @@ fn button_pair(y: f32, labels: [&str; 2]) -> (D2D_RECT_F, D2D_RECT_F) {
     )
 }
 
-/// 空白頁的兩個按鈕：（次要「開啟設定檔」在左、主要「選擇資料夾」在右）。
-pub fn empty_buttons(lang: Lang) -> (D2D_RECT_F, D2D_RECT_F) {
-    button_pair(
-        240.0,
-        [LABEL_PICK_CONFIG.get(lang), LABEL_PICK_FOLDER.get(lang)],
-    )
-}
-
 /// 製作中頁：圖示 96 → 16 → 標題 → 24 → 進度條 → 8 → 小字 → 8 → 關閉提示（位置先留好）。
 pub struct WorkLayout {
     pub icon: D2D_RECT_F,
@@ -497,10 +490,8 @@ fn layout_with(
     lang: Lang,
 ) -> Vec<(Hit, D2D_RECT_F)> {
     match page {
-        Page::Empty => {
-            let (config, folder) = empty_buttons(lang);
-            vec![(Hit::PickConfig, config), (Hit::PickFolder, folder)]
-        }
+        // 清單和面板跟著狀態變，`App::layout` 另外處理
+        Page::Empty => welcome::layout(0, false, lang),
         Page::Loading | Page::Working => Vec::new(),
         Page::Form => {
             let dy = form_dy(adv_open);
@@ -549,6 +540,8 @@ pub const DONE_POP_END: f32 = 0.8;
 /// 完成頁的勾：圓直徑，圓心離圖示右下角往內多遠。
 const BADGE_D: f32 = 28.0;
 const BADGE_INSET: f32 = 6.0;
+/// 設定面板淡入淡出多久（秒）。
+const PANEL_FADE: f32 = 0.15;
 /// 「進階」展開、收起的彈簧（不做高度動畫）。
 const ADV_RESPONSE: f32 = 0.25;
 const ADV_DAMPING: f32 = 1.0;
@@ -711,6 +704,18 @@ pub struct App {
     done_t: Option<f32>,
     /// 失敗頁的訊息
     fail: Option<String>,
+    /// 歡迎頁的最近使用清單
+    pub recent: Vec<RecentItem>,
+    /// 清單或圖示換了就加一，畫圖的人看這個決定要不要重做圖
+    pub recent_version: u64,
+    /// 目前選擇的語言
+    pub lang_choice: LangChoice,
+    /// 設定面板開著嗎。關閉時立刻是 `false`，面板另外淡出。
+    pub settings_open: bool,
+    /// 設定面板的透明度
+    panel: f32,
+    /// 語言選擇沒有存成功
+    pub save_failed: bool,
 }
 
 /// 畫一個開關需要的東西。三個開關共用 [`App::draw_switch`]。
@@ -773,12 +778,18 @@ impl App {
             built: None,
             done_t: None,
             fail: None,
+            recent: Vec::new(),
+            recent_version: 0,
+            lang_choice: LangChoice::System,
+            settings_open: false,
+            panel: 0.0,
+            save_failed: false,
         }
     }
 
-    /// 可不可以接新的拖放或選資料夾（只有空白頁和填資料頁收）。
+    /// 可不可以接新的拖放或選資料夾（只有歡迎頁和填資料頁收，設定面板開著時不收）。
     pub fn accepts_input(&self) -> bool {
-        matches!(self.page, Page::Empty | Page::Form)
+        matches!(self.page, Page::Empty | Page::Form) && !self.settings_open
     }
 
     /// 這個按鈕現在能不能按。
@@ -790,12 +801,16 @@ impl App {
                 .as_ref()
                 .is_some_and(|f| f.icon != IconSource::FromMainExe),
             Hit::MainExe => self.source.as_ref().is_some_and(|s| !s.exes.is_empty()),
+            Hit::Recent(i) => i < self.recent.len(),
             _ => true,
         }
     }
 
     /// 這一頁現在可以點的東西和位置（完成頁有沒有提醒會影響位置）。
     pub fn layout(&self) -> Vec<(Hit, D2D_RECT_F)> {
+        if self.page == Page::Empty {
+            return welcome::layout(self.recent.len(), self.settings_open, self.lang);
+        }
         let (note, msg) = self.text_lines();
         layout_with(self.page, note, msg, self.adv_open, self.lang)
     }
@@ -815,7 +830,13 @@ impl App {
                 .collect::<Vec<_>>()
         };
         match self.page {
-            Page::Empty => btns(&[Hit::PickConfig, Hit::PickFolder]),
+            Page::Empty if self.settings_open => btns(&[Hit::Language, Hit::Done]),
+            Page::Empty => {
+                let mut v = btns(&[Hit::PickFolder, Hit::PickConfig, Hit::Settings]);
+                let rows = self.recent.len().min(welcome::MAX_ROWS);
+                v.extend((0..rows).map(|i| Stop::Btn(Hit::Recent(i))));
+                v
+            }
             Page::Form => {
                 let mut v: Vec<Stop> = (0..FIELDS.len()).map(Stop::Edit).collect();
                 if self.adv_open {
@@ -834,7 +855,125 @@ impl App {
         }
     }
 
+    /// Tab（`back` 是 Shift+Tab）要移到哪裡。`cur` 是現在的焦點。
+    pub fn next_stop(&self, cur: Option<Stop>, back: bool) -> Option<Stop> {
+        let stops = self.tab_stops();
+        let n = stops.len();
+        if n == 0 {
+            return None;
+        }
+        let next = match stops.iter().position(|s| Some(*s) == cur) {
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None if back => n - 1,
+            None => 0,
+        };
+        Some(stops[next])
+    }
+
+    /// 上、下方向鍵在最近使用清單中移動，到頭尾就停住。回傳有沒有處理。
+    pub fn arrow(&mut self, up: bool) -> bool {
+        let rows = self.recent.len().min(welcome::MAX_ROWS);
+        let Some(Hit::Recent(i)) = self.kfocus else {
+            return false;
+        };
+        if self.page != Page::Empty || self.settings_open || rows == 0 {
+            return false;
+        }
+        let next = if up { i.saturating_sub(1) } else { i + 1 };
+        self.kfocus = Some(Hit::Recent(next.min(rows - 1)));
+        true
+    }
+
+    // ---------- 歡迎頁 ----------
+
+    /// 換掉最近使用清單。路徑相同的項目沿用已經讀到的圖示，畫面不會閃。
+    pub fn set_recent(&mut self, list: Vec<Recent>) {
+        let old = std::mem::take(&mut self.recent);
+        self.recent = list
+            .into_iter()
+            .map(|r| RecentItem {
+                icon: old
+                    .iter()
+                    .find(|o| o.path == r.path)
+                    .and_then(|o| o.icon.clone()),
+                path: r.path,
+                name: r.name,
+            })
+            .collect();
+        self.recent_changed();
+    }
+
+    /// 把一個項目從清單移除。
+    pub fn forget_recent(&mut self, path: &Path) {
+        self.recent.retain(|r| r.path != path);
+        self.recent_changed();
+    }
+
+    fn recent_changed(&mut self) {
+        self.recent_version += 1;
+        // 滑鼠下面的列可能換了一個項目
+        self.hover = None;
+        self.pressed = None;
+        if let Some(Hit::Recent(i)) = self.kfocus
+            && i >= self.recent.len()
+        {
+            self.kfocus = None;
+        }
+    }
+
+    /// 背景讀好了一個設定檔的圖示。已經不在清單裡的就丟掉。
+    pub fn set_recent_icon(&mut self, path: &Path, icon: Option<Vec<u8>>) {
+        if let Some(item) = self.recent.iter_mut().find(|r| r.path == path) {
+            item.icon = icon;
+            self.recent_version += 1;
+        }
+    }
+
+    pub fn open_settings(&mut self) {
+        if self.page != Page::Empty {
+            return;
+        }
+        self.settings_open = true;
+        self.save_failed = false;
+        self.hover = None;
+        self.pressed = None;
+        // 用鍵盤打開的，焦點移進面板
+        self.kfocus = self.kfocus.map(|_| Hit::Language);
+        self.kick_panel();
+    }
+
+    /// 關閉設定面板。用鍵盤操作時焦點回到「設定」。
+    pub fn close_settings(&mut self, by_keyboard: bool) {
+        if !self.settings_open {
+            return;
+        }
+        self.settings_open = false;
+        self.hover = None;
+        self.pressed = None;
+        self.kfocus = (by_keyboard || self.kfocus.is_some()).then_some(Hit::Settings);
+        self.kick_panel();
+    }
+
+    fn kick_panel(&mut self) {
+        self.kick();
+        if self.reduced {
+            self.panel = if self.settings_open { 1.0 } else { 0.0 };
+        }
+    }
+
+    /// 換介面語言。舊的錯誤訊息是舊的語言，清掉。
+    pub fn set_language(&mut self, choice: LangChoice) {
+        self.lang_choice = choice;
+        self.lang = choice.lang();
+        self.error = None;
+        self.save_failed = false;
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        if self.page == Page::Empty && self.settings_open && !inside(&welcome::panel_rect(), x, y) {
+            return Some(Hit::Backdrop);
+        }
         self.layout()
             .into_iter()
             .find(|(h, r)| self.enabled(*h) && inside(r, x, y))
@@ -909,6 +1048,8 @@ impl App {
         self.pressed = None;
         self.kfocus = None;
         self.lift = Spring::new(0.0, 0.15, 1.0);
+        self.settings_open = false;
+        self.panel = 0.0;
         // 動畫還在播就換頁：直接停
         self.done_t = None;
         self.adv_t = None;
@@ -1210,6 +1351,16 @@ impl App {
                 moving = true;
             }
         }
+        let panel_target = if self.settings_open { 1.0 } else { 0.0 };
+        if self.panel != panel_target {
+            let step = if self.reduced { 1.0 } else { dt / PANEL_FADE };
+            self.panel = if self.settings_open {
+                (self.panel + step).min(1.0)
+            } else {
+                (self.panel - step).max(0.0)
+            };
+            moving |= self.panel != panel_target;
+        }
         if self.page == Page::Done
             && let Some(t) = self.done_t
         {
@@ -1358,6 +1509,7 @@ impl App {
     /// 現在這一頁的主要按鈕（按 Enter 等於按它）。
     pub fn primary(&self) -> Option<Hit> {
         match self.page {
+            Page::Empty if self.settings_open => Some(Hit::Done),
             Page::Empty => Some(Hit::PickFolder),
             Page::Form => Some(Hit::Make),
             Page::Done => Some(Hit::Reveal),
@@ -1526,28 +1678,19 @@ impl App {
         unsafe {
             rt.Clear(Some(&t.bg));
             match self.page {
-                Page::Empty => {
-                    let z = rounded(zone(), 12.0);
-                    rt.FillRoundedRectangle(&z, color(alpha(t.box_bg, 0.6)));
-                    rt.DrawRoundedRectangle(&z, color(alpha(t.sub, 0.6)), 1.5, &g.dash);
-                    draw_text(
-                        texts::DROP_TITLE.get(self.lang),
-                        &fonts.title,
-                        title_rect(),
-                        t.text,
-                    );
-                    draw_text(
-                        texts::DROP_SUB.get(self.lang),
-                        &fonts.body,
-                        sub_rect(),
-                        t.sub,
-                    );
-                    button(Hit::PickConfig, LABEL_PICK_CONFIG.get(self.lang), false);
-                    button(Hit::PickFolder, LABEL_PICK_FOLDER.get(self.lang), true);
-                    if let Some(e) = &self.error {
-                        draw_text(e, &fonts.error, error_rect(), t.danger_text);
-                    }
+                Page::Empty => Welcome {
+                    theme: t,
+                    lang: self.lang,
+                    recent: &self.recent,
+                    error: self.error.as_deref(),
+                    hover: self.hover,
+                    pressed: self.pressed,
+                    kfocus: self.kfocus,
+                    choice: self.lang_choice,
+                    panel: self.panel,
+                    save_failed: self.save_failed,
                 }
+                .draw(g, fonts),
                 Page::Loading => {
                     let z = rounded(zone(), 12.0);
                     rt.FillRoundedRectangle(&z, color(alpha(t.box_bg, 0.6)));
@@ -2171,12 +2314,18 @@ fn rgb_white() -> D2D1_COLOR_F {
 pub struct Gfx {
     pub rt: ID2D1HwndRenderTarget,
     pub brush: ID2D1SolidColorBrush,
-    pub dash: ID2D1StrokeStyle,
     /// 兩端、轉角都圓的線（完成頁的勾、失敗頁的叉）
     pub round: ID2D1StrokeStyle,
     /// 圖示預覽，跟著 `App::preview_version` 重做；`icon_ver` 是做這張時的版本
     pub icon: Option<ID2D1Bitmap>,
     pub icon_ver: Option<u64>,
+    /// 歡迎頁的 Dew 圖示
+    pub logo: Option<ID2D1Bitmap>,
+    /// Windows 一般的應用程式圖示，清單的圖示還沒讀到時使用
+    pub stock: Option<ID2D1Bitmap>,
+    /// 清單各列的圖示，跟著 `App::recent_version` 重做
+    pub recent: Vec<Option<ID2D1Bitmap>>,
+    pub recent_ver: Option<u64>,
 }
 
 pub struct Fonts {
@@ -2325,29 +2474,28 @@ mod tests {
     }
 
     #[test]
-    fn 空白頁的按鈕在視窗內且在框內() {
-        let window = rect(0.0, 0.0, W, H);
+    fn 歡迎頁的按鈕在視窗內且在左欄() {
         let btns = layout(Page::Empty);
-        assert_eq!(btns.len(), 2);
-        for (_, r) in &btns {
-            assert!(r.left >= window.left && r.right <= window.right);
-            assert!(r.top >= window.top && r.bottom <= window.bottom);
-            let z = zone();
-            assert!(r.left >= z.left && r.right <= z.right);
-            assert!(r.top >= z.top && r.bottom <= z.bottom);
+        assert_eq!(btns.len(), 3);
+        for (hit, r) in &btns {
+            assert!(in_window(r), "{hit:?}");
+            assert!(r.left >= 0.0 && r.right <= welcome::SIDE_W, "{hit:?}");
         }
     }
 
     #[test]
-    fn 空白頁的按鈕不壓到字和錯誤訊息() {
-        for (_, r) in layout(Page::Empty) {
-            assert!(!overlap(&r, &title_rect()));
-            assert!(!overlap(&r, &sub_rect()));
-            assert!(!overlap(&r, &error_rect()));
+    fn 歡迎頁的按鈕不壓到字和錯誤訊息() {
+        for (hit, r) in layout(Page::Empty) {
+            for other in [
+                welcome::logo_rect(),
+                welcome::name_rect(),
+                welcome::hint_rect(),
+                welcome::error_rect(),
+            ] {
+                assert!(!overlap(&r, &other), "{hit:?}");
+            }
         }
-        // 錯誤訊息在框外面、視窗裡面
-        assert!(!overlap(&error_rect(), &zone()));
-        assert!(error_rect().bottom <= H);
+        assert!(welcome::error_rect().bottom <= H);
     }
 
     #[test]
@@ -2638,13 +2786,14 @@ mod tests {
     }
 
     #[test]
-    fn 空白頁兩個按鈕等寬且主要在右邊() {
-        let (config, folder) = empty_buttons(Lang::ZhTw);
+    fn 歡迎頁兩個按鈕等寬且主要在上面() {
+        let (folder, config) = (welcome::folder_rect(), welcome::config_rect());
         assert_eq!(width(&config), width(&folder));
-        assert_eq!(folder.left - config.right, BTN_GAP);
+        assert_eq!((width(&folder), folder.bottom - folder.top), (186.0, BTN_H));
+        assert!(folder.bottom < config.top);
         let hits = layout(Page::Empty);
-        assert_eq!(hits.len(), 2);
-        assert_eq!(hits[1].0, Hit::PickFolder);
+        assert_eq!(hits[0].0, Hit::PickFolder);
+        assert_eq!(new_app().primary(), Some(Hit::PickFolder));
     }
 
     #[test]
@@ -2760,7 +2909,11 @@ mod tests {
         app.page = Page::Empty;
         assert_eq!(
             app.tab_stops(),
-            vec![Stop::Btn(Hit::PickConfig), Stop::Btn(Hit::PickFolder)]
+            vec![
+                Stop::Btn(Hit::PickFolder),
+                Stop::Btn(Hit::PickConfig),
+                Stop::Btn(Hit::Settings),
+            ]
         );
         app.page = Page::Working;
         assert!(app.tab_stops().is_empty());
@@ -3442,8 +3595,9 @@ mod tests {
             for page in PAGES {
                 for (hit, r) in layout_with(page, 0, 1, false, lang) {
                     let label = match hit {
-                        Hit::PickConfig => LABEL_PICK_CONFIG,
-                        Hit::PickFolder => LABEL_PICK_FOLDER,
+                        Hit::PickConfig => texts::PICK_CONFIG,
+                        Hit::PickFolder => texts::WELCOME_FOLDER,
+                        Hit::Settings => texts::SETTINGS,
                         Hit::IconPng => texts::PICK_ICON,
                         Hit::IconExe => texts::USE_EXE_ICON,
                         Hit::Reset => texts::RESET,
@@ -3546,5 +3700,317 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    fn recent_list(n: usize) -> Vec<Recent> {
+        (0..n)
+            .map(|i| Recent {
+                path: PathBuf::from(format!("C:\\範例\\專案{i}\\App{i}.dew.json")),
+                name: format!("App {i}"),
+            })
+            .collect()
+    }
+
+    /// 歡迎頁上有 `n` 筆最近使用的 App。
+    fn welcome_app(n: usize) -> App {
+        let mut app = new_app();
+        app.set_recent(recent_list(n));
+        app
+    }
+
+    fn center(r: &D2D_RECT_F) -> (f32, f32) {
+        ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0)
+    }
+
+    #[test]
+    fn 歡迎頁的項目在視窗內且不重疊() {
+        for lang in Lang::ALL {
+            for n in [0, 1, 6] {
+                let mut items = vec![
+                    ("圖示".to_string(), welcome::logo_rect()),
+                    ("名稱".to_string(), welcome::name_rect()),
+                    ("標籤".to_string(), welcome::recent_label_rect()),
+                    ("說明".to_string(), welcome::hint_rect()),
+                ];
+                items.extend(
+                    welcome::layout(n, false, lang)
+                        .into_iter()
+                        .map(|(h, r)| (format!("{h:?}"), r)),
+                );
+                if n == 0 {
+                    items.push(("空清單".to_string(), welcome::list_rect()));
+                }
+                let items: Vec<(&str, D2D_RECT_F)> =
+                    items.iter().map(|(n, r)| (n.as_str(), *r)).collect();
+                check_block(&format!("歡迎頁 {lang:?} {n}"), &items);
+            }
+            let panel = welcome::panel_rect();
+            let items = [
+                ("標題", welcome::panel_title_rect()),
+                ("語言", welcome::language_label_rect()),
+                ("下拉", welcome::language_rect()),
+                ("儲存失敗", welcome::save_failed_rect()),
+                ("完成", welcome::done_rect(lang)),
+            ];
+            check_block("設定面板", &items);
+            for (name, r) in items {
+                assert!(
+                    r.left >= panel.left
+                        && r.right <= panel.right
+                        && r.top >= panel.top
+                        && r.bottom <= panel.bottom,
+                    "{lang:?} {name} 超出面板"
+                );
+            }
+        }
+        assert_eq!(welcome::row_rect(5).bottom, 360.0);
+    }
+
+    #[test]
+    fn 歡迎頁的文字放得下() {
+        let dw = factory();
+        let mut bad = Vec::new();
+        for lang in Lang::ALL {
+            let fonts = Fonts::new(&dw, lang).unwrap();
+            let w = |r: D2D_RECT_F| width(&r);
+            let dropdown = w(welcome::language_rect()) - 42.0;
+            let mut items = vec![
+                (
+                    texts::WELCOME_FOLDER.get(lang),
+                    &fonts.button,
+                    w(welcome::folder_rect()) - 16.0,
+                ),
+                (
+                    texts::PICK_CONFIG.get(lang),
+                    &fonts.button,
+                    w(welcome::config_rect()) - 16.0,
+                ),
+                (
+                    texts::SETTINGS.get(lang),
+                    &fonts.button,
+                    w(welcome::settings_rect()) - 16.0,
+                ),
+                (
+                    texts::RECENT.get(lang),
+                    &fonts.label,
+                    w(welcome::recent_label_rect()),
+                ),
+                (
+                    texts::RECENT_EMPTY.get(lang),
+                    &fonts.body,
+                    w(welcome::list_rect()),
+                ),
+                (
+                    texts::SETTINGS.get(lang),
+                    &fonts.title,
+                    w(welcome::panel_title_rect()),
+                ),
+                (
+                    texts::LANGUAGE.get(lang),
+                    &fonts.field,
+                    w(welcome::language_label_rect()),
+                ),
+                (
+                    texts::DONE.get(lang),
+                    &fonts.button,
+                    w(welcome::done_rect(lang)) - 16.0,
+                ),
+                (
+                    texts::SETTINGS_SAVE_FAILED.get(lang),
+                    &fonts.label,
+                    w(welcome::save_failed_rect()),
+                ),
+            ];
+            for choice in welcome::LANG_CHOICES {
+                items.push((welcome::choice_label(choice, lang), &fonts.field, dropdown));
+            }
+            for (s, format, room) in items {
+                let need = text::measure(&dw, s, format, 10_000.0).0;
+                if need > room {
+                    bad.push(format!("{lang:?} {s}：需要 {need}，只有 {room}"));
+                }
+            }
+            let r = welcome::hint_rect();
+            let (_, one) = text::measure(&dw, "Ag字", &fonts.hint, width(&r));
+            for s in [
+                texts::WELCOME_DROP_HINT.get(lang).to_string(),
+                texts::RECENT_MISSING.fill(lang, &[("p", "Haze.dew.json")]),
+            ] {
+                let h = text::measure(&dw, &s, &fonts.hint, width(&r)).1;
+                if h > one * 2.0 + 0.5 || h > r.bottom - r.top {
+                    bad.push(format!("{lang:?} {s}：高 {h}（一行 {one}）"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
+    fn 點選清單回傳對應的項目() {
+        let mut app = welcome_app(6);
+        for i in 0..6 {
+            let (x, y) = center(&welcome::row_rect(i));
+            app.mouse_down(x, y);
+            assert_eq!(app.mouse_up(x, y), Some(Hit::Recent(i)));
+        }
+        let first = welcome::row_rect(0);
+        let last = welcome::row_rect(5);
+        for (x, y) in [
+            (300.0, first.top - 1.0),
+            (300.0, last.bottom + 1.0),
+            (first.left - 1.0, first.top + 1.0),
+            (first.right + 1.0, first.top + 1.0),
+        ] {
+            assert_eq!(app.hit(x, y), None, "{x} {y}");
+        }
+        // 只有兩筆時，第三列的位置點不到東西
+        let app = welcome_app(2);
+        let (x, y) = center(&welcome::row_rect(2));
+        assert_eq!(app.hit(x, y), None);
+    }
+
+    #[test]
+    fn 面板開啟時後面的按鈕沒有反應() {
+        let mut app = welcome_app(6);
+        let behind = app.layout();
+        app.open_settings();
+        assert!(!app.accepts_input());
+        for (hit, r) in behind {
+            let (x, y) = center(&r);
+            assert_ne!(app.hit(x, y), Some(hit), "{hit:?}");
+        }
+        app.close_settings(false);
+        assert!(app.accepts_input());
+    }
+
+    #[test]
+    fn 面板以外的地方會關閉面板() {
+        let mut app = welcome_app(0);
+        app.open_settings();
+        let p = welcome::panel_rect();
+        // 面板內的空白處
+        assert_eq!(app.hit(p.left + 4.0, p.top + 4.0), None);
+        for (x, y) in [(1.0, 1.0), (p.right + 1.0, p.top), (300.0, p.bottom + 1.0)] {
+            app.mouse_down(x, y);
+            assert_eq!(app.mouse_up(x, y), Some(Hit::Backdrop), "{x} {y}");
+        }
+        // 在面板裡按下、外面放開不算
+        let (x, y) = center(&welcome::language_rect());
+        app.mouse_down(x, y);
+        assert_eq!(app.mouse_up(1.0, 1.0), None);
+        app.close_settings(false);
+        assert_eq!(app.hit(1.0, 1.0), None);
+    }
+
+    #[test]
+    fn 鍵盤順序() {
+        let mut app = welcome_app(2);
+        let order = [
+            Stop::Btn(Hit::PickFolder),
+            Stop::Btn(Hit::PickConfig),
+            Stop::Btn(Hit::Settings),
+            Stop::Btn(Hit::Recent(0)),
+            Stop::Btn(Hit::Recent(1)),
+        ];
+        assert_eq!(app.tab_stops(), order);
+        let mut cur = None;
+        for want in order.into_iter().chain([order[0]]) {
+            cur = app.next_stop(cur, false);
+            assert_eq!(cur, Some(want));
+        }
+        assert_eq!(app.next_stop(cur, true), Some(order[4]));
+        assert_eq!(app.next_stop(None, true), Some(order[4]));
+
+        // 方向鍵只在清單中移動，到頭尾停住
+        app.kfocus = Some(Hit::Settings);
+        assert!(!app.arrow(false));
+        app.kfocus = Some(Hit::Recent(0));
+        assert!(app.arrow(false));
+        assert_eq!(app.kfocus, Some(Hit::Recent(1)));
+        assert!(app.arrow(false));
+        assert_eq!(app.kfocus, Some(Hit::Recent(1)));
+        assert!(app.arrow(true));
+        assert!(app.arrow(true));
+        assert_eq!(app.kfocus, Some(Hit::Recent(0)));
+
+        // 面板開啟時只有語言欄位和「完成」
+        app.kfocus = Some(Hit::Settings);
+        app.open_settings();
+        assert_eq!(app.kfocus, Some(Hit::Language));
+        assert_eq!(
+            app.tab_stops(),
+            [Stop::Btn(Hit::Language), Stop::Btn(Hit::Done)]
+        );
+        assert_eq!(app.primary(), Some(Hit::Done));
+        app.close_settings(true);
+        assert_eq!(app.kfocus, Some(Hit::Settings), "焦點回到「設定」");
+        // 用滑鼠打開和關閉時不畫焦點框
+        app.kfocus = None;
+        app.open_settings();
+        app.close_settings(false);
+        assert_eq!(app.kfocus, None);
+    }
+
+    #[test]
+    fn 更換語言後清除舊的錯誤() {
+        let mut app = welcome_app(0);
+        app.reject("舊的錯誤");
+        app.open_settings();
+        app.save_failed = true;
+        app.set_language(LangChoice::Fixed(Lang::Ja));
+        assert_eq!(app.lang, Lang::Ja);
+        assert_eq!(app.lang_choice, LangChoice::Fixed(Lang::Ja));
+        assert_eq!(app.error, None);
+        assert!(!app.save_failed);
+        assert!(app.settings_open, "面板留著");
+    }
+
+    #[test]
+    fn 設定檔的位置只顯示上層資料夾和檔名() {
+        for (path, want) in [
+            ("C:\\a\\b\\專案\\Haze.dew.json", "專案\\Haze.dew.json"),
+            ("C:\\Haze.dew.json", "C:\\Haze.dew.json"),
+            (
+                "\\\\server\\share\\Haze.dew.json",
+                "\\\\server\\share\\Haze.dew.json",
+            ),
+            ("Haze.dew.json", "Haze.dew.json"),
+        ] {
+            assert_eq!(welcome::location(Path::new(path)), want, "{path}");
+        }
+    }
+
+    #[test]
+    fn 面板淡入淡出() {
+        let mut app = welcome_app(0);
+        let t0 = Instant::now();
+        app.open_settings();
+        assert!(app.animating());
+        app.step_dt(PANEL_FADE / 3.0, t0);
+        assert!(app.panel > 0.0 && app.panel < 1.0);
+        app.step_dt(PANEL_FADE, t0);
+        assert_eq!(app.panel, 1.0);
+        app.close_settings(false);
+        app.step_dt(PANEL_FADE, t0);
+        assert_eq!(app.panel, 0.0);
+        // 減少動態時直接切換
+        app.read_reduced = || true;
+        app.open_settings();
+        assert_eq!(app.panel, 1.0);
+        app.close_settings(false);
+        assert_eq!(app.panel, 0.0);
+    }
+
+    #[test]
+    fn 清單換掉時沿用圖示() {
+        let mut app = welcome_app(2);
+        let path = app.recent[1].path.clone();
+        app.set_recent_icon(&path, Some(vec![1]));
+        app.kfocus = Some(Hit::Recent(1));
+        app.set_recent(recent_list(2));
+        assert_eq!(app.recent[1].icon, Some(vec![1]));
+        app.forget_recent(&path);
+        assert_eq!(app.recent.len(), 1);
+        assert_eq!(app.kfocus, None, "焦點指到的列不在了");
     }
 }

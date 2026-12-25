@@ -28,12 +28,13 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 
 use crate::dialog;
 use crate::make;
-use crate::settings::Store;
+use crate::settings::{LangChoice, Store};
 use crate::texts;
 use crate::view::{
     App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop, W,
     adv_edit_rect, edit_rect, field_box, form_height,
 };
+use crate::welcome;
 use ui::color::{DARK, LIGHT};
 use ui::i18n::Lang;
 use ui::image;
@@ -48,6 +49,8 @@ const WM_ICON: u32 = WM_APP + 2;
 const WM_PROGRESS: u32 = WM_APP + 3;
 /// 背景做完了，結果放在 [`BUILT_INBOX`]。
 const WM_BUILT: u32 = WM_APP + 4;
+/// 背景讀好了最近使用清單的一個圖示，結果放在 [`RECENT_INBOX`]。
+const WM_RECENT_ICON: u32 = WM_APP + 5;
 /// 動畫中一格從開始算起，最多花多久處理訊息（ms）。照空殼的做法：剩下的留到下一格。
 const MSG_BUDGET_MS: f64 = 2.5;
 /// 打字欄位的控制項 ID 從這個開始（名稱、版本、發行者、可讀 ID、撞名時的名稱）。
@@ -70,13 +73,19 @@ static PROG_DONE: AtomicU64 = AtomicU64::new(0);
 static PROG_TOTAL: AtomicU64 = AtomicU64::new(0);
 /// 製作的結果。一次只會有一個製作，所以最多一份。
 static BUILT_INBOX: Mutex<Option<MakeResult>> = Mutex::new(None);
+/// 最近使用清單的圖示：第幾次讀的、設定檔、PNG（讀不到是 `None`）。
+type RecentIcon = (u64, PathBuf, Option<Vec<u8>>);
+static RECENT_INBOX: Mutex<Vec<RecentIcon>> = Mutex::new(Vec::new());
+/// 清單每重新讀一次圖示就加一，舊的比較慢回來時丟掉。
+static RECENT_GEN: AtomicU64 = AtomicU64::new(0);
 
 // ---------- 共用資源 ----------
 
 struct Res {
     d2d: ID2D1Factory,
     fonts: Fonts,
-    dash: ID2D1StrokeStyle,
+    /// 換語言時重建字型用
+    dw: IDWriteFactory,
     round: ID2D1StrokeStyle,
     gfx: Option<Gfx>,
     wic: IWICImagingFactory,
@@ -132,6 +141,121 @@ fn remember(store: Option<&Store>, path: &Path, name: &str) {
     let _ = store.update(|s| s.remember(&path, name));
 }
 
+// ---------- 最近使用 ----------
+
+/// 重新讀取最近使用的清單，圖示在背景讀。
+fn refresh_recent(hwnd: HWND) {
+    let Some(store) = with_res(|r| r.store.clone()).flatten() else {
+        return;
+    };
+    let list = store.load().recent;
+    let paths: Vec<PathBuf> = list.iter().map(|r| r.path.clone()).collect();
+    with_app(|a| a.set_recent(list));
+    let generation = RECENT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let hwnd_raw = hwnd.0 as usize;
+    for path in paths {
+        // 一個一個執行緒，讀得慢的位置不會擋住其他項目
+        std::thread::spawn(move || {
+            let icon = recent_icon(&path);
+            if let Ok(mut slot) = RECENT_INBOX.lock() {
+                slot.push((generation, path, icon));
+            }
+            // SAFETY: 視窗已經關掉的話 PostMessage 只會失敗，不會出事
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(hwnd_raw as _)),
+                    WM_RECENT_ICON,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+}
+
+/// 這個設定檔做出來的安裝檔會用的圖示。
+fn recent_icon(config: &Path) -> Option<Vec<u8>> {
+    let cfg = builder::BuildConfig::load(config).ok()?;
+    builder::icon_png(&cfg.source, &cfg.main_exe, &cfg.icon, cfg.round_icon)
+        .ok()
+        .flatten()
+}
+
+/// 設定檔是不是已經不存在。磁碟機或網路位置連不上時不算，因為可能只是暫時無法存取。
+fn is_gone(path: &Path) -> bool {
+    let Err(e) = std::fs::metadata(path) else {
+        return false;
+    };
+    // 2 是找不到檔案，3 是找不到路徑
+    matches!(e.raw_os_error(), Some(2 | 3))
+        && path
+            .ancestors()
+            .last()
+            .is_some_and(|root| std::fs::metadata(root).is_ok())
+}
+
+/// 點了清單的第 `i` 個項目。
+fn open_recent(hwnd: HWND, i: usize) {
+    let Some(Some((path, lang))) = with_app(|a| a.recent.get(i).map(|r| (r.path.clone(), a.lang)))
+    else {
+        return;
+    };
+    if is_gone(&path) {
+        if let Some(store) = with_res(|r| r.store.clone()).flatten() {
+            // 寫入失敗時下次啟動還會看到這一筆，再點一次會再移除
+            let _ = store.update(|s| s.forget(&path));
+        }
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        with_app(|a| {
+            a.forget_recent(&path);
+            a.reject(&texts::RECENT_MISSING.fill(lang, &[("p", &name)]));
+        });
+        return;
+    }
+    // 不經過 `classify`：讀不到的檔案要顯示讀取錯誤，不是「請拖入資料夾或設定檔」
+    start(hwnd, Dropped::Config(path));
+}
+
+// ---------- 設定 ----------
+
+/// 語言下拉：用系統選單列出選項，選了馬上套用並儲存。
+fn pick_language(hwnd: HWND) {
+    let Some((cur, lang, dpi)) = with_app(|a| (a.lang_choice, a.lang, a.dpi)) else {
+        return;
+    };
+    let labels = welcome::LANG_CHOICES.map(|c| welcome::choice_label(c, lang));
+    let Some(picked) = popup_menu(
+        hwnd,
+        welcome::language_rect(),
+        dpi,
+        &labels,
+        welcome::LANG_CHOICES.iter().position(|c| *c == cur),
+    ) else {
+        return;
+    };
+    set_language(hwnd, welcome::LANG_CHOICES[picked]);
+}
+
+fn set_language(hwnd: HWND, choice: LangChoice) {
+    with_app(|a| a.set_language(choice));
+    let saved = with_res(|r| r.store.clone())
+        .flatten()
+        .is_some_and(|s| s.update(|s| s.language = choice).is_ok());
+    with_app(|a| a.save_failed = !saved);
+    with_res(|r| {
+        // 建不出來就沿用舊的字型
+        if let Ok(fonts) = Fonts::new(&r.dw, choice.lang()) {
+            r.fonts = fonts;
+        }
+        // 讓 `place_edits` 重建輸入框的字型
+        r.font_dpi = 0.0;
+    });
+    place_edits(hwnd);
+}
+
 // ---------- 拖放和掃描 ----------
 
 /// 拖進來或選到的東西是哪一種。
@@ -184,10 +308,21 @@ fn begin(hwnd: HWND, path: PathBuf) {
         invalidate(hwnd);
         return;
     }
-    let name = path
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string());
+    start(hwnd, target);
+}
+
+/// 換到讀取中頁，在背景讀取和掃描。
+fn start(hwnd: HWND, target: Dropped) {
+    let Some(lang) = with_app(|a| a.lang) else {
+        return;
+    };
+    let name = match &target {
+        Dropped::Folder(path) | Dropped::Config(path) => path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string()),
+        Dropped::Other => return,
+    };
     if with_app(|a| a.start_loading(name)).is_none() {
         return;
     }
@@ -263,10 +398,13 @@ fn render(hwnd: HWND) {
                         Ok(Gfx {
                             rt,
                             brush,
-                            dash: r.dash.clone(),
                             round: r.round.clone(),
                             icon: None,
                             icon_ver: None,
+                            logo: None,
+                            stock: None,
+                            recent: Vec::new(),
+                            recent_ver: None,
                         })
                     })
             };
@@ -282,6 +420,9 @@ fn render(hwnd: HWND) {
             let src = with_app(|a| a.preview_source()).unwrap_or(PreviewSource::Nothing);
             g.icon = icon_bitmap(&r.wic, g, dpi, src);
             g.icon_ver = Some(ver);
+        }
+        if with_app(|a| a.page == Page::Empty).unwrap_or(false) {
+            welcome_bitmaps(&r.wic, g, dpi);
         }
         let g = &*g;
         // SAFETY: BeginDraw/EndDraw 成對
@@ -327,6 +468,33 @@ fn icon_bitmap(
     .or_else(|| image::stock_icon(wic, SIID_APPLICATION))?;
     // 96 DIP 換成螢幕上的像素，縮到剛好才銳利
     image::to_d2d(wic, &rt, &bmp, dpi.round() as u32, dpi).ok()
+}
+
+/// 歡迎頁用的圖：Dew 的圖示做一次，清單的圖示在內容換了才重做。
+fn welcome_bitmaps(wic: &IWICImagingFactory, g: &mut Gfx, dpi: f32) {
+    let Ok(rt) = g.rt.cast::<ID2D1RenderTarget>() else {
+        return;
+    };
+    let scaled = |src, side| welcome::scaled(wic, &rt, &src, side, dpi).ok();
+    if g.logo.is_none() {
+        g.logo = welcome::logo(wic).and_then(|b| scaled(b, welcome::LOGO_D));
+    }
+    if g.stock.is_none() {
+        g.stock = image::stock_icon(wic, SIID_APPLICATION).and_then(|b| scaled(b, welcome::ICON_D));
+    }
+    let ver = with_app(|a| a.recent_version).unwrap_or(0);
+    if g.recent_ver != Some(ver) {
+        let icons = with_app(|a| a.recent.iter().map(|r| r.icon.clone()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        g.recent = icons
+            .into_iter()
+            .map(|png| {
+                png.and_then(|p| image::png(wic, &p))
+                    .and_then(|b| scaled(b, welcome::ICON_D))
+            })
+            .collect();
+        g.recent_ver = Some(ver);
+    }
 }
 
 fn invalidate(hwnd: HWND) {
@@ -604,9 +772,19 @@ fn do_action(hwnd: HWND, hit: Hit) {
         Hit::Make => make_installer(hwnd),
         Hit::Reset | Hit::Again => {
             with_app(|a| a.reset());
+            // 剛才開啟或製作的設定檔要出現在清單裡
+            refresh_recent(hwnd);
             fit_window(hwnd);
             place_edits(hwnd);
         }
+        Hit::Settings => {
+            with_app(|a| a.open_settings());
+        }
+        Hit::Done | Hit::Backdrop => {
+            with_app(|a| a.close_settings(false));
+        }
+        Hit::Language => pick_language(hwnd),
+        Hit::Recent(i) => open_recent(hwnd, i),
         Hit::Reveal => {
             if let Some(path) = with_app(|a| a.built_path()).flatten() {
                 reveal(&path);
@@ -632,7 +810,7 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
     let key = VIRTUAL_KEY(msg.wParam.0 as u16);
     if !matches!(
         key,
-        VK_TAB | VK_RETURN | VK_ESCAPE | VK_SPACE | VK_DOWN | VK_A
+        VK_TAB | VK_RETURN | VK_ESCAPE | VK_SPACE | VK_UP | VK_DOWN | VK_A
     ) {
         return false;
     }
@@ -668,26 +846,17 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
     };
     match key {
         VK_TAB => {
-            let Some(stops) = with_app(|a| a.tab_stops()) else {
-                return false;
-            };
-            if stops.is_empty() {
-                return false;
-            }
-            let n = stops.len();
             // SAFETY: 取得目前焦點
             let focus = unsafe { GetFocus() };
             let cur = match edits.iter().position(|e| *e == focus) {
                 Some(i) => Some(Stop::Edit(i)),
                 None => kfocus.map(Stop::Btn),
             };
-            let next = match stops.iter().position(|s| Some(*s) == cur) {
-                Some(i) if down(VK_SHIFT) => (i + n - 1) % n,
-                Some(i) => (i + 1) % n,
-                None if down(VK_SHIFT) => n - 1,
-                None => 0,
+            let shift = down(VK_SHIFT);
+            let Some(next) = with_app(|a| a.next_stop(cur, shift)).flatten() else {
+                return false;
             };
-            match stops[next] {
+            match next {
                 Stop::Edit(i) => {
                     with_app(|a| a.kfocus = None);
                     // SAFETY: 都是本視窗的輸入框；換過去順便全選，打字會直接蓋掉
@@ -712,17 +881,25 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             let Some(h) = kfocus.filter(|_| !in_edit) else {
                 return false;
             };
-            if with_app(|a| a.enabled(h)).unwrap_or(false) {
+            if h == Hit::Done {
+                with_app(|a| a.close_settings(true));
+                invalidate(hwnd);
+            } else if with_app(|a| a.enabled(h)).unwrap_or(false) {
                 do_action(hwnd, h);
             }
             true
         }
-        VK_DOWN => {
-            if alt && !in_edit && kfocus == Some(Hit::MainExe) {
-                do_action(hwnd, Hit::MainExe);
-                true
-            } else {
-                false
+        VK_UP | VK_DOWN => {
+            if !alt && !in_edit && with_app(|a| a.arrow(key == VK_UP)).unwrap_or(false) {
+                invalidate(hwnd);
+                return true;
+            }
+            match kfocus {
+                Some(h @ (Hit::MainExe | Hit::Language)) if alt && key == VK_DOWN && !in_edit => {
+                    do_action(hwnd, h);
+                    true
+                }
+                _ => false,
             }
         }
         VK_RETURN => {
@@ -732,14 +909,21 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
                 _ => a.primary().filter(|h| a.enabled(*h)),
             })
             .flatten();
-            if let Some(h) = hit {
+            if hit == Some(Hit::Done) {
+                with_app(|a| a.close_settings(true));
+                invalidate(hwnd);
+            } else if let Some(h) = hit {
                 do_action(hwnd, h);
             }
             // 輸入框裡按 Enter 沒事做也不要讓它嗶一聲
             hit.is_some() || in_edit
         }
         _ => {
-            if page == Page::Done {
+            if with_app(|a| a.settings_open).unwrap_or(false) {
+                with_app(|a| a.close_settings(true));
+                invalidate(hwnd);
+                true
+            } else if page == Page::Done {
                 do_action(hwnd, Hit::Again);
                 true
             } else {
@@ -791,24 +975,39 @@ fn pick_main(hwnd: HWND) {
     if exes.is_empty() {
         return;
     }
-    let b = field_box(MAIN_Y);
+    let labels: Vec<&str> = exes.iter().map(String::as_str).collect();
+    if let Some(picked) = popup_menu(hwnd, field_box(MAIN_Y), dpi, &labels, cur) {
+        with_app(|a| a.choose_main(picked));
+        sync_edits(hwnd);
+        request_preview(hwnd);
+    }
+}
+
+/// 在欄位 `anchor` 下面開系統選單，`cur` 那一項打勾。回傳選了第幾個。
+/// 選單開著時會處理訊息，所以呼叫的人不能借著狀態。
+fn popup_menu(
+    hwnd: HWND,
+    anchor: D2D_RECT_F,
+    dpi: f32,
+    labels: &[&str],
+    cur: Option<usize>,
+) -> Option<usize> {
     // SAFETY: 選單是本函式建立、用完就刪；字串活到 AppendMenuW 結束
     let picked = unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        for (i, e) in exes.iter().enumerate() {
+        let menu = CreatePopupMenu().ok()?;
+        for (i, label) in labels.iter().enumerate() {
             let flags = if Some(i) == cur {
                 MF_STRING | MF_CHECKED
             } else {
                 MF_STRING
             };
-            let _ = AppendMenuW(menu, flags, i + 1, &HSTRING::from(e.as_str()));
+            let _ = AppendMenuW(menu, flags, i + 1, &HSTRING::from(*label));
         }
         let mut pt = POINT {
-            x: (b.left * dpi / 96.0).round() as i32,
-            y: (b.bottom * dpi / 96.0).round() as i32 + 2,
+            x: (anchor.left * dpi / 96.0).round() as i32,
+            y: (anchor.bottom * dpi / 96.0).round() as i32 + 2,
         };
         let _ = ClientToScreen(hwnd, &mut pt);
-        // 選單開著時會處理訊息，所以呼叫的人不能借著狀態
         let id = TrackPopupMenuEx(
             menu,
             (TPM_RETURNCMD | TPM_LEFTALIGN).0,
@@ -820,11 +1019,7 @@ fn pick_main(hwnd: HWND) {
         let _ = DestroyMenu(menu);
         id.0 as usize
     };
-    if picked > 0 {
-        with_app(|a| a.choose_main(picked - 1));
-        sync_edits(hwnd);
-        request_preview(hwnd);
-    }
+    picked.checked_sub(1)
 }
 
 /// 把視窗訊息裡的座標（像素）換成 DIP。
@@ -970,6 +1165,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             invalidate(hwnd);
             LRESULT(0)
         }
+        WM_RECENT_ICON => {
+            let done = RECENT_INBOX
+                .lock()
+                .map(|mut slot| std::mem::take(&mut *slot))
+                .unwrap_or_default();
+            let current = RECENT_GEN.load(Ordering::Relaxed);
+            for (generation, path, icon) in done {
+                if generation == current {
+                    with_app(|a| a.set_recent_icon(&path, icon));
+                }
+            }
+            invalidate(hwnd);
+            LRESULT(0)
+        }
         // 製作中不能關：硬關會留下沒做完的暫存檔
         WM_CLOSE => {
             if with_app(|a| a.block_close()).unwrap_or(false) {
@@ -1085,7 +1294,7 @@ pub fn run(
     dark: Option<bool>,
     open: Option<PathBuf>,
     out: Option<PathBuf>,
-    lang: Lang,
+    choice: LangChoice,
     store: Option<Store>,
 ) -> Result<()> {
     // SAFETY: 一般的行程設定和 COM 初始化
@@ -1093,7 +1302,7 @@ pub fn run(
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
-    let ran = run_inner(dark, open, out, lang, store);
+    let ran = run_inner(dark, open, out, choice, store);
     // 先放掉所有 COM 物件，再收掉 COM
     APP.with(|a| a.borrow_mut().take());
     if let Some(r) = RES.with(|r| r.borrow_mut().take()) {
@@ -1118,22 +1327,15 @@ fn run_inner(
     forced_dark: Option<bool>,
     open: Option<PathBuf>,
     test_out: Option<PathBuf>,
-    lang: Lang,
+    choice: LangChoice,
     store: Option<Store>,
 ) -> Result<()> {
+    let lang = choice.lang();
     // SAFETY: 以下都是建立視窗、COM 物件的一般呼叫
     unsafe {
         let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let fonts = Fonts::new(&dw, lang)?;
-        let dash = d2d.CreateStrokeStyle(
-            &D2D1_STROKE_STYLE_PROPERTIES {
-                dashStyle: D2D1_DASH_STYLE_DASH,
-                dashCap: D2D1_CAP_STYLE_ROUND,
-                ..Default::default()
-            },
-            None,
-        )?;
         // 完成頁的勾：兩端和轉角都圓的線
         let round = d2d.CreateStrokeStyle(
             &D2D1_STROKE_STYLE_PROPERTIES {
@@ -1227,12 +1429,14 @@ fn run_inner(
                 Some(LPARAM(1)),
             );
         }
-        APP.with(|a| *a.borrow_mut() = Some(App::new(real_dpi as f32, dark, lang)));
+        let mut app = App::new(real_dpi as f32, dark, lang);
+        app.lang_choice = choice;
+        APP.with(|a| *a.borrow_mut() = Some(app));
         RES.with(|r| {
             *r.borrow_mut() = Some(Res {
                 d2d,
                 fonts,
-                dash,
+                dw,
                 round,
                 gfx: None,
                 wic,
@@ -1247,6 +1451,7 @@ fn run_inner(
         });
         apply_theme(dark);
         place_edits(hwnd);
+        refresh_recent(hwnd);
         if real_dpi != dpi {
             // 視窗出生的螢幕跟系統的主螢幕 DPI 不同：照實際的重算大小
             let (w, h) = outer_size(style, real_dpi, H);
@@ -1389,6 +1594,23 @@ mod tests {
         assert_eq!(classify(&cfg), Dropped::Config(cfg.clone()));
         assert_eq!(classify(&txt), Dropped::Other);
         assert_eq!(classify(&t.0.join("沒有這個")), Dropped::Other);
+    }
+
+    #[test]
+    fn 只有確定不存在的設定檔才移除() {
+        let t = Tmp::new("gone");
+        let file = t.0.join("a.dew.json");
+        std::fs::write(&file, "不是 json").unwrap();
+        assert!(!is_gone(&file), "讀不懂但是還在");
+        assert!(is_gone(&t.0.join("沒有這個.dew.json")));
+        assert!(is_gone(&t.0.join("沒有這個資料夾").join("a.dew.json")));
+        // 不存在的磁碟機可能只是還沒接上
+        let drive = (b'D'..=b'Z')
+            .map(|c| format!("{}:\\", c as char))
+            .find(|d| !Path::new(d).exists());
+        if let Some(d) = drive {
+            assert!(!is_gone(&Path::new(&d).join("a.dew.json")));
+        }
     }
 
     #[test]

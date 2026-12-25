@@ -86,6 +86,12 @@ impl Settings {
         self.recent.truncate(MAX_RECENT);
     }
 
+    /// 把設定檔從清單移除。比較路徑的方式和 [`Settings::remember`] 相同。
+    pub fn forget(&mut self, path: &Path) {
+        let key = path_key(path);
+        self.recent.retain(|r| path_key(&r.path) != key);
+    }
+
     /// 無法辨識的內容回傳預設值。清單中不正確的項目只略過那一筆。
     fn parse(bytes: &[u8]) -> Self {
         if bytes.len() as u64 > MAX_SIZE {
@@ -354,6 +360,18 @@ mod tests {
         // 名稱空白時使用檔名
         s.remember(Path::new("C:\\Work\\Other.dew.json"), "   ");
         assert_eq!(s.recent[0].name, "Other.dew.json");
+    }
+
+    #[test]
+    fn 從清單移除指定的設定檔() {
+        let mut s = Settings::default();
+        s.remember(Path::new("C:\\Work\\Haze.dew.json"), "Haze");
+        s.remember(Path::new("C:\\Work\\Other.dew.json"), "Other");
+        s.forget(Path::new("c:/work/HAZE.dew.json"));
+        assert_eq!(paths(&s), [Path::new("C:\\Work\\Other.dew.json")]);
+        // 清單裡沒有的路徑不影響其他項目
+        s.forget(Path::new("C:\\Work\\None.dew.json"));
+        assert_eq!(s.recent.len(), 1);
     }
 
     #[test]
