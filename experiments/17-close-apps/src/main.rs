@@ -16,7 +16,9 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RestartManager::*;
-use windows::Win32::System::Threading::TerminateProcess;
+use windows::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, TerminateProcess,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
@@ -33,7 +35,7 @@ const KINDS: [(&str, &str); 10] = [
     ("console", "主控台程式"),
     ("hung", "視窗沒有回應"),
 ];
-const METHODS: [&str; 5] = ["close", "rm", "rm10", "rmforce", "kill"];
+const METHODS: [&str; 7] = ["close", "rm", "rm10", "rmforce", "kill", "rmpid", "rmtwice"];
 /// `rm10` 等多久之後取消。
 const CANCEL: Duration = Duration::from_secs(10);
 /// 每個方法最多觀察多久。
@@ -51,13 +53,18 @@ fn main() {
     std::fs::create_dir_all(&out).unwrap();
     let only = std::env::args().nth(2);
     let picked = |m: &str| only.as_deref().is_none_or(|o| o == m);
+    // 第三個參數只測試一種 App，`noconsole` 是主控台程式以外的全部。
+    let only_kind = std::env::args().nth(3);
     let file = |kind: &str, method: &str| out.join(format!("app-{kind}-{method}.exe"));
     // 全部寫好之後才開始執行，避免寫入和執行互相影響。
-    let all = || {
-        KINDS
-            .iter()
-            .flat_map(|k| METHODS.iter().map(move |m| (k.0, k.1, *m)))
+    let kinds = || {
+        KINDS.iter().filter(|k| match only_kind.as_deref() {
+            Some("noconsole") => k.0 != "console",
+            Some(o) => o == k.0,
+            None => true,
+        })
     };
+    let all = || kinds().flat_map(|k| METHODS.iter().map(move |m| (k.0, k.1, *m)));
     for (kind, _, method) in all().filter(|j| picked(j.2)) {
         copy_app(&exe, &file(kind, method), kind);
     }
@@ -93,7 +100,10 @@ fn copy_app(exe: &Path, to: &Path, kind: &str) {
 fn run(path: &Path, kind: &str, method: &str) -> (Option<Duration>, String) {
     let mut cmd = Command::new(path);
     if kind == "console" {
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：有主控台，但是不顯示視窗
+        // 設定 CLOSE17_SHARE 時，測試 App 和這支程式共用主控台。
+        if std::env::var_os("CLOSE17_SHARE").is_none() {
+            cmd.creation_flags(0x0800_0000);
+        } // CREATE_NO_WINDOW：有主控台，但是不顯示視窗
     } else {
         cmd.creation_flags(0x0000_0008); // DETACHED_PROCESS
     }
@@ -124,6 +134,30 @@ fn run(path: &Path, kind: &str, method: &str) -> (Option<Duration>, String) {
                     "{r}，{:.2} 秒後返回",
                     start.elapsed().as_secs_f32()
                 ));
+            });
+        }
+        "rmpid" => {
+            let pid = child.id();
+            std::thread::spawn(move || {
+                let r = by_process(pid);
+                let _ = tx.send(format!(
+                    "{r}，{:.2} 秒後返回",
+                    start.elapsed().as_secs_f32()
+                ));
+            });
+        }
+        // 第一次還沒返回時，在 5 秒後再要求一次。
+        "rmtwice" => {
+            let pid = child.id();
+            std::thread::spawn(move || {
+                let first = std::thread::spawn(move || {
+                    let r = by_process(pid);
+                    format!("第一次：{r}，{:.2} 秒", start.elapsed().as_secs_f32())
+                });
+                sleep(Duration::from_secs(5));
+                let r = by_process(pid);
+                let second = format!("第二次：{r}，{:.2} 秒", start.elapsed().as_secs_f32());
+                let _ = tx.send(format!("{}；{second}", first.join().unwrap()));
             });
         }
         _ => {
@@ -217,6 +251,34 @@ fn restart_manager(path: &Path, force: bool, cancel: bool) -> String {
         let e = RmShutdown(session, flag, None);
         let _ = RmEndSession(session);
         format!("{n} 個行程，類型 {kind}，RmShutdown 回傳 {}", e.0)
+    }
+}
+
+/// 只登記一個行程，不登記檔案。行程以代碼和啟動時間辨識。
+fn by_process(pid: u32) -> String {
+    let mut session = 0u32;
+    let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+    // SAFETY: 輸出參數都是區域變數；行程的 handle 只用來讀取啟動時間，用完就關閉。
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return "行程已經結束".into();
+        };
+        let mut t = [FILETIME::default(); 4];
+        let [a, b, c, d] = &mut t;
+        let _ = GetProcessTimes(h, a, b, c, d);
+        let _ = CloseHandle(h);
+        let who = RM_UNIQUE_PROCESS {
+            dwProcessId: pid,
+            ProcessStartTime: t[0],
+        };
+        let e = RmStartSession(&mut session, None, PWSTR(key.as_mut_ptr()));
+        if e.0 != 0 {
+            return format!("RmStartSession {}", e.0);
+        }
+        let _ = RmRegisterResources(session, None, Some(&[who]), None);
+        let e = RmShutdown(session, 0, None);
+        let _ = RmEndSession(session);
+        format!("RmShutdown 回傳 {}", e.0)
     }
 }
 

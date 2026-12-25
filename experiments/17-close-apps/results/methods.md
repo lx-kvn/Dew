@@ -50,3 +50,23 @@
 | hung | 視窗沒有回應 | rm10 | 沒有結束 | 1 個行程，類型 1，RmShutdown 回傳 351，5.63 秒後返回，剩下 1 個看得見的視窗 |
 | hung | 視窗沒有回應 | rmforce | 36.20 秒 | 1 個行程，類型 1，RmShutdown 回傳 0，36.20 秒後返回 |
 | hung | 視窗沒有回應 | kill | 0.06 秒 | Ok(()) |
+| window | 一般視窗 | rmtwice | 0.17 秒 | 第一次：RmShutdown 回傳 0，0.16 秒；第二次：RmShutdown 回傳 0，5.03 秒 |
+| slow | 一般視窗，收到關閉後花 3 秒存檔 | rmtwice | 3.20 秒 | 第一次：RmShutdown 回傳 0，3.20 秒；第二次：RmShutdown 回傳 0，5.04 秒 |
+| ask | 關閉時詢問是否儲存，不處理結束工作階段的訊息 | rmtwice | 沒有結束 | 第一次：RmShutdown 回傳 351，30.17 秒；第二次：RmShutdown 回傳 351，35.13 秒，剩下 4 個看得見的視窗 |
+| askend | 關閉時詢問是否儲存，也拒絕結束工作階段 | rmtwice | 沒有結束 | 第一次：RmShutdown 回傳 351，0.18 秒；第二次：RmShutdown 回傳 351，5.07 秒，剩下 1 個看得見的視窗 |
+| tray | 按關閉只會隱藏，不處理結束工作階段的訊息 | rmtwice | 沒有結束 | 第一次：RmShutdown 回傳 351，30.21 秒；第二次：RmShutdown 回傳 351，35.10 秒，剩下 0 個看得見的視窗 |
+| trayend | 按關閉只會隱藏，收到結束工作階段時結束 | rmtwice | 0.27 秒 | 第一次：RmShutdown 回傳 0，0.25 秒；第二次：RmShutdown 回傳 0，5.03 秒 |
+| hiddenwin | 只有隱藏的視窗 | rmtwice | 0.24 秒 | 第一次：RmShutdown 回傳 0，0.23 秒；第二次：RmShutdown 回傳 0，5.04 秒 |
+| nowin | 沒有視窗 | rmtwice | 沒有結束 | 第一次：RmShutdown 回傳 351，0.18 秒；第二次：RmShutdown 回傳 351，5.11 秒，剩下 0 個看得見的視窗 |
+| console | 主控台程式 | rmtwice | 沒有結束 | 第一次：RmShutdown 回傳 351，30.27 秒；第二次：RmShutdown 回傳 351，35.04 秒，剩下 0 個看得見的視窗 |
+| hung | 視窗沒有回應 | rmtwice | 沒有結束 | 第一次：RmShutdown 回傳 351，5.14 秒；第二次：RmShutdown 回傳 351，10.10 秒，剩下 1 個看得見的視窗 |
+| window | 一般視窗 | rmpid | 0.14 秒 | RmShutdown 回傳 0，0.14 秒後返回 |
+| slow | 一般視窗，收到關閉後花 3 秒存檔 | rmpid | 3.11 秒 | RmShutdown 回傳 0，3.10 秒後返回 |
+| ask | 關閉時詢問是否儲存，不處理結束工作階段的訊息 | rmpid | 沒有結束 | RmShutdown 回傳 351，30.11 秒後返回，剩下 2 個看得見的視窗 |
+| askend | 關閉時詢問是否儲存，也拒絕結束工作階段 | rmpid | 沒有結束 | RmShutdown 回傳 351，0.08 秒後返回，剩下 1 個看得見的視窗 |
+| tray | 按關閉只會隱藏，不處理結束工作階段的訊息 | rmpid | 沒有結束 | RmShutdown 回傳 351，30.07 秒後返回，剩下 0 個看得見的視窗 |
+| trayend | 按關閉只會隱藏，收到結束工作階段時結束 | rmpid | 0.09 秒 | RmShutdown 回傳 0，0.09 秒後返回 |
+| hiddenwin | 只有隱藏的視窗 | rmpid | 0.10 秒 | RmShutdown 回傳 0，0.10 秒後返回 |
+| nowin | 沒有視窗 | rmpid | 沒有結束 | RmShutdown 回傳 351，0.06 秒後返回，剩下 0 個看得見的視窗 |
+| console | 主控台程式 | rmpid | 沒有結束 | RmShutdown 回傳 351，30.05 秒後返回，剩下 0 個看得見的視窗 |
+| hung | 視窗沒有回應 | rmpid | 沒有結束 | RmShutdown 回傳 351，5.09 秒後返回，剩下 1 個看得見的視窗 |
