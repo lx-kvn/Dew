@@ -545,23 +545,23 @@ fn 撞名時的名稱帶進清單() {
 }
 
 #[test]
-fn 版本號提示() {
+fn 版本號比得出新舊() {
     for v in ["1.2.0", "1.2.0-beta"] {
-        assert_eq!(version_warning(v), None, "{v:?}");
+        assert!(version_is_comparable(v), "{v:?}");
     }
 }
 
 #[test]
-fn 版本號提示_比不出新舊() {
+fn 版本號比不出新舊() {
     for v in ["v1.2", "2024 Spring"] {
-        assert_eq!(version_warning(v), Some(VERSION_NOT_COMPARABLE), "{v:?}");
+        assert!(!version_is_comparable(v), "{v:?}");
     }
 }
 
 #[test]
-fn 版本號提示_空的不算() {
+fn 版本號空的不算比不出() {
     for v in ["", "  "] {
-        assert_eq!(version_warning(v), None, "{v:?}");
+        assert!(version_is_comparable(v), "{v:?}");
     }
 }
 

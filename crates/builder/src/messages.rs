@@ -1,6 +1,7 @@
 //! 把打包、設定檔和可讀 ID 的錯誤轉成指定語言的訊息（任務單 126）。
 
 use std::io;
+use std::path::Path;
 
 use ui::i18n::Lang;
 use ui::product::PRODUCT_NAME;
@@ -71,6 +72,49 @@ pub fn id_message(e: &IdError, lang: Lang) -> String {
         IdError::BadEdge => texts::ID_ERR_EDGE.get(lang).to_string(),
         IdError::DoubleDot => texts::ID_ERR_DOUBLE_DOT.get(lang).to_string(),
     }
+}
+
+/// 製作錯誤的完整路徑和系統的原始錯誤。沒有可以提供的資料時是 `None`。
+///
+/// 只帶有本專案繁體中文說明的錯誤，只在語言是繁體中文時提供該說明。
+pub fn build_details(e: &BuildError, lang: Lang) -> Option<String> {
+    use BuildError as E;
+    let chinese = |text: String| (lang == Lang::ZhTw).then_some(text);
+    match e {
+        E::ReadSource { path, source }
+        | E::ReadIcon { path, source }
+        | E::ReadStub { path, source }
+        | E::WriteOutput { path, source } => Some(format!("{path}: {source}")),
+        E::OutputInsideSource { out, .. } => Some(out.clone()),
+        E::Payload(payload::PayloadError::Io(e)) => Some(e.to_string()),
+        E::Link { .. } | E::TooLarge => None,
+        E::ExtractIcon(why) | E::RoundIcon(why) | E::StampResources(why) => chinese(why.clone()),
+        E::Manifest(e) | E::Payload(e) => chinese(e.to_string()),
+    }
+}
+
+/// 設定檔錯誤的完整路徑和系統的原始錯誤。沒有可以提供的資料時是 `None`。
+pub fn config_details(e: &ConfigError, lang: Lang) -> Option<String> {
+    use ConfigError as C;
+    let chinese = |text: String| (lang == Lang::ZhTw).then_some(text);
+    match e {
+        C::Read { path, source } | C::Write { path, source } | C::BadPath { path, source } => {
+            Some(format!("{path}: {source}"))
+        }
+        C::Parse { path, detail } => serde_text(detail).map(|why| {
+            let path = Path::new(path).display();
+            format!("{path}: {why}")
+        }),
+        C::NewerFormat(_) | C::BadFormat(_) => None,
+        C::BadId(e) => chinese(e.to_string()),
+        C::BadFolderName(why) | C::BadConflictFolderName(why) => chinese(why.clone()),
+    }
+}
+
+/// `ConfigError::Parse` 的 `detail` 是中文的位置說明，後面的全形括號裡是 `serde_json` 的原文。
+/// 這裡只取原文，原文本身已經包含行號和欄號。不是這個格式時是 `None`。
+fn serde_text(detail: &str) -> Option<&str> {
+    detail.split_once('（')?.1.strip_suffix('）')
 }
 
 /// 系統錯誤在畫面上的原因。認得的種類回傳一句話（以句號結尾），其他回傳空字串。
@@ -296,6 +340,126 @@ mod tests {
     fn 每種設定檔錯誤都有畫面文字() {
         for (e, want) in 設定檔錯誤的文字() {
             assert_eq!(config_message(&e, Lang::ZhTw), want, "{e}");
+        }
+    }
+
+    #[test]
+    fn 製作錯誤的詳細資料() {
+        use BuildError as E;
+        use payload::PayloadError as P;
+        let os = denied().to_string();
+        let with_path = |path: &str| Some(format!("{path}: {os}"));
+        // 每一項是錯誤、繁體中文的詳細資料、其他語言的詳細資料。
+        let same = |e: BuildError, want: Option<String>| (e, want.clone(), want);
+        let chinese = |e: BuildError, want: &str| (e, Some(want.to_string()), None);
+        let cases = vec![
+            same(
+                E::ReadSource {
+                    path: "sub/a.dll".into(),
+                    source: denied(),
+                },
+                with_path("sub/a.dll"),
+            ),
+            same(
+                E::ReadIcon {
+                    path: "C:\\a\\icon.png".into(),
+                    source: denied(),
+                },
+                with_path("C:\\a\\icon.png"),
+            ),
+            same(
+                E::ReadStub {
+                    path: "C:\\a\\stub.exe".into(),
+                    source: denied(),
+                },
+                with_path("C:\\a\\stub.exe"),
+            ),
+            same(
+                E::WriteOutput {
+                    path: "C:\\a\\out.exe".into(),
+                    source: denied(),
+                },
+                with_path("C:\\a\\out.exe"),
+            ),
+            same(
+                E::OutputInsideSource {
+                    out: "C:\\a\\x.exe".into(),
+                    source: "C:\\a".into(),
+                },
+                Some("C:\\a\\x.exe".into()),
+            ),
+            same(E::Payload(P::Io(denied())), Some(os.clone())),
+            same(E::Link { path: "l".into() }, None),
+            same(E::TooLarge, None),
+            chinese(E::ExtractIcon("甲".into()), "甲"),
+            chinese(E::RoundIcon("乙".into()), "乙"),
+            chinese(E::StampResources("丙".into()), "丙"),
+            chinese(E::Manifest(P::NotExe), "不是 exe 檔"),
+            chinese(E::Payload(P::NotExe), "不是 exe 檔"),
+        ];
+        for (e, tw, other) in cases {
+            assert_eq!(build_details(&e, Lang::ZhTw), tw, "{e}");
+            for lang in [Lang::ZhCn, Lang::En, Lang::Ja] {
+                assert_eq!(build_details(&e, lang), other, "{e}");
+            }
+        }
+    }
+
+    #[test]
+    fn 設定檔錯誤的詳細資料() {
+        use ConfigError as C;
+        let os = denied().to_string();
+        let same = |e: ConfigError, want: Option<String>| (e, want.clone(), want);
+        let chinese = |e: ConfigError, want: String| (e, Some(want), None);
+        let file = || "C:\\a\\app.dew.json".to_string();
+        let with_path = Some(format!("{}: {os}", file()));
+        let cases = vec![
+            same(
+                C::Read {
+                    path: file(),
+                    source: denied(),
+                },
+                with_path.clone(),
+            ),
+            same(
+                C::Write {
+                    path: file(),
+                    source: denied(),
+                },
+                with_path.clone(),
+            ),
+            same(
+                C::BadPath {
+                    path: file(),
+                    source: denied(),
+                },
+                with_path,
+            ),
+            same(
+                C::Parse {
+                    path: file(),
+                    detail: "第 1 行第 2 個字附近（expected value at line 1 column 2）".into(),
+                },
+                Some(format!("{}: expected value at line 1 column 2", file())),
+            ),
+            same(
+                C::Parse {
+                    path: file(),
+                    detail: "沒有原文".into(),
+                },
+                None,
+            ),
+            same(C::NewerFormat(2), None),
+            same(C::BadFormat(0), None),
+            chinese(C::BadId(IdError::Empty), IdError::Empty.to_string()),
+            chinese(C::BadFolderName("太長".into()), "太長".into()),
+            chinese(C::BadConflictFolderName("重複".into()), "重複".into()),
+        ];
+        for (e, tw, other) in cases {
+            assert_eq!(config_details(&e, Lang::ZhTw), tw, "{e}");
+            for lang in [Lang::ZhCn, Lang::En, Lang::Ja] {
+                assert_eq!(config_details(&e, lang), other, "{e}");
+            }
         }
     }
 

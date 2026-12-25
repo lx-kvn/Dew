@@ -218,7 +218,7 @@ impl Form {
 
     /// 版本號比不出新舊時的提示。不影響「製作安裝檔」能不能按。
     pub fn version_warning(&self) -> bool {
-        builder::version_warning(&self.version).is_some()
+        !builder::version_is_comparable(&self.version)
     }
 
     /// 「製作安裝檔」能不能按。

@@ -26,7 +26,15 @@ impl Drop for TempDir {
     }
 }
 
+/// 以繁體中文執行命令列。執行環境的顯示語言不一定是繁體中文。
 fn cli(args: &[&dyn AsRef<std::ffi::OsStr>]) -> Output {
+    let mut all: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"--lang", &"zh-TW"];
+    all.extend_from_slice(args);
+    cli_raw(&all)
+}
+
+/// 照傳入的引數執行命令列，不加 `--lang`。
+fn cli_raw(args: &[&dyn AsRef<std::ffi::OsStr>]) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_dew-builder"));
     for a in args {
         c.arg(a.as_ref());
@@ -151,9 +159,9 @@ fn init_中文名稱用可讀_id_當資料夾名() {
     ]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
     assert!(
-        text(&o.stdout).contains("改用可讀 ID 的最後一段「wu」"),
+        text(&o.stderr).contains("已改用「wu」"),
         "{}",
-        text(&o.stdout)
+        text(&o.stderr)
     );
     let loaded = builder::BuildConfig::load(&cfg).unwrap();
     assert_eq!(loaded.folder_name, "wu");
@@ -167,7 +175,7 @@ fn init_設定檔已存在就失敗且不覆蓋() {
     fs::write(&cfg, b"keep me").unwrap();
     let o = cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(text(&o.stderr).contains("已經存在"));
+    assert!(text(&o.stderr).contains("已存在，未覆寫"));
     assert_eq!(fs::read(&cfg).unwrap(), b"keep me");
 }
 
@@ -260,7 +268,7 @@ fn 沒有內嵌時用旁邊的空殼() {
 
     let out = t.0.join("setup.exe");
     let o = Command::new(&dew)
-        .arg("build")
+        .args(["--lang", "zh-TW", "build"])
         .arg(&cfg)
         .args(["--version", "1.0", "-o"])
         .arg(&out)
@@ -284,7 +292,7 @@ fn 沒有空殼時提示用_stub_指定() {
 
     let out = t.0.join("setup.exe");
     let o = Command::new(&dew)
-        .arg("build")
+        .args(["--lang", "zh-TW", "build"])
         .arg(&cfg)
         .args(["--version", "1.0", "-o"])
         .arg(&out)
@@ -325,7 +333,7 @@ fn build_版本號比不出新舊_警告但照樣打包() {
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
     assert!(out.is_file());
     assert!(
-        text(&o.stderr).contains("無法以此版本號比較新舊"),
+        text(&o.stderr).contains("無法比較版本號 v1.2 的新舊"),
         "{}",
         text(&o.stderr)
     );
@@ -350,7 +358,11 @@ fn build_版本號正常_沒有警告() {
         &stub(),
     ]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
-    assert!(!text(&o.stderr).contains("警告"), "{}", text(&o.stderr));
+    assert!(
+        !text(&o.stderr).contains("無法比較版本號"),
+        "{}",
+        text(&o.stderr)
+    );
 }
 
 #[test]
@@ -391,7 +403,6 @@ fn init_round_icon_打包出_256_的圓角圖示() {
         &stub(),
     ]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
-    assert!(text(&o.stdout).contains("套了圓角"), "{}", text(&o.stdout));
     let p = payload::open(&out).unwrap().unwrap();
     let png = p.manifest().icon_png.clone().unwrap();
     // PNG 檔頭後面的 IHDR：寬、高在第 16～23 位元組
@@ -406,7 +417,7 @@ fn init_沒有給_scope_是目前使用者且不鎖定() {
     let o = cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
     assert!(
-        text(&o.stdout).contains("範圍       ：目前使用者"),
+        text(&o.stdout).contains("安裝範圍：目前使用者"),
         "{}",
         text(&o.stdout)
     );
@@ -436,7 +447,7 @@ fn init_scope_machine_和_lock_scope_寫進設定檔() {
     ]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
     assert!(
-        text(&o.stdout).contains("範圍       ：整台電腦（鎖定）"),
+        text(&o.stdout).contains("安裝範圍：此電腦的所有使用者（安裝時無法變更）"),
         "{}",
         text(&o.stdout)
     );
@@ -521,4 +532,182 @@ fn build_不接受範圍的選項() {
     assert_eq!(o.status.code(), Some(2), "{}", text(&o.stderr));
     let o = cli(&[&"build", &cfg, &"--lock-scope"]);
     assert_eq!(o.status.code(), Some(2), "{}", text(&o.stderr));
+}
+
+/// 四種語言的 `--lang` 值和該語言的 `H_INIT`。
+const LANGS: [(&str, &str); 4] = [
+    ("zh-TW", "從來源資料夾建立設定檔。不會覆寫已存在的檔案。"),
+    ("zh-CN", "从源文件夹创建配置文件。不会覆盖已存在的文件。"),
+    (
+        "en",
+        "Create a configuration file from a source folder. Existing files are never overwritten.",
+    ),
+    (
+        "ja",
+        "ソースフォルダーから設定ファイルを作成します。既存のファイルは上書きしません。",
+    ),
+];
+
+fn help_of(lang: &str) -> String {
+    let o = cli_raw(&[&"--lang", &lang, &"--help"]);
+    assert_eq!(o.status.code(), Some(0), "{lang}：{}", text(&o.stderr));
+    text(&o.stdout)
+}
+
+#[test]
+fn 四種語言的說明() {
+    for (lang, h_init) in LANGS {
+        let out = help_of(lang);
+        assert!(out.contains(h_init), "{lang}：{out}");
+        let options = match lang {
+            "zh-TW" => "[選項]",
+            "zh-CN" => "[选项]",
+            "en" => "[options]",
+            _ => "[オプション]",
+        };
+        assert!(out.contains(options), "{lang}：{out}");
+        assert!(out.contains("dew init"), "{lang}：{out}");
+        assert!(out.contains("--conflict-folder-name"), "{lang}：{out}");
+    }
+}
+
+#[test]
+fn 說明的選項對齊() {
+    for (lang, _) in LANGS {
+        let out = help_of(lang);
+        let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("    -")).collect();
+        assert_eq!(rows.len(), 17, "{lang}：{out}");
+        for row in rows {
+            // 前 36 個字元是縮排和選項，都是 ASCII，所以位元組數就是欄數。
+            let (option, description) = row.split_at_checked(36).expect(row);
+            assert!(option.is_ascii() && option.ends_with(' '), "{lang}：{row}");
+            assert!(!description.starts_with(' '), "{lang}：{row}");
+        }
+    }
+}
+
+#[test]
+fn 英文的輸出只有_ascii() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let out = t.0.join("setup.exe");
+    // 暫存資料夾的路徑可能含有其他字元，先移除再檢查。
+    let temp = t.0.display().to_string();
+    let check = |o: &Output, code: i32| {
+        let all = format!("{}{}", text(&o.stdout), text(&o.stderr)).replace(&temp, "");
+        assert_eq!(o.status.code(), Some(code), "{all}");
+        assert!(!all.is_empty() && all.is_ascii(), "{all}");
+    };
+
+    check(&cli_raw(&[&"--lang", &"en", &"--help"]), 0);
+    check(&cli_raw(&[&"--lang", &"en", &"frobnicate"]), 2);
+    check(
+        &cli_raw(&[
+            &"--lang",
+            &"en",
+            &"init",
+            &src,
+            &"-o",
+            &cfg,
+            &"--id",
+            &"com.dewtest.myapp",
+            &"--name",
+            &"DewTest MyApp",
+        ]),
+        0,
+    );
+    check(
+        &cli_raw(&[
+            &"--lang",
+            &"en",
+            &"build",
+            &cfg,
+            &"--version",
+            &"v1.2",
+            &"-o",
+            &out,
+            &"--stub",
+            &stub(),
+        ]),
+        0,
+    );
+
+    // `builder` 的訊息含有彎引號和彎撇號，英文時要換成 ASCII。詳細資料是系統的文字，不檢查。
+    let o = cli_raw(&[&"--lang", &"en", &"build", &t.0.join("nope.dew.json")]);
+    let stderr = text(&o.stderr);
+    let first = stderr.lines().next().unwrap();
+    assert!(first.is_ascii(), "{first}");
+    assert!(first.contains("\"nope.dew.json\" couldn't"), "{first}");
+}
+
+#[test]
+fn lang_可以放在命令前後() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let first = t.0.join("first.dew.json");
+    let last = t.0.join("last.dew.json");
+    let id = "com.dewtest.myapp";
+    let before = cli_raw(&[&"--lang", &"ja", &"init", &src, &"-o", &first, &"--id", &id]);
+    let after = cli_raw(&[&"init", &src, &"-o", &last, &"--id", &id, &"--lang", &"JA"]);
+    for o in [before, after] {
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+        assert!(
+            text(&o.stdout).contains("を保存しました。"),
+            "{}",
+            text(&o.stdout)
+        );
+    }
+}
+
+#[test]
+fn lang_寫錯是使用錯誤() {
+    let cases: [&[&dyn AsRef<std::ffi::OsStr>]; 3] = [
+        &[&"--lang", &"fr", &"--help"],
+        &[&"--help", &"--lang"],
+        &[&"--lang", &"ja", &"--lang", &"en", &"--help"],
+    ];
+    for args in cases {
+        let o = cli_raw(args);
+        assert_eq!(o.status.code(), Some(2), "{}", text(&o.stderr));
+        assert_eq!(text(&o.stderr).lines().count(), 2, "{}", text(&o.stderr));
+        assert!(text(&o.stderr).contains("--lang"), "{}", text(&o.stderr));
+        assert!(o.stdout.is_empty(), "{}", text(&o.stdout));
+    }
+}
+
+#[test]
+fn 錯誤附上完整路徑和系統錯誤() {
+    let t = TempDir::new();
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[&"build", &cfg]);
+    assert_eq!(o.status.code(), Some(1));
+    let stderr = text(&o.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "{stderr}");
+    let temp = t.0.display().to_string();
+    assert!(lines[0].contains("app.dew.json"), "{stderr}");
+    assert!(!lines[0].contains(&temp), "{stderr}");
+    assert!(lines[1].starts_with("詳細資料："), "{stderr}");
+    assert!(lines[1].contains(&cfg.display().to_string()), "{stderr}");
+}
+
+#[test]
+fn 指定的空殼讀不到時說明是_stub() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+    let o = cli(&[
+        &"build",
+        &cfg,
+        &"--version",
+        &"1",
+        &"--stub",
+        &t.0.join("nope.exe"),
+    ]);
+    assert_eq!(o.status.code(), Some(1));
+    let stderr = text(&o.stderr);
+    assert!(stderr.contains("--stub"), "{stderr}");
+    assert!(stderr.contains("nope.exe"), "{stderr}");
 }

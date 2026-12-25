@@ -1,6 +1,6 @@
 # 128：命令列支援四種語言
 
-- 狀態：進行中
+- 狀態：完成（commit 訊息開頭為「feat(builder): 命令列支援四種語言」）
 - 危險區：否
 - 建議模型：Sonnet
 - 審查：Opus
@@ -161,8 +161,8 @@ pub fn config_details(e: &ConfigError, lang: Lang) -> Option<String>
 
 ```
 <H_USAGE>：
-  dew init <SOURCE> -o <CONFIG> [<H_OPTIONS>]
-  dew build <CONFIG> [<H_OPTIONS>]
+  dew init <SOURCE> -o <CONFIG> [H_OPTIONS]
+  dew build <CONFIG> [H_OPTIONS]
 
 init
   <H_INIT>
@@ -195,7 +195,7 @@ build
     2  <H_EXIT_2>
 ```
 
-標題後面的冒號在中文是「：」，在英文和日文是「:」。`<H_OPTIONS>` 這類名稱要換成表中的文字，`<SOURCE>` 這類大寫名稱照樣顯示。
+標題後面的冒號在中文是「：」，在英文和日文是「:」。`<H_INIT>` 和 `H_OPTIONS` 這類名稱要換成表中的文字，`<SOURCE>` 這類大寫名稱照樣顯示。
 
 ## 6. 主要文字以外的修改
 
@@ -242,3 +242,18 @@ cargo test --locked -p builder -p packager
 - 不要 commit，也不要推送。
 
 單子沒有寫到、需要自行判斷的地方，要在回報中逐項列出。
+
+## 沒有採用的審查建議
+
+- 中文的「可讀 ID」沒有改成「App ID」。`CONTEXT.md` 的 App ID 是從可讀 ID 算出來的另一個值，打包工具也使用「可讀 ID」。
+- 「製作」和英文的「Creating」沒有改成「建置」或「Building」，因為要和打包工具的畫面一致。
+- 「備用資料夾名稱」和英文的「All users of this PC」與打包工具相同，所以保留。
+- 英文的完成訊息保留完整句子，和打包工具的寫法一致。
+
+## 結果
+
+- 2026-12-25 完成。Opus 以程式核對，74 項文字都和上表逐字相同。
+- 完整測試列出 933 個，通過 932 個，略過 1 個。
+- Opus 以成品的 `dew.exe` 用四種語言各執行一次 `init`、`build` 和兩種錯誤，文字和結束代碼都正確。四個安裝檔的內容完全相同。
+- 「詳細資料」裡的系統錯誤使用 Windows 的顯示語言，不受 `--lang` 影響。
+- 這次測試沒有經過互動的終端機，所以尚未看過進度那一行的實際顯示。`dew --help` 的 26 項文字尚未經過使用者和 Gemini 審查。

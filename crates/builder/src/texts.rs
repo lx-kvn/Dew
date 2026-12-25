@@ -71,19 +71,19 @@ ui::texts! {
         tw: "安裝檔不能儲存在來源資料夾「{p}」中。請選擇其他位置。",
         cn: "安装包不能保存在源文件夹“{p}”中。请选择其他位置。",
         en: "The installer can’t be saved in the source folder “{p}”. Choose another location.",
-        ja: "インストーラーを元のフォルダー「{p}」に保存することはできません。別の場所を選択してください。",
+        ja: "インストーラーをソースフォルダー「{p}」に保存することはできません。別の場所を選択してください。",
     }
     ERR_READ_SOURCE {
         tw: "無法讀取來源資料夾中的「{p}」。",
         cn: "无法读取源文件夹中的“{p}”。",
         en: "“{p}” in the source folder couldn’t be read.",
-        ja: "元のフォルダー内の「{p}」を読み込めませんでした。",
+        ja: "ソースフォルダー内の「{p}」を読み込めませんでした。",
     }
     ERR_LINK {
         tw: "來源資料夾中的「{p}」是符號連結或目錄連接，無法打包。請改用實際的檔案或資料夾。",
         cn: "源文件夹中的“{p}”是符号链接或目录联接，无法打包。请改用实际的文件或文件夹。",
         en: "“{p}” in the source folder is a symbolic link or junction and can’t be packaged. Use the actual file or folder instead.",
-        ja: "元のフォルダー内の「{p}」はシンボリックリンクまたはジャンクションのため、パッケージに含めることができません。実際のファイルまたはフォルダーを使用してください。",
+        ja: "ソースフォルダー内の「{p}」はシンボリックリンクまたはジャンクションのため、パッケージに含めることができません。実際のファイルまたはフォルダーを使用してください。",
     }
     ERR_READ_ICON {
         tw: "無法讀取圖示「{p}」。",
@@ -119,7 +119,7 @@ ui::texts! {
         tw: "來源資料夾中的檔案總大小過大。",
         cn: "源文件夹中的文件总大小过大。",
         en: "The total size of the files in the source folder is too large.",
-        ja: "元のフォルダーにあるファイルの合計サイズが大きすぎます。",
+        ja: "ソースフォルダーにあるファイルの合計サイズが大きすぎます。",
     }
     ERR_MANIFEST {
         tw: "打包設定不正確。",
