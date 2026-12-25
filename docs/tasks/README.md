@@ -225,6 +225,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [123](m6/123-text-tweaks.md) | 檔案說明改用英文、更新畫面的進度往下移、縮短歡迎視窗的說明 | 否 | Sonnet | Opus＋使用者看截圖 | 完成 |
 | [124](m6/124-translation-review.md) | 依照翻譯審查修改文字 | 否 | DeepSeek、Sonnet | Opus＋使用者看截圖 | 完成 |
 | [125](m6/125-dew-command.md) | 命令列放在 `bin` 資料夾，以 `dew` 呼叫 | 否 | Sonnet | Opus | 完成 |
+| [126](m6/126-shared-messages.md) | 打包錯誤的翻譯移到 `builder` | 否 | Sonnet | Opus | 進行中 |
 
 依賴關係如下。112 → 113 → 114、115 → 116。112 → 117 → 118 → 119。116、119 → 120。120 的 B2 → 121 → 122 → 123。
 
