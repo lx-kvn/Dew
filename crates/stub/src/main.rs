@@ -74,6 +74,7 @@ use stub::install::{
 };
 use stub::item::Item;
 use stub::journal::{self, Op, RegRoot};
+use stub::ops::path_env;
 use stub::ops::registry;
 use stub::product::PRODUCT_NAME;
 use stub::role::{self, Role};
@@ -977,6 +978,11 @@ impl Worker for InstallWorker {
                     *slot = Some(path);
                 }
                 for_thread.done(outcome);
+                path_env::notify(&env, &mut |line| {
+                    if let Ok(mut l) = log.lock() {
+                        l.push(line.to_string());
+                    }
+                });
             });
         if spawned.is_err() {
             // 執行緒開不起來：什麼都還沒動。
@@ -1509,6 +1515,7 @@ fn run_install_worker(
         1
     };
     send_finished(&sender, finished, say);
+    path_env::notify(&env, say);
     // 9. 不等接收執行緒。行程結束時管道自動關閉，已經寫入的資料仍然讀得到。
     code
 }
@@ -1563,6 +1570,7 @@ fn run_uninstall_worker(args: &WorkerArgs, conn: elevated::Conn, say: &mut dyn F
         1
     };
     send_finished(&sender, finished, say);
+    path_env::notify(&env, say);
     code
 }
 
@@ -1663,7 +1671,7 @@ fn run_install(env: &Env, args: &Args, exe: &Path, say: &mut dyn FnMut(&str)) ->
         return 2;
     };
     say(&format!("安裝到：{}", install_to.display()));
-    match install::install_logged(env, exe, install_to, &mut *say) {
+    let code = match install::install_logged(env, exe, install_to, &mut *say) {
         Ok(report) => {
             if let Some(prev) = &report.previous_cleanup {
                 say(&format!("收拾了上次的安裝（{} 項）", prev.items.len()));
@@ -1694,7 +1702,9 @@ fn run_install(env: &Env, args: &Args, exe: &Path, say: &mut dyn FnMut(&str)) ->
             }
             1
         }
-    }
+    };
+    path_env::notify(env, say);
+    code
 }
 
 /// 原檔交給暫存那份時，跟在交棒參數後面原樣傳下去的參數。測試環境：
@@ -1819,7 +1829,9 @@ fn run_copy(
     if ui {
         return run_uninstall_ui(env, journal, test, say);
     }
-    log_uninstall(&uninstall::uninstall(env, journal), say)
+    let code = log_uninstall(&uninstall::uninstall(env, journal), say);
+    path_env::notify(env, say);
+    code
 }
 
 /// 解除安裝的結果寫進 log，回傳結束碼。
@@ -2108,6 +2120,11 @@ impl Worker for UninstallWorker {
                     l.extend(lines);
                 }
                 for_thread.done(uninstall_outcome(&result, &install_dir));
+                path_env::notify(&env, &mut |line| {
+                    if let Ok(mut l) = log.lock() {
+                        l.push(line.to_string());
+                    }
+                });
             });
         if spawned.is_err() {
             // 執行緒開不起來：什麼都還沒動。

@@ -231,7 +231,8 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [129](m6/129-cli-text-tweaks.md) | 依照第二次翻譯審查修改命令列的文字 | 否 | Sonnet | Opus | 完成 |
 | [130](m6/130-path-exe-config.md) | 負載、設定檔和命令列新增 `path_exe` | 否 | Sonnet | Opus | 完成 |
 | [131](m6/131-path-journal.md) | 讀寫 PATH、兩種日誌項目、允許的根和還原 | 是 | Sonnet | Opus 逐行審查 | 完成 |
-| [132](m6/132-path-install-flow.md) | 安裝、升級、解除安裝時處理 PATH，並通知其他視窗 | 是 | Sonnet | Opus 逐行審查 | 進行中 |
+| [132](m6/132-path-install-flow.md) | 安裝、升級、解除安裝時處理 PATH，並通知其他視窗 | 是 | Sonnet | Opus 逐行審查 | 完成 |
+| [133](m6/133-packager-path-dropdown.md) | 打包工具的「加入 PATH 的執行檔」下拉選單 | 否 | Sonnet | Opus，畫面由使用者確認 | 進行中 |
 
 依賴關係如下。112 → 113 → 114、115 → 116。112 → 117 → 118 → 119。116、119 → 120。120 的 B2 → 121 → 122 → 123。
 

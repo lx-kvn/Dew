@@ -4,17 +4,22 @@
 //! 值的名稱固定是 `Path`。這裡的函式不建立機碼。
 //! 每一次寫回之前都重新讀取內容，避免蓋掉其他程式在寫日誌期間所做的修改。
 
+use std::cell::Cell;
 use std::io;
 use std::path::Path;
 
-use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM, WPARAM};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{
     KEY_QUERY_VALUE, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE, RegDeleteValueW,
     RegSetValueExW,
 };
-use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+};
+use windows::core::{HSTRING, PCWSTR, w};
 
+use crate::env::Env;
 use crate::journal::{Op, RegRoot};
 use crate::ops::recorder::Recorder;
 use crate::ops::registry::{self, Key, win_err};
@@ -28,6 +33,16 @@ mod tests;
 const NAME: &str = "Path";
 /// PATH 的長度上限，單位是 UTF-16，不含結尾的 NUL。
 const MAX_UNITS: usize = 32_767;
+/// 通知時每個視窗最多等待的毫秒數。
+const NOTIFY_TIMEOUT_MS: u32 = 1000;
+
+thread_local! {
+    /// 這個執行緒修改過 PATH、而且還沒有通知其他視窗時是 `true`。
+    ///
+    /// 安裝和解除安裝都在同一個執行緒完成修改和通知，所以不需要跨執行緒的狀態。
+    /// 同時執行的測試各在自己的執行緒，也不會互相影響。
+    static CHANGED: Cell<bool> = const { Cell::new(false) };
+}
 
 /// 加入的結果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +158,7 @@ fn store(k: &Key, content: &Content) -> io::Result<()> {
     if err != ERROR_SUCCESS {
         return Err(win_err(err));
     }
+    CHANGED.set(true);
     Ok(())
 }
 
@@ -153,7 +169,40 @@ fn delete_value(k: &Key) -> io::Result<()> {
     if err != ERROR_SUCCESS {
         return Err(win_err(err));
     }
+    CHANGED.set(true);
     Ok(())
+}
+
+/// 取出目前執行緒有沒有修改過 PATH，並重設成 `false`。
+fn take_changed() -> bool {
+    CHANGED.replace(false)
+}
+
+/// 目前執行緒修改過 PATH 時，通知其他視窗環境變數已經改變（ADR-0017 第 5 節）。
+///
+/// 之後開啟的終端機才會使用新的 PATH。呼叫的人要在結果送出之後呼叫，而且要和修改 PATH
+/// 在同一個執行緒。測試環境不傳送。傳送失敗只記錄一行訊息，不影響安裝或解除安裝的結果。
+pub fn notify(env: &Env, log: &mut dyn FnMut(&str)) {
+    if !take_changed() || !env.notify_environment {
+        return;
+    }
+    let section = w!("Environment");
+    // SAFETY: lParam 指向以 0 結尾的靜態字串，在呼叫期間一直有效。
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(section.as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            NOTIFY_TIMEOUT_MS,
+            None,
+        )
+    };
+    if sent.0 == 0 {
+        let e = io::Error::last_os_error();
+        log(&format!("無法通知其他視窗 PATH 已經改變：{e}"));
+    }
 }
 
 /// 比對用的寫法：去除前後的空白和引號，統一使用 `\`，再去除結尾的 `\`。

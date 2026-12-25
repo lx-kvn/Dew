@@ -21,7 +21,7 @@ use crate::ops::registry::{open, read_value_in};
 pub(crate) const APP_ID: &str = "0123456789abcdef0123456789abcdef";
 const STUB_LEN: usize = 0x400;
 /// 全部的停靠點（`after_commit` 另外測，因為那時安裝已經完成）。
-const POINTS: [&str; 9] = [
+const POINTS: [&str; 10] = [
     "after_pending",
     "after_dir",
     "after_uninstall_dir",
@@ -30,6 +30,7 @@ const POINTS: [&str; 9] = [
     "after_uninstall_exe",
     "after_icon",
     "after_registry",
+    "after_path",
     "before_commit",
 ];
 
@@ -2029,7 +2030,7 @@ const GATES: [&str; 5] = [
 ];
 
 /// 升級流程所有的停靠點（名稱、第幾個）。取代的檔案有 app.exe 和 sub/b.txt 兩個，搬走的只有 d/e.txt。
-const UPGRADE_POINTS: [(&str, usize); 26] = [
+const UPGRADE_POINTS: [(&str, usize); 27] = [
     ("after_pending", 0),
     ("after_begin", 0),
     ("after_backup_dir", 0),
@@ -2052,6 +2053,7 @@ const UPGRADE_POINTS: [(&str, usize); 26] = [
     ("after_registry", 0),
     ("before_remove_shortcut", 0),
     ("after_remove_shortcut", 0),
+    ("after_path", 0),
     ("before_commit", 0),
     // 下面三個是沒有取代那麼多檔案的情況：第 0 個以外的不存在，所以不會觸發。
     ("before_remove_file", 1),
@@ -2094,7 +2096,7 @@ fn 停靠點清單與全新安裝走過的一致() {
 #[test]
 fn 停靠點清單與升級走過的一致() {
     /// `UPGRADE_POINTS` 依走到的順序排的項數。後面三項是不存在的第幾個和 `after_commit`，不比對。
-    const WALKED: usize = 23;
+    const WALKED: usize = 24;
     let s = ready_to_upgrade();
     user_edits(&s);
     let hooks = Hooks::default();

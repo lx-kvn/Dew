@@ -12,8 +12,9 @@
 //! 9. 寫 uninstall.exe（放在解除安裝資料夾裡）。
 //! 10. 寫登錄表的解除安裝資訊。
 //! 11. 建開始功能表捷徑。
-//! 12. commit。
-//! 13. 刪未完成標記（最後一步）。
+//! 12. 依照負載的設定修改 PATH（ADR-0017，見 `path`）。
+//! 13. commit。
+//! 14. 刪未完成標記（最後一步）。
 //!
 //! 除了未完成標記、安裝目錄、解除安裝資料夾（它們在日誌之前，ADR-0007、ADR-0009），
 //! 所有有副作用的動作都先記日誌再做。
@@ -56,6 +57,7 @@ use crate::uninstall::{self, UninstallError};
 use crate::version::{self, VersionOrder};
 
 mod finish;
+mod path;
 mod rewind;
 mod scope;
 mod state;
@@ -978,7 +980,7 @@ fn install_with(
                     }
                 }
             }
-            // 13. 最後一步：刪未完成標記。裝已經完成了，這步失敗只算警告。
+            // 14. 最後一步：刪未完成標記。裝已經完成了，這步失敗只算警告。
             if remove_marker {
                 match pending::remove(env, &app_id).map_err(step("刪未完成標記")) {
                     Ok(()) => ctx.say("已刪除未完成標記，安裝完成"),
@@ -1062,7 +1064,7 @@ struct UpgradeRun<'p> {
 ///   新的位置已經有別的檔案時不動它。全新安裝遇到同名檔案則失敗。
 ///
 /// 測試停靠點，兩條路都有的：`after_pending`、`after_begin`、`after_files`、`after_uninstall_exe`、
-/// `after_icon`、`after_registry`、`before_commit`（commit 之後還有 `after_commit`）。
+/// `after_icon`、`after_registry`、`after_path`、`before_commit`（commit 之後還有 `after_commit`）。
 ///
 /// 只有全新安裝有的：`after_dir`、`after_uninstall_dir`。
 ///
@@ -1119,9 +1121,12 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
 
     // 9. 開始功能表捷徑。
     let shortcut = place_shortcut(ctx, &mut rec, &manifest, &main_exe, up.as_mut())?;
+
+    // 10. PATH（ADR-0017）。它排在最後，回滾和解除安裝時因此最先還原。
+    path::apply(ctx, &mut rec, &manifest)?;
     ctx.stop_point("before_commit")?;
 
-    // 10. commit。
+    // 11. commit。
     w.commit().map_err(step("寫入完成記號"))?;
     ctx.say("日誌已 commit");
     Ok(Done { main_exe, shortcut })
@@ -1946,7 +1951,8 @@ pub fn prepare_test_env(env: &Env, reg_root: &str) -> io::Result<()> {
         && reg_root.len() > TEST_REG_PREFIX.len()
         && !reg_root.contains("..")
         && !reg_root.ends_with('\\')
-        && env.uninstall_key_parent.starts_with(reg_root);
+        && env.uninstall_key_parent.starts_with(reg_root)
+        && env.path_key.starts_with(reg_root);
     if !ok {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1954,7 +1960,13 @@ pub fn prepare_test_env(env: &Env, reg_root: &str) -> io::Result<()> {
         ));
     }
     fs::create_dir_all(&env.start_menu_dir)?;
-    let sub = HSTRING::from(env.uninstall_key_parent.as_str());
+    create_test_key(&env.uninstall_key_parent)?;
+    create_test_key(&env.path_key)
+}
+
+/// 建立 HKCU 底下的機碼。呼叫的人要先確認 `subkey` 在測試機碼底下。
+fn create_test_key(subkey: &str) -> io::Result<()> {
+    let sub = HSTRING::from(subkey);
     let mut key = HKEY::default();
     // SAFETY: key 是我們自己的輸出變數，建立成功後立刻關閉；機碼路徑已確認在測試前綴底下。
     unsafe {

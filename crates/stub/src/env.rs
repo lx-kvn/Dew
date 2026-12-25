@@ -43,6 +43,8 @@ pub struct Env {
     /// 暫存資料夾：自我刪除時，解除安裝程式從這裡跑（任務單 015）。正式是 %TEMP%。
     /// 整台電腦範圍的自我刪除不能使用這個資料夾，見 ADR-0015。
     pub temp_dir: PathBuf,
+    /// PATH 改變後要不要通知其他視窗。只有正式環境是 `true`，測試不能傳送真正的通知。
+    pub notify_environment: bool,
 }
 
 /// 用 SHGetKnownFolderPath 取得系統資料夾。
@@ -84,6 +86,7 @@ impl Env {
             path_key: "Environment".to_string(),
             // std 用的是 GetTempPath2W（Windows 自己的 API），不是自己讀環境變數拼。
             temp_dir: std::env::temp_dir(),
+            notify_environment: true,
         })
     }
 
@@ -99,6 +102,7 @@ impl Env {
                 .to_string(),
             path_key: r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment".to_string(),
             temp_dir: std::env::temp_dir(),
+            notify_environment: true,
         })
     }
 
@@ -113,6 +117,7 @@ impl Env {
             uninstall_key_parent: format!(r"{reg_root}\Uninstall"),
             path_key: format!(r"{reg_root}\Environment"),
             temp_dir: root.join("Temp"),
+            notify_environment: false,
         }
     }
 
@@ -130,6 +135,7 @@ impl Env {
             uninstall_key_parent: format!(r"{reg_root}\Machine\Uninstall"),
             path_key: format!(r"{reg_root}\Machine\Environment"),
             temp_dir: m.join("Temp"),
+            notify_environment: false,
         }
     }
 }

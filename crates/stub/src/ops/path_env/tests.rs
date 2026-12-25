@@ -556,3 +556,48 @@ fn 移除再還原會回到原本的位置() {
     assert!(matches!(s.undo_remove(&s.dir, 2), Outcome::Done));
     s.expect(REG_EXPAND_SZ, &s.dir.display().to_string());
 }
+
+#[test]
+fn 修改之後才算有改變() {
+    let mut s = Setup::new();
+    let dir = s.dir.join("bin");
+    let text = dir.display().to_string();
+    take_changed();
+
+    assert!(!s.remove(&dir).unwrap());
+    assert!(!take_changed(), "沒有修改");
+
+    assert_eq!(s.add(&dir).unwrap(), Added::Added);
+    assert!(take_changed(), "加入");
+    assert!(!take_changed(), "取出之後重設");
+
+    assert_eq!(s.add(&dir).unwrap(), Added::AlreadyThere);
+    assert!(!take_changed(), "已經存在");
+
+    assert!(s.remove(&dir).unwrap());
+    assert!(take_changed(), "移除");
+
+    assert!(matches!(s.undo_remove(&dir, 0), Outcome::Done));
+    assert!(take_changed(), "放回");
+    assert!(matches!(s.undo_add(&dir, false), Outcome::Done));
+    assert!(take_changed(), "還原加入");
+
+    s.set(REG_EXPAND_SZ, &text);
+    assert!(matches!(s.undo_add(&dir, true), Outcome::Done));
+    assert_eq!(s.value(), None);
+    assert!(take_changed(), "刪除值");
+}
+
+#[test]
+fn 測試環境不傳送通知() {
+    let mut s = Setup::new();
+    assert!(!s.t.env.notify_environment);
+    assert!(!s.t.env_all_users.notify_environment);
+    let dir = s.dir.join("bin");
+    assert_eq!(s.add(&dir).unwrap(), Added::Added);
+
+    let mut lines = Vec::new();
+    notify(&s.t.env, &mut |line| lines.push(line.to_string()));
+    assert!(!take_changed(), "notify 要重設狀態");
+    assert!(lines.is_empty(), "{lines:?}");
+}
