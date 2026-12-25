@@ -1,6 +1,6 @@
 # 121：日文文字使用 BIZ UDPGothic
 
-- 狀態：完成，待使用者看截圖（commit 訊息開頭為「feat(ui): 日文文字改用 BIZ UDPGothic」）
+- 狀態：完成（commit 訊息開頭為「feat(ui): 日文文字改用 BIZ UDPGothic」）
 - 危險區：否
 - 建議模型：Sonnet
 - 審查：Opus＋使用者看截圖
