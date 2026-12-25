@@ -24,6 +24,7 @@ use super::gfx::{Fonts, Gfx, IconSources};
 use super::texts;
 use super::view::{Action, App, H, ICON, InUseSlot, W};
 use super::{Mode, Outcome, Screen, Worker};
+use crate::busy::BusyApp;
 use crate::product::PRODUCT_NAME;
 use ui::system::{ms_since_process_start, system_dark, system_reduced_motion};
 
@@ -93,9 +94,9 @@ impl Notifier {
 
     /// `Worker::check` 查到有程式開著要刪的檔案時呼叫（沒有就不用呼叫）。
     /// 畫面還在同一次倒數裡才會停掉倒數、換到「正在執行」頁。
-    pub fn in_use(&self, names: Vec<String>) {
+    pub fn in_use(&self, apps: Vec<BusyApp>) {
         if let Ok(mut slot) = self.busy.lock() {
-            *slot = Some((self.check, names));
+            *slot = Some((self.check, apps));
         }
         // SAFETY: 同上
         unsafe {
@@ -436,8 +437,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_IN_USE => {
             with_app(|a| {
                 let found = a.busy.lock().ok().and_then(|mut slot| slot.take());
-                if let Some((check, names)) = found {
-                    a.in_use_found(check, names);
+                if let Some((check, apps)) = found {
+                    a.in_use_found(check, apps);
                 }
             });
             invalidate(hwnd);

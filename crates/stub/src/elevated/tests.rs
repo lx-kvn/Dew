@@ -11,6 +11,7 @@ use windows::Win32::System::Pipes::{
 use windows::core::HSTRING;
 
 use super::*;
+use crate::busy::{BusyApp, BusyKind};
 use crate::item::Item;
 use crate::product::PRODUCT_NAME;
 
@@ -46,7 +47,10 @@ fn all_to_ui() -> Vec<ToUi> {
         finished(Finished::AlreadyInstalled),
         finished(Finished::Cancelled),
         finished(Finished::InUse {
-            apps: vec!["Foo".to_string()],
+            apps: vec![BusyApp {
+                name: "Foo".to_string(),
+                kind: BusyKind::Window,
+            }],
         }),
         finished(Finished::Uninstalled {
             kept: vec![Item::Path("data\\readme.txt".to_string())],
@@ -55,7 +59,10 @@ fn all_to_ui() -> Vec<ToUi> {
             left: vec![Item::Path("uninstall.exe".to_string())],
         }),
         finished(Finished::UninstallInUse {
-            apps: vec!["Foo".to_string()],
+            apps: vec![BusyApp {
+                name: "Foo".to_string(),
+                kind: BusyKind::Window,
+            }],
         }),
         finished(Finished::UninstallFailed { removed: true }),
         finished(Finished::UninstallFailed { removed: false }),
@@ -64,6 +71,26 @@ fn all_to_ui() -> Vec<ToUi> {
 
 fn push_all<T: serde::de::DeserializeOwned>(r: &mut LineReader, data: &[u8]) -> Vec<T> {
     r.push::<T>(data).expect("應該讀得出來")
+}
+
+#[test]
+fn 種類可以來回轉換成json() {
+    let apps = [
+        BusyKind::Window,
+        BusyKind::NoWindow,
+        BusyKind::Explorer,
+        BusyKind::System,
+    ]
+    .map(|kind| BusyApp {
+        name: format!("{kind:?}"),
+        kind,
+    })
+    .to_vec();
+    let m = ToUi::Finished {
+        result: Finished::InUse { apps },
+    };
+    let got: Vec<ToUi> = push_all(&mut LineReader::new(), &encode(&m).unwrap());
+    assert_eq!(got, vec![m]);
 }
 
 #[test]

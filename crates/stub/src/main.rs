@@ -64,6 +64,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 use ::ui::i18n::Text;
 
 use payload::InstallScope;
+use stub::busy::{BusyApp, joined_names};
 use stub::elevated::{
     self, DriveError, Event, Finished, Sender, ToUi, ToWorker, WireCause, WorkerProcess,
 };
@@ -1609,12 +1610,12 @@ fn uninstall_target(env: &Env, exe: &Path, journal_path: &Path) -> Result<PathBu
 const LIST_LIMIT: usize = 48 * 1024;
 
 /// 縮短清單，讓結果放得進一則管道訊息。超過上限的那一項和後面全部的項目都捨去。
-fn fit_list(list: Vec<String>) -> Vec<String> {
+fn fit_list(list: Vec<BusyApp>) -> Vec<BusyApp> {
     let mut used = 0usize;
     list.into_iter()
-        .take_while(|item| {
-            // JSON 會把反斜線寫成兩個字元，所以乘以 2。另外加上引號和逗號。
-            used += item.len() * 2 + 4;
+        .take_while(|app| {
+            // JSON 會把反斜線寫成兩個字元，所以乘以 2。另外加上欄位名稱、種類、括號、引號和逗號。
+            used += app.name.len() * 2 + 32;
             used <= LIST_LIMIT
         })
         .collect()
@@ -2139,17 +2140,17 @@ impl Worker for UninstallWorker {
         let _ = thread::Builder::new()
             .name("in-use-check".into())
             .spawn(move || {
-                let names = uninstall::in_use_now(&journal);
-                if names.is_empty() {
+                let apps = uninstall::in_use_now(&journal);
+                if apps.is_empty() {
                     return;
                 }
                 if let Ok(mut l) = log.lock() {
                     l.push(format!(
                         "倒數前就查到正在執行：{}，沒有開始拆",
-                        names.join("、")
+                        joined_names(&apps)
                     ));
                 }
-                notify.in_use(names);
+                notify.in_use(apps);
             });
     }
 
@@ -2193,9 +2194,7 @@ fn uninstall_finished(
             left: vec![Item::Path(install::UNINSTALL_EXE.to_string())],
         },
         // 有程式開著要刪的檔案：什麼都沒動，請使用者先結束它們（任務單 024）。
-        Err(UninstallError::InUse(names)) => Finished::UninstallInUse {
-            apps: names.clone(),
-        },
+        Err(UninstallError::InUse(apps)) => Finished::UninstallInUse { apps: apps.clone() },
         // 項目都拆了，只剩日誌或空資料夾沒收掉。
         Err(UninstallError::Cleanup(_)) => Finished::UninstallFailed { removed: true },
         // 日誌讀不懂、對不起來、位置不允許：什麼都沒動。
@@ -2247,7 +2246,15 @@ fn say_done(r: &UninstallReport, say: &mut dyn FnMut(&str)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stub::busy::BusyKind;
     use stub::item::Item as ListItem;
+
+    fn busy_app(name: &str) -> BusyApp {
+        BusyApp {
+            name: name.into(),
+            kind: BusyKind::Window,
+        }
+    }
 
     #[test]
     fn 解除安裝畫面的圖示_只認合格的_icon_png() {
@@ -2776,7 +2783,7 @@ mod tests {
     #[test]
     fn 解除安裝的四種結果對到畫面() {
         let list = vec![ListItem::Path("a".to_string())];
-        let apps = vec!["a".to_string()];
+        let apps = vec![busy_app("a")];
         for (finished, outcome) in [
             (
                 Finished::Uninstalled { kept: list.clone() },
@@ -2865,11 +2872,20 @@ mod tests {
 
     #[test]
     fn 縮短清單() {
-        assert_eq!(fit_list(vec![]), Vec::<String>::new());
-        let short = vec!["a.txt".to_string(), r"data\readme.txt".to_string()];
+        assert_eq!(fit_list(vec![]), Vec::<BusyApp>::new());
+        let short = vec![busy_app("a.txt"), busy_app(r"data\readme.txt")];
         assert_eq!(fit_list(short.clone()), short);
-        for item in ["x".repeat(200), "\\".repeat(200)] {
-            let long = vec![item; 2000];
+        // 名稱很短時，訊息的大小主要來自欄位名稱和種類。
+        for (name, count) in [
+            ("x".repeat(200), 2000),
+            ("\\".repeat(200), 2000),
+            ("x".to_string(), 8000),
+        ] {
+            let item = BusyApp {
+                name,
+                kind: BusyKind::NoWindow,
+            };
+            let long = vec![item; count];
             let cut = fit_list(long.clone());
             assert!(!cut.is_empty() && cut.len() < long.len(), "{}", cut.len());
             assert_eq!(cut[..], long[..cut.len()]);
@@ -2962,9 +2978,9 @@ mod tests {
             (Finished::Cancelled, UiOutcome::Cancelled, None),
             (
                 Finished::InUse {
-                    apps: vec!["Foo".into()],
+                    apps: vec![busy_app("Foo")],
                 },
-                UiOutcome::InstallInUse(vec!["Foo".into()]),
+                UiOutcome::InstallInUse(vec![busy_app("Foo")]),
                 None,
             ),
         ];
@@ -3161,12 +3177,12 @@ mod tests {
         assert_eq!(
             outcome_of(
                 Err(InstallError::InUse {
-                    apps: vec!["Foo".into()]
+                    apps: vec![busy_app("Foo")]
                 }),
                 dir
             )
             .0,
-            UiOutcome::InstallInUse(vec!["Foo".into()])
+            UiOutcome::InstallInUse(vec![busy_app("Foo")])
         );
     }
 
@@ -3343,8 +3359,8 @@ mod tests {
             UiOutcome::UninstallFailed { removed: true }
         );
         assert_eq!(
-            o(UninstallError::InUse(vec!["Foo".into()])),
-            UiOutcome::UninstallInUse(vec!["Foo".into()])
+            o(UninstallError::InUse(vec![busy_app("Foo")])),
+            UiOutcome::UninstallInUse(vec![busy_app("Foo")])
         );
         for e in [
             UninstallError::NoJournal(dir.join("j")),
@@ -3739,7 +3755,7 @@ mod tests {
     #[test]
     fn 解除安裝的驅動結果_對應畫面() {
         let list = vec![ListItem::Path("a".to_string())];
-        let apps = vec!["a".to_string()];
+        let apps = vec![busy_app("a")];
         let e = || io::Error::other("x");
         for (result, outcome) in [
             (

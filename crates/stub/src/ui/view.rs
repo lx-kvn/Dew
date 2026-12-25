@@ -12,6 +12,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use super::gfx::*;
 use super::texts;
 use super::{Blocked, Cause, InstallKind, Mode, Outcome, Screen};
+use crate::busy::BusyApp;
 use crate::item::Item;
 use ui::color::*;
 use ui::geom::*;
@@ -414,8 +415,8 @@ fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
     }
 }
 
-/// 倒數前檢查的結果放的地方：（第幾次倒數，開著的程式名稱）。檢查的執行緒放好才送訊息。
-pub type InUseSlot = Arc<Mutex<Option<(u32, Vec<String>)>>>;
+/// 倒數前檢查的結果放的地方：（第幾次倒數，開著檔案的程式）。檢查的執行緒放好才送訊息。
+pub type InUseSlot = Arc<Mutex<Option<(u32, Vec<BusyApp>)>>>;
 
 /// 畫面要請呼叫的人做的事（畫面自己不開東西、不動檔案）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -895,8 +896,8 @@ impl App {
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             // 什麼都沒動，只是要等使用者先結束程式：不是錯誤，用「資訊」的符號。
-            Outcome::UninstallInUse(names) if names.len() == 1 => {
-                let p = &names[0];
+            Outcome::UninstallInUse(apps) if apps.len() == 1 => {
+                let p = &apps[0].name;
                 self.info(
                     Glyph::Info,
                     self.title(texts::TITLE_RUNNING, &[("p", p)], "p"),
@@ -905,16 +906,16 @@ impl App {
                     vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
                 )
             }
-            Outcome::UninstallInUse(names) => self.info(
+            Outcome::UninstallInUse(apps) => self.info(
                 Glyph::Info,
                 self.title(texts::TITLE_IN_USE, &[("n", n)], "n"),
                 self.tr(texts::MSG_IN_USE_UNINSTALL).to_string(),
-                names.clone(),
+                apps.iter().map(|a| a.name.clone()).collect(),
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             // 升級前先查過，什麼都沒動，只是要等使用者先結束程式（任務單 060）。
-            Outcome::InstallInUse(names) if names.len() == 1 => {
-                let p = &names[0];
+            Outcome::InstallInUse(apps) if apps.len() == 1 => {
+                let p = &apps[0].name;
                 self.info(
                     Glyph::Info,
                     self.title(texts::TITLE_RUNNING, &[("p", p)], "p"),
@@ -923,11 +924,11 @@ impl App {
                     vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
                 )
             }
-            Outcome::InstallInUse(names) => self.info(
+            Outcome::InstallInUse(apps) => self.info(
                 Glyph::Info,
                 self.title(texts::TITLE_IN_USE, &[("n", n)], "n"),
                 self.tr(texts::MSG_IN_USE_INSTALL).to_string(),
-                names.clone(),
+                apps.iter().map(|a| a.name.clone()).collect(),
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             Outcome::InstallInterrupted => self.info(
@@ -1461,8 +1462,8 @@ impl App {
     /// 倒數前的檢查查到有程式開著要刪的檔案。還在同一次倒數裡才算：停掉倒數、不開始拆，
     /// 圖示收完就換到「正在執行」頁。倒數已經結束（真的開始拆了，核心會自己再查）、
     /// 按過復原、或是舊的倒數查到的，都不理。
-    pub fn in_use_found(&mut self, check: u32, names: Vec<String>) {
-        if check != self.check_gen || names.is_empty() || self.working {
+    pub fn in_use_found(&mut self, check: u32, apps: Vec<BusyApp>) {
+        if check != self.check_gen || apps.is_empty() || self.working {
             return;
         }
         let Page::Drag(d) = &mut self.page else {
@@ -1472,7 +1473,7 @@ impl App {
             return;
         }
         d.grace = None;
-        let o = Outcome::UninstallInUse(names);
+        let o = Outcome::UninstallInUse(apps);
         self.result = Some(o.clone());
         d.done = Some(o);
         self.focus = None;
@@ -2814,7 +2815,18 @@ mod shadow_tests {
 #[cfg(test)]
 mod grace_tests {
     use super::*;
+    use crate::busy::BusyKind;
     use crate::ui::{AppIcon, ConflictPrompt, Lang, ScopeOption, ScopeTarget};
+
+    fn busy(names: &[&str]) -> Vec<BusyApp> {
+        names
+            .iter()
+            .map(|&name| BusyApp {
+                name: name.into(),
+                kind: BusyKind::Window,
+            })
+            .collect()
+    }
 
     fn app_lang(lang: Lang, mode: Mode, reduced: bool) -> App {
         // SAFETY: 一般 COM 呼叫；DirectWrite 的共用工廠不用先初始化 COM
@@ -2916,7 +2928,7 @@ mod grace_tests {
     #[test]
     fn 安裝_一個程式開著_標題寫程式名稱() {
         let a = app(Mode::Install, false);
-        let i = a.info_for(&Outcome::InstallInUse(vec!["Haze".into()]));
+        let i = a.info_for(&Outcome::InstallInUse(busy(&["Haze"])));
         assert_eq!(i.title, "「Haze」正在執行");
         assert_eq!(i.msg, "未變更任何檔案。請結束「Haze」後再試一次。");
         assert!(i.lines.is_empty());
@@ -2927,7 +2939,7 @@ mod grace_tests {
     #[test]
     fn 安裝_兩個程式開著_列出程式() {
         let a = app(Mode::Install, false);
-        let i = a.info_for(&Outcome::InstallInUse(vec!["A".into(), "B".into()]));
+        let i = a.info_for(&Outcome::InstallInUse(busy(&["A", "B"])));
         assert_eq!(i.title, "有程式正在使用「Haze」");
         assert_eq!(i.msg, "未變更任何檔案。請結束下列程式後再試一次：");
         assert_eq!(i.lines, vec!["A".to_string(), "B".to_string()]);
@@ -3077,14 +3089,14 @@ mod grace_tests {
             drop_in(&mut a);
             let g = checks(&a)[0];
             run(&mut a, 0.1);
-            a.in_use_found(g, vec!["Haze".into()]);
+            a.in_use_found(g, busy(&["Haze"]));
             assert!(drag(&a).grace.is_none(), "倒數停掉");
             run(&mut a, 1.5);
             assert!(
                 matches!(&a.page, Page::Info(_)),
                 "不用等滿 4 秒就換頁（reduced={reduced}）"
             );
-            assert_eq!(a.result, Some(Outcome::UninstallInUse(vec!["Haze".into()])));
+            assert_eq!(a.result, Some(Outcome::UninstallInUse(busy(&["Haze"]))));
             run(&mut a, 4.0);
             assert_eq!(starts(&a), 0, "永遠不能開始拆");
             assert!(!a.working);
@@ -3110,11 +3122,11 @@ mod grace_tests {
         run(&mut a, 1.0);
         click_undo(&mut a);
         run(&mut a, 1.0);
-        a.in_use_found(old, vec!["Haze".into()]);
+        a.in_use_found(old, busy(&["Haze"]));
         assert_eq!(drag(&a).phase, Phase::Idle);
         assert!(drag(&a).done.is_none());
         drop_in(&mut a);
-        a.in_use_found(old, vec!["Haze".into()]);
+        a.in_use_found(old, busy(&["Haze"]));
         assert!(drag(&a).grace.is_some(), "上一次倒數的結果不算");
         run(&mut a, 4.2);
         assert_eq!(starts(&a), 1);
@@ -3125,7 +3137,7 @@ mod grace_tests {
         let g = checks(&b)[0];
         run(&mut b, 4.2);
         assert_eq!(starts(&b), 1);
-        b.in_use_found(g, vec!["Haze".into()]);
+        b.in_use_found(g, busy(&["Haze"]));
         assert!(b.result.is_none());
         assert!(drag(&b).done.is_none());
     }
@@ -4246,10 +4258,10 @@ mod grace_tests {
                 kept: vec![Item::Path("a.txt".into())],
             },
             Outcome::UninstallIncomplete(vec![Item::Path("a.txt".into())]),
-            Outcome::UninstallInUse(vec!["A".into()]),
-            Outcome::UninstallInUse(vec!["A".into(), "B".into()]),
-            Outcome::InstallInUse(vec!["A".into()]),
-            Outcome::InstallInUse(vec!["A".into(), "B".into()]),
+            Outcome::UninstallInUse(busy(&["A"])),
+            Outcome::UninstallInUse(busy(&["A", "B"])),
+            Outcome::InstallInUse(busy(&["A"])),
+            Outcome::InstallInUse(busy(&["A", "B"])),
             Outcome::ElevationDenied,
             Outcome::InstallInterrupted,
             Outcome::InstallNotStarted,

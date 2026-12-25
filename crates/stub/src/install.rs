@@ -40,6 +40,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::HSTRING;
 
+use crate::busy::{BusyApp, joined_names};
 use crate::env::Env;
 use crate::journal::{self, JournalWriter, Op, Run, RunBegin};
 use crate::ops::files::{self, Backups, FileInstaller, Recorded, Upgrade};
@@ -133,8 +134,8 @@ pub enum InstallError {
         report: Report,
         note: Option<String>,
     },
-    /// 有程式開著這次升級要取代或搬走的檔案（程式名稱，不重複）。什麼都還沒寫。
-    InUse { apps: Vec<String> },
+    /// 有程式開著這次升級要取代或搬走的檔案（名稱不重複）。什麼都還沒寫。
+    InUse { apps: Vec<BusyApp> },
 }
 
 impl fmt::Display for InstallError {
@@ -185,7 +186,7 @@ impl fmt::Display for InstallError {
                 Ok(())
             }
             Self::InUse { apps } => {
-                write!(f, "有程式正在使用要更新的檔案：{}", apps.join("、"))
+                write!(f, "有程式正在使用要更新的檔案：{}", joined_names(apps))
             }
         }
     }
@@ -901,7 +902,7 @@ fn install_with(
                 Ok(apps) if !apps.is_empty() => {
                     log(&format!(
                         "有程式正在使用要更新的檔案：{}，什麼都沒做",
-                        apps.join("、")
+                        joined_names(&apps)
                     ));
                     return Err(InstallError::InUse { apps });
                 }

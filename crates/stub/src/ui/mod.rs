@@ -19,6 +19,7 @@ pub use window::{Notifier, RunOptions, run, run_with};
 
 use std::path::PathBuf;
 
+use crate::busy::BusyApp;
 use crate::item::Item;
 
 /// 這個畫面是安裝還是解除安裝（對應 ADR-0001 的兩種身分）。
@@ -155,10 +156,10 @@ pub enum Outcome {
     Uninstalled { kept: Vec<Item> },
     /// 解除安裝沒做完，列出還在的東西
     UninstallIncomplete(Vec<Item>),
-    /// 有程式開著要刪的檔案，什麼都沒動（程式名稱，任務單 024）
-    UninstallInUse(Vec<String>),
-    /// 有程式開著升級要取代或搬走的檔案，什麼都沒動（程式名稱，任務單 060）
-    InstallInUse(Vec<String>),
+    /// 有程式開著要刪的檔案，什麼都沒動（任務單 024）
+    UninstallInUse(Vec<BusyApp>),
+    /// 有程式開著升級要取代或搬走的檔案，什麼都沒動（任務單 060）
+    InstallInUse(Vec<BusyApp>),
     /// 使用者在權限確認視窗按了「否」：回到拖曳頁，勾選框下方顯示說明
     ElevationDenied,
     /// 寫檔程式在安裝途中意外結束：未完成的變更要等下次執行安裝程式時還原

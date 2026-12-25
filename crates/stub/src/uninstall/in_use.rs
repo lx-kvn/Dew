@@ -16,8 +16,55 @@ use windows::Win32::System::RestartManager::{
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
-/// 開著 `files` 裡任何一個的程式名稱（去掉重複，照 Windows 回的順序）。沒有就是空的。
-pub fn who_uses(files: &[PathBuf]) -> io::Result<Vec<String>> {
+use crate::busy::{BusyApp, BusyKind};
+
+/// 正在使用檔案的一個行程。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Using {
+    pub app: BusyApp,
+    pub pid: u32,
+    /// 行程的啟動時間（`FILETIME` 的 64 位元值）。Windows 會重複使用行程代碼，
+    /// 所以辨識行程時要一併比對啟動時間（ADR-0018 第 4 節）。
+    pub started: u64,
+}
+
+/// 開著 `files` 裡任何一個的程式（名稱相同的合併成一筆）。沒有就是空的。
+pub fn who_uses(files: &[PathBuf]) -> io::Result<Vec<BusyApp>> {
+    processes(files).map(|list| merge(&list))
+}
+
+/// 合併名稱相同的行程。順序是每個名稱第一次出現的順序。
+/// 種類不同時依序採用 `System`、`Explorer`、`Window`、`NoWindow`。
+pub fn merge(list: &[Using]) -> Vec<BusyApp> {
+    let rank = |kind| match kind {
+        BusyKind::System => 3,
+        BusyKind::Explorer => 2,
+        BusyKind::Window => 1,
+        BusyKind::NoWindow => 0,
+    };
+    let mut out: Vec<BusyApp> = Vec::new();
+    for u in list {
+        match out.iter_mut().find(|a| a.name == u.app.name) {
+            Some(a) if rank(u.app.kind) > rank(a.kind) => a.kind = u.app.kind,
+            Some(_) => {}
+            None => out.push(u.app.clone()),
+        }
+    }
+    out
+}
+
+/// Restart Manager 的種類（`RM_APP_TYPE`）對應到 [`BusyKind`]。不認得的值當作系統程式。
+fn kind_of(rm_type: i32) -> BusyKind {
+    match rm_type {
+        1 | 2 => BusyKind::Window,
+        0 | 5 => BusyKind::NoWindow,
+        4 => BusyKind::Explorer,
+        _ => BusyKind::System,
+    }
+}
+
+/// 開著 `files` 裡任何一個的行程。每個行程一筆，不合併，順序與 Windows 傳回的相同。
+pub fn processes(files: &[PathBuf]) -> io::Result<Vec<Using>> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -31,7 +78,7 @@ pub fn who_uses(files: &[PathBuf]) -> io::Result<Vec<String>> {
     r
 }
 
-fn list(session: u32, files: &[PathBuf]) -> io::Result<Vec<String>> {
+fn list(session: u32, files: &[PathBuf]) -> io::Result<Vec<Using>> {
     let names: Vec<HSTRING> = files.iter().map(|p| HSTRING::from(p.as_path())).collect();
     let ptrs: Vec<PCWSTR> = names.iter().map(|h| PCWSTR(h.as_ptr())).collect();
     // SAFETY: ptrs 指到 names 裡的字串，兩個都活到這個函式結束。
@@ -58,7 +105,7 @@ fn list(session: u32, files: &[PathBuf]) -> io::Result<Vec<String>> {
         break n as usize;
     };
 
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<Using> = Vec::new();
     for p in &buf[..n.min(buf.len())] {
         let end = p
             .strAppName
@@ -71,9 +118,15 @@ fn list(session: u32, files: &[PathBuf]) -> io::Result<Vec<String>> {
         if name.is_empty() {
             name = format!("程式 {}", p.Process.dwProcessId);
         }
-        if !out.contains(&name) {
-            out.push(name);
-        }
+        let t = p.Process.ProcessStartTime;
+        out.push(Using {
+            app: BusyApp {
+                name,
+                kind: kind_of(p.ApplicationType.0),
+            },
+            pid: p.Process.dwProcessId,
+            started: (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime),
+        });
     }
     Ok(out)
 }
@@ -83,5 +136,83 @@ fn ok(e: WIN32_ERROR) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::from_raw_os_error(e.0 as i32))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::testing::TestEnv;
+
+    fn using(name: &str, kind: BusyKind, pid: u32) -> Using {
+        Using {
+            app: app(name, kind),
+            pid,
+            started: 1,
+        }
+    }
+
+    fn app(name: &str, kind: BusyKind) -> BusyApp {
+        BusyApp {
+            name: name.into(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn 種類的對應() {
+        for (rm_type, kind) in [
+            (0, BusyKind::NoWindow),
+            (1, BusyKind::Window),
+            (2, BusyKind::Window),
+            (3, BusyKind::System),
+            (4, BusyKind::Explorer),
+            (5, BusyKind::NoWindow),
+            (1000, BusyKind::System),
+            (77, BusyKind::System),
+            (-1, BusyKind::System),
+        ] {
+            assert_eq!(kind_of(rm_type), kind, "{rm_type}");
+        }
+    }
+
+    #[test]
+    fn 合併名稱相同的行程() {
+        let got = merge(&[
+            using("A", BusyKind::NoWindow, 1),
+            using("B", BusyKind::NoWindow, 2),
+            using("A", BusyKind::Window, 3),
+        ]);
+        assert_eq!(
+            got,
+            vec![app("A", BusyKind::Window), app("B", BusyKind::NoWindow)]
+        );
+    }
+
+    #[test]
+    fn 合併時系統的種類優先() {
+        for (first, second, kind) in [
+            (BusyKind::Window, BusyKind::System, BusyKind::System),
+            (BusyKind::System, BusyKind::Window, BusyKind::System),
+            (BusyKind::Window, BusyKind::Explorer, BusyKind::Explorer),
+            (BusyKind::Explorer, BusyKind::Window, BusyKind::Explorer),
+        ] {
+            let got = merge(&[using("A", first, 1), using("A", second, 2)]);
+            assert_eq!(got, vec![app("A", kind)], "{first:?}、{second:?}");
+        }
+    }
+
+    #[test]
+    fn 查到自己開著的檔案() {
+        let t = TestEnv::new();
+        let path = t.root.join("open.bin");
+        let file = std::fs::File::create(&path).unwrap();
+        let got = processes(std::slice::from_ref(&path)).unwrap();
+        drop(file);
+        let own = got
+            .iter()
+            .find(|u| u.pid == std::process::id())
+            .unwrap_or_else(|| panic!("應該查到測試行程：{got:?}"));
+        assert_ne!(own.started, 0);
     }
 }

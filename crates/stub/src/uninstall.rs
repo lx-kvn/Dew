@@ -27,6 +27,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::busy::{BusyApp, joined_names};
 use crate::env::Env;
 use crate::install::UNINSTALL_EXE;
 use crate::journal::{self, JournalError, Op, Run};
@@ -62,8 +63,8 @@ pub enum UninstallError {
     Mismatch(String),
     /// 允許的根不放行。
     Roots(Reject),
-    /// 有程式開著會被刪的檔案（程式名稱）。什麼都沒動，結束那些程式後再拆一次。
-    InUse(Vec<String>),
+    /// 有程式開著會被刪的檔案。什麼都沒動，結束那些程式後再拆一次。
+    InUse(Vec<BusyApp>),
     /// 有項目沒拆掉（`Refused`、`Failed`）：日誌留著，重跑會接著拆。
     Incomplete(UninstallReport),
     /// 項目都拆了，但收尾（刪日誌、刪資料夾）失敗：日誌如果還在，重跑會接著收。
@@ -79,10 +80,10 @@ impl fmt::Display for UninstallError {
             Self::Journal(e) => write!(f, "解除安裝紀錄讀不懂，為了安全先不動：{e}"),
             Self::Mismatch(why) => write!(f, "解除安裝紀錄對不起來，為了安全先不動：{why}"),
             Self::Roots(r) => write!(f, "解除安裝紀錄指到不被允許的位置：{r}"),
-            Self::InUse(names) => write!(
+            Self::InUse(apps) => write!(
                 f,
                 "這些程式開著要刪的檔案，什麼都沒動：{}",
-                names.join("、")
+                joined_names(apps)
             ),
             Self::Incomplete(r) => write!(
                 f,
@@ -111,11 +112,11 @@ struct Hooks {
     skip_in_use_check: bool,
 }
 
-/// 倒數之前先問一次：有沒有程式開著會被刪的檔案（程式名稱，沒有就空的）。
+/// 倒數之前先問一次：有沒有程式開著會被刪的檔案（沒有就空的）。
 ///
 /// 只讀日誌、只問 Windows，不碰任何檔案和登錄表。讀不懂日誌或問不到就當沒有，
 /// 交給真的拆時 [`uninstall`] 的檢查（那裡也會擋讀不懂的日誌）。
-pub fn in_use_now(journal_path: &Path) -> Vec<String> {
+pub fn in_use_now(journal_path: &Path) -> Vec<BusyApp> {
     let Ok(runs) = journal::read(journal_path) else {
         return Vec::new();
     };
@@ -262,10 +263,10 @@ fn uninstall_with(
         if let Some(r) = &running {
             files.retain(|f| !f.as_os_str().eq_ignore_ascii_case(r.exe.as_os_str()));
         }
-        if let Ok(names) = in_use::who_uses(&files)
-            && !names.is_empty()
+        if let Ok(apps) = in_use::who_uses(&files)
+            && !apps.is_empty()
         {
-            return Err(UninstallError::InUse(names));
+            return Err(UninstallError::InUse(apps));
         }
     }
 

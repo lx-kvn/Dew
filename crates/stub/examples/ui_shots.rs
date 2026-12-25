@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use stub::busy::{BusyApp, BusyKind};
 use stub::item::Item;
 use stub::ui::{
     AppIcon, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Mode, Outcome, Scene, ScopeOption,
@@ -71,6 +72,17 @@ fn user_path(folder: &str) -> String {
 /// 假的清單內容。「Haze」換成指定的程式名稱。
 fn list(name: &str, items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.replace("Haze", name)).collect()
+}
+
+/// 假的正在使用檔案的程式。畫面目前只使用名稱。
+fn apps(name: &str, items: &[&str]) -> Vec<BusyApp> {
+    list(name, items)
+        .into_iter()
+        .map(|name| BusyApp {
+            name,
+            kind: BusyKind::Window,
+        })
+        .collect()
 }
 
 fn paths(name: &str, items: &[&str]) -> Vec<Item> {
@@ -296,12 +308,12 @@ fn main() -> ExitCode {
         (
             "19-uninstall-in-use",
             &uninstall,
-            Scene::Result(Outcome::UninstallInUse(list(&name, &["Haze"]))),
+            Scene::Result(Outcome::UninstallInUse(apps(&name, &["Haze"]))),
         ),
         (
             "20-uninstall-in-use-many",
             &uninstall,
-            Scene::Result(Outcome::UninstallInUse(list(&name, &["Haze", "記事本"]))),
+            Scene::Result(Outcome::UninstallInUse(apps(&name, &["Haze", "記事本"]))),
         ),
         ("21-upgrade", &upgrade, Scene::Initial),
         ("22-upgrade-dragging", &upgrade, Scene::Dragging),
@@ -351,7 +363,7 @@ fn main() -> ExitCode {
         (
             "34-install-in-use",
             &upgrade,
-            Scene::Result(Outcome::InstallInUse(list(&name, &["Haze"]))),
+            Scene::Result(Outcome::InstallInUse(apps(&name, &["Haze"]))),
         ),
         ("35-scope-off", &scope_off, Scene::Initial),
         ("36-scope-on", &scope_on, Scene::Initial),
