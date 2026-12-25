@@ -10,9 +10,11 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::gfx::*;
+use super::texts;
 use super::{Blocked, Cause, InstallKind, Mode, Outcome, Screen};
 use ui::color::*;
 use ui::geom::*;
+use ui::i18n::Text;
 use ui::shadow::*;
 use ui::spring::Spring;
 use ui::text::measure;
@@ -59,15 +61,10 @@ const FADE_IN_START: f32 = 0.25;
 const GRACE_SECS: f32 = 4.0;
 /// 倒數結束時進度條到 25%，真正的進度接在 25%～100%。
 const GRACE_BAR: f32 = 0.25;
-/// 倒數期間進度條底下的按鈕（Windows 繁中的用詞）
-const UNDO_LABEL: &str = "復原";
 /// 「復原」按鈕的位置：進度條（y 328～332）下方
 const UNDO_TOP: f32 = 352.0;
 /// 拖曳頁下方範圍勾選框那一列的垂直中心
 const OPT_Y: f32 = 366.0;
-const OPT_LABEL: &str = "供此電腦的所有使用者使用";
-/// 使用者在權限確認視窗按了「否」之後的說明。安裝和解除安裝共用。
-const DENIED_TEXT: &str = "未取得系統管理員權限。";
 /// 完成頁最多有三個按鈕，另外兩個加間距約 270，視窗寬 600、左右各留 32 後剩 536，所以主要按鈕最多約 240。
 const OPEN_BTN_MAX_W: f32 = 240.0;
 
@@ -422,6 +419,16 @@ impl App {
         if self.dark { DARK } else { LIGHT }
     }
 
+    /// 目前語言的文字。
+    fn tr(&self, t: Text) -> &'static str {
+        t.get(self.s.lang)
+    }
+
+    /// 目前語言的文字，並代入占位符。
+    fn trf(&self, t: Text, args: &[(&str, &str)]) -> String {
+        t.fill(self.s.lang, args)
+    }
+
     // ---------- 狀態切換 ----------
 
     fn go_to(&mut self, page: Page) {
@@ -438,12 +445,12 @@ impl App {
 
     /// 完成頁主要按鈕的文字。程式名稱放得下時寫「開啟「名稱」」，否則寫「開啟應用程式」。
     fn open_label(&self) -> String {
-        let label = format!("開啟「{}」", self.s.name);
+        let label = self.trf(texts::OPEN_NAMED, &[("n", &self.s.name)]);
         let w = measure(&self.dw, &label, &self.fonts.button, 300.0).0 + 48.0;
         if w <= OPEN_BTN_MAX_W {
             label
         } else {
-            "開啟應用程式".to_string()
+            self.tr(texts::OPEN_APP).to_string()
         }
     }
 
@@ -458,164 +465,173 @@ impl App {
             }
             Outcome::Installed { kept, left_behind } => {
                 let title = match &self.s.kind {
-                    InstallKind::Fresh => format!("已安裝「{n}」"),
-                    InstallKind::Upgrade { .. } => format!("已更新「{n}」"),
-                    InstallKind::Reinstall { .. } => format!("已重新安裝「{n}」"),
-                    InstallKind::Downgrade { .. } | InstallKind::Unordered { .. } => {
-                        format!("已安裝「{n}」{}", self.s.new_version)
-                    }
+                    InstallKind::Fresh => self.trf(texts::DONE_INSTALL, &[("n", n)]),
+                    InstallKind::Upgrade { .. } => self.trf(texts::DONE_UPDATE, &[("n", n)]),
+                    InstallKind::Reinstall { .. } => self.trf(texts::DONE_REINSTALL, &[("n", n)]),
+                    InstallKind::Downgrade { .. } | InstallKind::Unordered { .. } => self.trf(
+                        texts::DONE_INSTALL_VERSION,
+                        &[("n", n), ("v", &self.s.new_version)],
+                    ),
                 };
                 let msg = match (*left_behind, kept.is_empty()) {
                     (false, true) => String::new(),
-                    (true, true) => {
-                        "部分暫存檔案無法刪除，下次執行安裝程式時會再試一次。".into()
-                    }
-                    (false, false) => "下列檔案在安裝後有變更，已改名保留：".into(),
-                    (true, false) => {
-                        "部分暫存檔案無法刪除，下次執行安裝程式時會再試一次。下列檔案在安裝後有變更，已改名保留：".into()
-                    }
+                    (true, true) => self.tr(texts::MSG_TEMP_LEFT).to_string(),
+                    (false, false) => self.tr(texts::MSG_KEPT_INSTALL).to_string(),
+                    (true, false) => self.tr(texts::MSG_TEMP_LEFT_KEPT).to_string(),
                 };
                 let mut buttons = Vec::new();
                 if !kept.is_empty() {
-                    buttons.push(btn("在檔案總管中顯示", Act::OpenFolder, false));
+                    buttons.push(btn(
+                        self.tr(texts::SHOW_IN_EXPLORER),
+                        Act::OpenFolder,
+                        false,
+                    ));
                 }
-                buttons.push(btn("關閉", Act::Done, false));
+                buttons.push(btn(self.tr(texts::CLOSE), Act::Done, false));
                 buttons.push(btn(&self.open_label(), Act::OpenApp, true));
                 Info::new(Glyph::Check, title, msg, kept.clone(), buttons)
             }
             Outcome::InstallRolledBack(cause) => Info::new(
                 Glyph::Cross,
-                format!("無法{}「{n}」", self.verb()),
+                self.fail_title(),
                 match cause {
-                    Cause::DiskFull => "磁碟空間不足。所有變更都已還原。".into(),
-                    Cause::Blocked => {
-                        "有檔案無法寫入，可能被防毒軟體或其他程式擋住。所有變更都已還原。".into()
-                    }
-                    Cause::Other => "所有變更都已還原。".into(),
+                    Cause::DiskFull => self.tr(texts::MSG_DISK_FULL).to_string(),
+                    Cause::Blocked => self.tr(texts::MSG_BLOCKED).to_string(),
+                    Cause::Other => self.tr(texts::MSG_ROLLED_BACK).to_string(),
                 },
                 vec![],
-                vec![btn("關閉", Act::Done, true)],
+                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             Outcome::InstallIncomplete(left) => Info::new(
                 Glyph::Bang,
-                format!("無法{}「{n}」", self.verb()),
-                "下列項目無法移除，下次執行安裝程式時會再試一次。".into(),
+                self.fail_title(),
+                self.trf(texts::MSG_INSTALL_INCOMPLETE, &[]),
                 left.clone(),
-                vec![btn("關閉", Act::Done, true)],
+                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             Outcome::AlreadyInstalled => self.blocked_info(),
             // 取消並收乾淨：一定要講清楚什麼都沒裝。視窗直接消失的話，
             // 使用者可能以為已經裝好了（2026-12-13 使用者決定）。
             Outcome::Cancelled => Info::new(
                 Glyph::Stopped,
-                format!("已取消{}「{n}」", self.verb()),
+                match &self.s.kind {
+                    InstallKind::Upgrade { .. } => self.trf(texts::CANCELLED_UPDATE, &[("n", n)]),
+                    InstallKind::Reinstall { .. } => {
+                        self.trf(texts::CANCELLED_REINSTALL, &[("n", n)])
+                    }
+                    InstallKind::Fresh
+                    | InstallKind::Downgrade { .. }
+                    | InstallKind::Unordered { .. } => {
+                        self.trf(texts::CANCELLED_INSTALL, &[("n", n)])
+                    }
+                },
                 if matches!(self.s.kind, InstallKind::Fresh) {
-                    "沒有安裝任何東西。".into()
+                    self.tr(texts::MSG_NOTHING_INSTALLED).to_string()
                 } else {
-                    "沒有變更任何東西。".into()
+                    self.tr(texts::MSG_NOTHING_CHANGED).to_string()
                 },
                 vec![],
-                vec![btn("關閉", Act::Done, true)],
+                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             Outcome::Uninstalled { kept } if !kept.is_empty() => Info::new(
                 Glyph::Check,
-                format!("已解除安裝「{n}」"),
-                "下列項目在安裝後有變更，為避免遺失資料而保留：".into(),
+                self.trf(texts::DONE_UNINSTALL, &[("n", n)]),
+                self.tr(texts::MSG_UNINSTALL_KEPT).to_string(),
                 kept.clone(),
                 vec![
-                    btn("在檔案總管中顯示", Act::OpenFolder, false),
-                    btn("關閉", Act::Done, true),
+                    btn(self.tr(texts::SHOW_IN_EXPLORER), Act::OpenFolder, false),
+                    btn(self.tr(texts::CLOSE), Act::Done, true),
                 ],
             ),
             Outcome::Uninstalled { .. } => Info::new(
                 Glyph::Check,
-                format!("已解除安裝「{n}」"),
+                self.trf(texts::DONE_UNINSTALL, &[("n", n)]),
                 String::new(),
                 vec![],
-                vec![btn("關閉", Act::Done, true)],
+                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             // 拆之前已經檢查過有沒有程式開著，會到這裡的是檢查完才被開起來，或權限之類的問題。
             // 「設定 → 應用程式」的項目和 uninstall.exe 最後才拆，這時候都還在（任務單 024），
             // 所以「再解除安裝一次」做得到。
             Outcome::UninstallIncomplete(left) => Info::new(
                 Glyph::Bang,
-                format!("無法完整解除安裝「{n}」"),
-                format!("下列檔案無法移除，可能正在使用中。結束「{n}」後再試一次。"),
+                self.trf(texts::FAIL_UNINSTALL_PARTIAL, &[("n", n)]),
+                self.trf(texts::MSG_UNINSTALL_INCOMPLETE, &[("n", n)]),
                 left.clone(),
-                vec![btn("關閉", Act::Done, true)],
+                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             // 什麼都沒動，只是要等使用者先結束程式：不是錯誤，用「資訊」的符號。
             Outcome::UninstallInUse(names) if names.len() == 1 => {
                 let p = &names[0];
                 Info::new(
                     Glyph::Info,
-                    format!("「{p}」正在執行"),
-                    format!("沒有移除任何東西。結束「{p}」後，再解除安裝一次。"),
+                    self.trf(texts::TITLE_RUNNING, &[("p", p)]),
+                    self.trf(texts::MSG_RUNNING_UNINSTALL, &[("p", p)]),
                     vec![],
-                    vec![btn("關閉", Act::Done, true)],
+                    vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
                 )
             }
             Outcome::UninstallInUse(names) => Info::new(
                 Glyph::Info,
-                format!("有程式正在使用「{n}」"),
-                "沒有移除任何東西。結束下列程式後，再解除安裝一次：".into(),
+                self.trf(texts::TITLE_IN_USE, &[("n", n)]),
+                self.tr(texts::MSG_IN_USE_UNINSTALL).to_string(),
                 names.clone(),
-                vec![btn("關閉", Act::Done, true)],
+                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             // 升級前先查過，什麼都沒動，只是要等使用者先結束程式（任務單 060）。
             Outcome::InstallInUse(names) if names.len() == 1 => {
                 let p = &names[0];
                 Info::new(
                     Glyph::Info,
-                    format!("「{p}」正在執行"),
-                    format!("沒有變更任何檔案。結束「{p}」後，再安裝一次。"),
+                    self.trf(texts::TITLE_RUNNING, &[("p", p)]),
+                    self.trf(texts::MSG_RUNNING_INSTALL, &[("p", p)]),
                     vec![],
-                    vec![btn("關閉", Act::Done, true)],
+                    vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
                 )
             }
             Outcome::InstallInUse(names) => Info::new(
                 Glyph::Info,
-                format!("有程式正在使用「{n}」"),
-                "沒有變更任何檔案。結束下列程式後，再安裝一次：".into(),
+                self.trf(texts::TITLE_IN_USE, &[("n", n)]),
+                self.tr(texts::MSG_IN_USE_INSTALL).to_string(),
                 names.clone(),
-                vec![btn("關閉", Act::Done, true)],
+                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             Outcome::InstallInterrupted => Info::new(
                 Glyph::Cross,
-                format!("無法{}「{n}」", self.verb()),
-                "安裝已中斷。下次執行安裝程式時，會還原未完成的變更。".into(),
+                self.fail_title(),
+                self.tr(texts::MSG_INSTALL_INTERRUPTED).to_string(),
                 vec![],
-                vec![btn("關閉", Act::Done, true)],
+                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             // ElevationDenied 正常不會走到結果頁（work_done 直接回到拖曳頁），
             // 若還是走到這裡，就和 InstallNotStarted 顯示相同的頁面。
             Outcome::ElevationDenied | Outcome::InstallNotStarted => Info::new(
                 Glyph::Cross,
-                format!("無法{}「{n}」", self.verb()),
-                "沒有變更任何檔案。".into(),
+                self.fail_title(),
+                self.tr(texts::MSG_NO_FILE_CHANGED).to_string(),
                 vec![],
-                vec![btn("關閉", Act::Done, true)],
+                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             Outcome::UninstallFailed { removed: false } => Info::new(
                 Glyph::Cross,
-                format!("無法解除安裝「{n}」"),
-                "沒有移除任何東西。".into(),
+                self.trf(texts::FAIL_UNINSTALL, &[("n", n)]),
+                self.tr(texts::MSG_NOTHING_REMOVED).to_string(),
                 vec![],
-                vec![btn("關閉", Act::Done, true)],
+                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             Outcome::UninstallFailed { removed: true } => Info::new(
                 Glyph::Bang,
-                format!("無法完整解除安裝「{n}」"),
-                format!("「{n}」已移除，但部分資料夾無法刪除。"),
+                self.trf(texts::FAIL_UNINSTALL_PARTIAL, &[("n", n)]),
+                self.trf(texts::MSG_UNINSTALL_LEFTOVER, &[("n", n)]),
                 vec![],
-                vec![btn("關閉", Act::Done, true)],
+                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
             Outcome::UninstallInterrupted => Info::new(
                 Glyph::Bang,
-                format!("無法完整解除安裝「{n}」"),
-                "解除安裝已中斷。再解除安裝一次，以移除其餘項目。".into(),
+                self.trf(texts::FAIL_UNINSTALL_PARTIAL, &[("n", n)]),
+                self.tr(texts::MSG_UNINSTALL_INTERRUPTED).to_string(),
                 vec![],
-                vec![btn("關閉", Act::Done, true)],
+                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
         }
     }
@@ -624,10 +640,10 @@ impl App {
         let n = &self.s.name;
         Info::new(
             Glyph::Info,
-            format!("「{n}」{} 已安裝", self.s.version),
-            "若要重新安裝，請先解除安裝目前的版本。".into(),
+            self.trf(texts::TITLE_ALREADY, &[("n", n), ("v", &self.s.version)]),
+            self.tr(texts::MSG_ALREADY).to_string(),
             vec![],
-            vec![btn("關閉", Act::Done, true)],
+            vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
         )
     }
 
@@ -635,33 +651,28 @@ impl App {
     fn scope_blocked_info(&self, b: Blocked) -> Info {
         let n = &self.s.name;
         let msg = match b {
-            Blocked::LockedToMachine => format!(
-                "「{n}」已安裝給目前使用者，此版本只能安裝給此電腦的所有使用者。解除安裝目前的版本後，再安裝一次。"
-            ),
-            Blocked::LockedToUser => format!(
-                "「{n}」已安裝給此電腦的所有使用者，此版本只能安裝給目前使用者。解除安裝目前的版本後，再安裝一次。"
-            ),
-            Blocked::InstalledInBoth => format!(
-                "「{n}」同時安裝給目前使用者和此電腦的所有使用者。解除安裝其中一份後，再安裝一次。"
-            ),
+            Blocked::LockedToMachine => self.trf(texts::MSG_LOCKED_MACHINE, &[("n", n)]),
+            Blocked::LockedToUser => self.trf(texts::MSG_LOCKED_USER, &[("n", n)]),
+            Blocked::InstalledInBoth => self.trf(texts::MSG_BOTH, &[("n", n)]),
         };
         Info::new(
             Glyph::Info,
-            format!("無法安裝「{n}」"),
+            self.trf(texts::CANNOT_INSTALL, &[("n", n)]),
             msg,
             vec![],
-            vec![btn("關閉", Act::Done, true)],
+            vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
         )
     }
 
-    /// 畫面上的動詞：「安裝」「更新」「重新安裝」。
-    fn verb(&self) -> &'static str {
+    /// 安裝失敗的標題：「無法安裝」「無法更新」「無法重新安裝」。
+    fn fail_title(&self) -> String {
+        let n = &self.s.name;
         match &self.s.kind {
             InstallKind::Fresh | InstallKind::Unordered { .. } | InstallKind::Downgrade { .. } => {
-                "安裝"
+                self.trf(texts::FAIL_INSTALL, &[("n", n)])
             }
-            InstallKind::Upgrade { .. } => "更新",
-            InstallKind::Reinstall { .. } => "重新安裝",
+            InstallKind::Upgrade { .. } => self.trf(texts::FAIL_UPDATE, &[("n", n)]),
+            InstallKind::Reinstall { .. } => self.trf(texts::FAIL_REINSTALL, &[("n", n)]),
         }
     }
 
@@ -672,18 +683,19 @@ impl App {
             InstallKind::Upgrade { from }
             | InstallKind::Unordered { from }
             | InstallKind::Reinstall { from }
-            | InstallKind::Downgrade { from } => {
-                Some((self.s.new_version.clone(), format!("已安裝 {from}")))
-            }
+            | InstallKind::Downgrade { from } => Some((
+                self.s.new_version.clone(),
+                self.trf(texts::INSTALLED_VERSION, &[("from", from)]),
+            )),
         }
     }
 
     /// 降版警告。不是降版時是 `None`。
     fn downgrade_warning(&self) -> Option<String> {
         match &self.s.kind {
-            InstallKind::Downgrade { from } => Some(format!(
-                "安裝後會以 {} 取代較新的 {from}。",
-                self.s.new_version
+            InstallKind::Downgrade { from } => Some(self.trf(
+                texts::DOWNGRADE_WARNING,
+                &[("v", &self.s.new_version), ("from", from)],
             )),
             _ => None,
         }
@@ -693,11 +705,17 @@ impl App {
     fn progress_text(&self) -> String {
         let n = &self.s.name;
         if self.cancelling {
-            "正在取消…".to_string()
+            self.trf(texts::PROGRESS_CANCEL, &[])
         } else if self.mode == Mode::Uninstall {
-            format!("正在解除安裝「{n}」…")
+            self.trf(texts::PROGRESS_UNINSTALL, &[("n", n)])
         } else {
-            format!("正在{}「{n}」…", self.verb())
+            match &self.s.kind {
+                InstallKind::Upgrade { .. } => self.trf(texts::PROGRESS_UPDATE, &[("n", n)]),
+                InstallKind::Reinstall { .. } => self.trf(texts::PROGRESS_REINSTALL, &[("n", n)]),
+                InstallKind::Fresh
+                | InstallKind::Unordered { .. }
+                | InstallKind::Downgrade { .. } => self.trf(texts::PROGRESS_INSTALL, &[("n", n)]),
+            }
         }
     }
 
@@ -720,22 +738,24 @@ impl App {
         match proposed {
             Some(p) => Info::new(
                 Glyph::Info,
-                format!("已有名為「{existing}」的資料夾"),
-                format!("此資料夾不是由「{n}」安裝的，其中的檔案不會變更。"),
+                self.trf(texts::TITLE_CONFLICT, &[("existing", &existing)]),
+                self.trf(texts::MSG_CONFLICT, &[("n", n)]),
                 vec![],
                 vec![
-                    btn("取消", Act::Back, false),
-                    btn(&format!("安裝到「{p}」"), Act::UseProposed, true),
+                    btn(self.tr(texts::CANCEL), Act::Back, false),
+                    btn(
+                        &self.trf(texts::INSTALL_TO, &[("p", &p)]),
+                        Act::UseProposed,
+                        true,
+                    ),
                 ],
             ),
             None => Info::new(
                 Glyph::Info,
-                format!("無法安裝「{n}」"),
-                format!(
-                    "安裝位置已有名為「{existing}」的資料夾，可改用的名稱也都已使用。沒有安裝任何東西。"
-                ),
+                self.trf(texts::CANNOT_INSTALL, &[("n", n)]),
+                self.trf(texts::MSG_CONFLICT_FULL, &[("existing", &existing)]),
                 vec![],
-                vec![btn("關閉", Act::Done, true)],
+                vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
         }
     }
@@ -1227,7 +1247,7 @@ impl App {
     }
 
     fn undo_rect(&self) -> D2D_RECT_F {
-        let w = (measure(&self.dw, UNDO_LABEL, &self.fonts.button, 300.0).0 + 48.0)
+        let w = (measure(&self.dw, self.tr(texts::UNDO), &self.fonts.button, 300.0).0 + 48.0)
             .max(88.0)
             .round();
         let x = ((W - w) / 2.0).round();
@@ -1236,7 +1256,13 @@ impl App {
 
     /// 範圍勾選框那一列（含文字）的點擊範圍。
     fn scope_rect(&self) -> D2D_RECT_F {
-        let tw = measure(&self.dw, OPT_LABEL, &self.fonts.label, 400.0).0;
+        let tw = measure(
+            &self.dw,
+            self.tr(texts::SCOPE_OPTION),
+            &self.fonts.label,
+            400.0,
+        )
+        .0;
         let total = 16.0 + 8.0 + 16.0 + 6.0 + tw;
         let l = ((W - total) / 2.0).round();
         rect(l - 6.0, OPT_Y - 14.0, l + total + 6.0, OPT_Y + 14.0)
@@ -1834,9 +1860,9 @@ impl App {
         let ly = TARGET.1 + ICON / 2.0 + 12.0;
         let col = |cx: f32, y: f32, h: f32| rect(cx - 80.0, y, cx + 80.0, y + h);
         let tl = if install {
-            "安裝位置"
+            self.tr(texts::TARGET_INSTALL)
         } else {
-            "資源回收筒"
+            self.tr(texts::TARGET_TRASH)
         };
         let machine_uninstall = self.shows_uninstall_shield();
         if machine_uninstall && let Some(s) = &g.shield {
@@ -1889,7 +1915,7 @@ impl App {
         if self.waiting {
             self.text(
                 g,
-                "正在等待系統管理員權限…",
+                self.tr(texts::WAITING_ELEVATION),
                 &self.fonts.sub,
                 rect(TARGET.0 - 150.0, ly + 22.0, TARGET.0 + 150.0, ly + 38.0),
                 t.sub,
@@ -1996,7 +2022,7 @@ impl App {
                 down: hot && self.pressed == Some(Hit::Button(0)),
                 focused: live && self.focus == Some(0),
             };
-            self.draw_button(g, t, UNDO_LABEL, &self.undo_rect(), style, ua);
+            self.draw_button(g, t, self.tr(texts::UNDO), &self.undo_rect(), style, ua);
         }
 
         // 拖著的圖示畫在最上面
@@ -2068,10 +2094,16 @@ impl App {
                 );
             }
         }
-        let tw = measure(&self.dw, OPT_LABEL, &self.fonts.label, 400.0).0 + 2.0;
+        let tw = measure(
+            &self.dw,
+            self.tr(texts::SCOPE_OPTION),
+            &self.fonts.label,
+            400.0,
+        )
+        .0 + 2.0;
         self.text(
             g,
-            OPT_LABEL,
+            self.tr(texts::SCOPE_OPTION),
             &self.fonts.label,
             rect(l + 46.0, OPT_Y - 8.0, l + 46.0 + tw, OPT_Y + 12.0),
             t.text,
@@ -2086,7 +2118,7 @@ impl App {
     fn draw_denied(&self, g: &Gfx, t: &Theme, top: f32, a: f32) {
         self.text(
             g,
-            DENIED_TEXT,
+            self.tr(texts::DENIED),
             &self.fonts.sub,
             rect(0.0, top, W, top + 16.0),
             t.danger_text,
@@ -2421,15 +2453,16 @@ mod shadow_tests {
 #[cfg(test)]
 mod grace_tests {
     use super::*;
-    use crate::ui::{AppIcon, ConflictPrompt, ScopeOption, ScopeTarget};
+    use crate::ui::{AppIcon, ConflictPrompt, Lang, ScopeOption, ScopeTarget};
 
-    fn app(mode: Mode, reduced: bool) -> App {
+    fn app_lang(lang: Lang, mode: Mode, reduced: bool) -> App {
         // SAFETY: 一般 COM 呼叫；DirectWrite 的共用工廠不用先初始化 COM
         let dw: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.expect("DirectWrite");
-        let fonts = Fonts::new(&dw).expect("字型");
+        let fonts = Fonts::new(&dw, lang).expect("字型");
         let screen = Screen {
             mode,
+            lang,
             name: "Haze".into(),
             version: "0.2.0".into(),
             install_path: "C:\\Users\\x\\Haze".into(),
@@ -2445,13 +2478,23 @@ mod grace_tests {
         App::new(96.0, dw, fonts, screen, false, reduced)
     }
 
-    fn app_with(kind: InstallKind, new_version: &str, conflict: Option<ConflictPrompt>) -> App {
+    fn app(mode: Mode, reduced: bool) -> App {
+        app_lang(Lang::ZhTw, mode, reduced)
+    }
+
+    fn app_with_lang(
+        lang: Lang,
+        kind: InstallKind,
+        new_version: &str,
+        conflict: Option<ConflictPrompt>,
+    ) -> App {
         // SAFETY: 一般 COM 呼叫；DirectWrite 的共用工廠不用先初始化 COM
         let dw: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.expect("DirectWrite");
-        let fonts = Fonts::new(&dw).expect("字型");
+        let fonts = Fonts::new(&dw, lang).expect("字型");
         let screen = Screen {
             mode: Mode::Install,
+            lang,
             name: "Haze".into(),
             version: "0.2.0".into(),
             install_path: "C:\\Users\\x\\Haze".into(),
@@ -2467,13 +2510,18 @@ mod grace_tests {
         App::new(96.0, dw, fonts, screen, false, false)
     }
 
-    fn app_blocked(blocked: Option<Blocked>, already_installed: bool) -> App {
+    fn app_with(kind: InstallKind, new_version: &str, conflict: Option<ConflictPrompt>) -> App {
+        app_with_lang(Lang::ZhTw, kind, new_version, conflict)
+    }
+
+    fn app_blocked_lang(lang: Lang, blocked: Option<Blocked>, already_installed: bool) -> App {
         // SAFETY: 一般 COM 呼叫；DirectWrite 的共用工廠不用先初始化 COM
         let dw: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.expect("DirectWrite");
-        let fonts = Fonts::new(&dw).expect("字型");
+        let fonts = Fonts::new(&dw, lang).expect("字型");
         let screen = Screen {
             mode: Mode::Install,
+            lang,
             name: "Haze".into(),
             version: "0.2.0".into(),
             install_path: "C:\\Users\\x\\Haze".into(),
@@ -2487,6 +2535,10 @@ mod grace_tests {
             elevated: false,
         };
         App::new(96.0, dw, fonts, screen, false, false)
+    }
+
+    fn app_blocked(blocked: Option<Blocked>, already_installed: bool) -> App {
+        app_blocked_lang(Lang::ZhTw, blocked, already_installed)
     }
 
     fn app_scope(scope: ScopeOption) -> App {
@@ -2505,7 +2557,7 @@ mod grace_tests {
         let a = app(Mode::Install, false);
         let i = a.info_for(&Outcome::InstallInUse(vec!["Haze".into()]));
         assert_eq!(i.title, "「Haze」正在執行");
-        assert_eq!(i.msg, "沒有變更任何檔案。結束「Haze」後，再安裝一次。");
+        assert_eq!(i.msg, "未變更任何檔案。請結束「Haze」後再試一次。");
         assert!(i.lines.is_empty());
         assert_eq!(i.buttons.len(), 1);
         assert_eq!(i.buttons[0].label, "關閉");
@@ -2516,7 +2568,7 @@ mod grace_tests {
         let a = app(Mode::Install, false);
         let i = a.info_for(&Outcome::InstallInUse(vec!["A".into(), "B".into()]));
         assert_eq!(i.title, "有程式正在使用「Haze」");
-        assert_eq!(i.msg, "沒有變更任何檔案。結束下列程式後，再安裝一次：");
+        assert_eq!(i.msg, "未變更任何檔案。請結束下列程式後再試一次：");
         assert_eq!(i.lines, vec!["A".to_string(), "B".to_string()]);
         assert_eq!(i.buttons.len(), 1);
     }
@@ -2852,7 +2904,7 @@ mod grace_tests {
         );
         assert_eq!(
             a.downgrade_warning(),
-            Some("安裝後會以 0.1.0 取代較新的 0.2.0。".to_string())
+            Some("安裝後會以 0.1.0 取代較新的版本 0.2.0。".to_string())
         );
     }
 
@@ -3005,7 +3057,7 @@ mod grace_tests {
             kept: kept.clone(),
             left_behind: false,
         });
-        assert_eq!(i.msg, "下列檔案在安裝後有變更，已改名保留：");
+        assert_eq!(i.msg, "下列檔案在安裝後有變更，已重新命名並保留：");
         assert_eq!(i.lines, kept);
         let buttons: Vec<(&str, Act, bool)> = i
             .buttons
@@ -3074,7 +3126,7 @@ mod grace_tests {
         });
         assert_eq!(
             i.msg,
-            "部分暫存檔案無法刪除，下次執行安裝程式時會再試一次。下列檔案在安裝後有變更，已改名保留："
+            "部分暫存檔案無法刪除，下次執行安裝程式時會再試一次。下列檔案在安裝後有變更，已重新命名並保留："
         );
         assert_eq!(i.lines, kept);
         assert_eq!(i.buttons.len(), 3);
@@ -3112,7 +3164,7 @@ mod grace_tests {
             assert_eq!(i.msg, "下列項目無法移除，下次執行安裝程式時會再試一次。");
             let i = a.info_for(&Outcome::Cancelled);
             assert_eq!(i.title, format!("已取消{verb}「Haze」"));
-            assert_eq!(i.msg, "沒有變更任何東西。");
+            assert_eq!(i.msg, "未變更任何項目。");
         }
     }
 
@@ -3121,7 +3173,7 @@ mod grace_tests {
         let a = app_with(InstallKind::Fresh, "0.2.0", None);
         let i = a.info_for(&Outcome::Cancelled);
         assert_eq!(i.title, "已取消安裝「Haze」");
-        assert_eq!(i.msg, "沒有安裝任何東西。");
+        assert_eq!(i.msg, "未安裝任何項目。");
     }
 
     #[test]
@@ -3137,7 +3189,7 @@ mod grace_tests {
             panic!("應該換到詢問頁");
         };
         assert_eq!(i.title, "已有名為「Haze」的資料夾");
-        assert_eq!(i.msg, "此資料夾不是由「Haze」安裝的，其中的檔案不會變更。");
+        assert_eq!(i.msg, "此資料夾不是由「Haze」安裝的，不會變更其中的檔案。");
         let buttons: Vec<(&str, bool)> = i
             .buttons
             .iter()
@@ -3215,7 +3267,7 @@ mod grace_tests {
         assert_eq!(i.title, "無法安裝「Haze」");
         assert_eq!(
             i.msg,
-            "安裝位置已有名為「Haze」的資料夾，可改用的名稱也都已使用。沒有安裝任何東西。"
+            "安裝位置已有名為「Haze」的資料夾，替代的名稱也都已使用。未安裝任何項目。"
         );
         assert_eq!(i.buttons.len(), 1);
         assert_eq!(i.buttons[0].label, "關閉");
@@ -3556,7 +3608,7 @@ mod grace_tests {
             panic!("應該顯示結果頁");
         };
         assert_eq!(i.title, "無法安裝「Haze」");
-        assert_eq!(i.msg, "沒有變更任何檔案。");
+        assert_eq!(i.msg, "未變更任何檔案。");
         assert_eq!(i.buttons.len(), 1);
         assert_eq!(i.buttons[0].label, "關閉");
         assert!(i.buttons[0].primary);
@@ -3567,15 +3619,15 @@ mod grace_tests {
         let cases = [
             (
                 Blocked::LockedToMachine,
-                "「Haze」已安裝給目前使用者，此版本只能安裝給此電腦的所有使用者。解除安裝目前的版本後，再安裝一次。",
+                "已安裝的「Haze」僅供目前使用者使用，此版本僅供此電腦的所有使用者使用。請先解除安裝目前的版本，再安裝一次。",
             ),
             (
                 Blocked::LockedToUser,
-                "「Haze」已安裝給此電腦的所有使用者，此版本只能安裝給目前使用者。解除安裝目前的版本後，再安裝一次。",
+                "已安裝的「Haze」供此電腦的所有使用者使用，此版本僅供目前使用者使用。請先解除安裝目前的版本，再安裝一次。",
             ),
             (
                 Blocked::InstalledInBoth,
-                "「Haze」同時安裝給目前使用者和此電腦的所有使用者。解除安裝其中一份後，再安裝一次。",
+                "已安裝兩個「Haze」，分別供目前使用者和此電腦的所有使用者使用。請先解除安裝其中一個，再安裝一次。",
             ),
         ];
         for (b, msg) in cases {
@@ -3701,7 +3753,7 @@ mod grace_tests {
         };
         assert!(i.glyph == Glyph::Bang);
         assert_eq!(i.title, "無法完整解除安裝「Haze」");
-        assert_eq!(i.msg, "解除安裝已中斷。再解除安裝一次，以移除其餘項目。");
+        assert_eq!(i.msg, "解除安裝已中斷。請再試一次，以移除其餘項目。");
         assert!(i.lines.is_empty());
         assert_eq!(i.buttons.len(), 1);
         assert_eq!(i.buttons[0].label, "關閉");
@@ -3713,7 +3765,7 @@ mod grace_tests {
         let a = app_uninstall_machine();
         let i = a.info_for(&Outcome::ElevationDenied);
         assert_eq!(i.title, "無法解除安裝「Haze」");
-        assert_eq!(i.msg, "沒有移除任何東西。");
+        assert_eq!(i.msg, "未移除任何項目。");
     }
 
     #[test]
@@ -3751,7 +3803,213 @@ mod grace_tests {
         assert_eq!(i.title, "無法安裝「Haze」");
         assert_eq!(
             i.msg,
-            "「Haze」已安裝給目前使用者，此版本只能安裝給此電腦的所有使用者。解除安裝目前的版本後，再安裝一次。"
+            "已安裝的「Haze」僅供目前使用者使用，此版本僅供此電腦的所有使用者使用。請先解除安裝目前的版本，再安裝一次。"
         );
+    }
+
+    fn assert_no_placeholder(info: &Info, context: &str) {
+        assert!(!info.title.is_empty(), "{context}：標題是空的");
+        for (name, text) in [("標題", info.title.as_str()), ("內文", info.msg.as_str())] {
+            assert!(
+                !text.contains('{') && !text.contains('}'),
+                "{context}：{name}留下了占位符「{text}」"
+            );
+        }
+        for button in &info.buttons {
+            assert!(
+                !button.label.contains('{') && !button.label.contains('}'),
+                "{context}：按鈕留下了占位符「{}」",
+                button.label
+            );
+        }
+    }
+
+    #[test]
+    fn 每個結果頁_四種語言都沒有留下占位符() {
+        let kinds = [
+            InstallKind::Fresh,
+            InstallKind::Upgrade {
+                from: "0.2.0".into(),
+            },
+            InstallKind::Unordered {
+                from: "0.2.0".into(),
+            },
+            InstallKind::Reinstall {
+                from: "0.2.0".into(),
+            },
+            InstallKind::Downgrade {
+                from: "0.2.0".into(),
+            },
+        ];
+        let outcomes = [
+            Outcome::Installed {
+                kept: vec![],
+                left_behind: false,
+            },
+            Outcome::Installed {
+                kept: vec!["a.txt".into()],
+                left_behind: false,
+            },
+            Outcome::Installed {
+                kept: vec![],
+                left_behind: true,
+            },
+            Outcome::Installed {
+                kept: vec!["a.txt".into()],
+                left_behind: true,
+            },
+            Outcome::InstallRolledBack(Cause::DiskFull),
+            Outcome::InstallRolledBack(Cause::Blocked),
+            Outcome::InstallRolledBack(Cause::Other),
+            Outcome::InstallIncomplete(vec!["a.txt".into()]),
+            Outcome::AlreadyInstalled,
+            Outcome::Cancelled,
+            Outcome::Uninstalled { kept: vec![] },
+            Outcome::Uninstalled {
+                kept: vec!["a.txt".into()],
+            },
+            Outcome::UninstallIncomplete(vec!["a.txt".into()]),
+            Outcome::UninstallInUse(vec!["A".into()]),
+            Outcome::UninstallInUse(vec!["A".into(), "B".into()]),
+            Outcome::InstallInUse(vec!["A".into()]),
+            Outcome::InstallInUse(vec!["A".into(), "B".into()]),
+            Outcome::ElevationDenied,
+            Outcome::InstallInterrupted,
+            Outcome::InstallNotStarted,
+            Outcome::UninstallFailed { removed: false },
+            Outcome::UninstallFailed { removed: true },
+            Outcome::UninstallInterrupted,
+        ];
+        for lang in Lang::ALL {
+            for kind in &kinds {
+                let a = app_with_lang(lang, kind.clone(), "0.2.0", None);
+                for outcome in &outcomes {
+                    let info = a.info_for(outcome);
+                    assert_no_placeholder(&info, &format!("{lang:?} {kind:?} {outcome:?}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 撞名和不能安裝的頁面_四種語言都沒有留下占位符() {
+        for lang in Lang::ALL {
+            let a = app_with_lang(
+                lang,
+                InstallKind::Fresh,
+                "0.2.0",
+                conflict("Haze", Some("Haze 2")),
+            );
+            assert_no_placeholder(&a.conflict_info(), &format!("{lang:?} 撞名詢問頁"));
+
+            let a = app_with_lang(lang, InstallKind::Fresh, "0.2.0", conflict("Haze", None));
+            assert_no_placeholder(&a.conflict_info(), &format!("{lang:?} 撞名找不到名稱"));
+
+            let a = app_blocked_lang(lang, None, true);
+            assert_no_placeholder(&a.blocked_info(), &format!("{lang:?} 已安裝"));
+
+            for blocked in [
+                Blocked::LockedToMachine,
+                Blocked::LockedToUser,
+                Blocked::InstalledInBoth,
+            ] {
+                let a = app_blocked_lang(lang, Some(blocked), false);
+                assert_no_placeholder(
+                    &a.scope_blocked_info(blocked),
+                    &format!("{lang:?} {blocked:?}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 進度文字_依安裝種類() {
+        let cases = [
+            (
+                Lang::ZhTw,
+                "正在安裝「Haze」…",
+                "正在更新「Haze」…",
+                "正在重新安裝「Haze」…",
+                "正在解除安裝「Haze」…",
+                "正在取消…",
+            ),
+            (
+                Lang::En,
+                "Installing “Haze”…",
+                "Updating “Haze”…",
+                "Reinstalling “Haze”…",
+                "Uninstalling “Haze”…",
+                "Canceling…",
+            ),
+        ];
+        for (lang, install, update, reinstall, uninstall, cancel) in cases {
+            let kinds = [
+                (InstallKind::Fresh, install),
+                (
+                    InstallKind::Upgrade {
+                        from: "0.2.0".into(),
+                    },
+                    update,
+                ),
+                (
+                    InstallKind::Unordered {
+                        from: "0.2.0".into(),
+                    },
+                    install,
+                ),
+                (
+                    InstallKind::Reinstall {
+                        from: "0.2.0".into(),
+                    },
+                    reinstall,
+                ),
+                (
+                    InstallKind::Downgrade {
+                        from: "0.2.0".into(),
+                    },
+                    install,
+                ),
+            ];
+            for (kind, want) in kinds {
+                let a = app_with_lang(lang, kind.clone(), "0.2.0", None);
+                assert_eq!(a.progress_text(), want, "{lang:?} {kind:?}");
+            }
+            let uninstalling = app_lang(lang, Mode::Uninstall, false);
+            assert_eq!(uninstalling.progress_text(), uninstall);
+            let mut cancelling = app_with_lang(lang, InstallKind::Fresh, "0.2.0", None);
+            drop_in(&mut cancelling);
+            cancelling.request_close();
+            assert_eq!(cancelling.progress_text(), cancel);
+        }
+    }
+
+    #[test]
+    fn 開啟時不能安裝和安裝失敗_英文標題不同() {
+        let blocked = app_blocked_lang(Lang::En, Some(Blocked::LockedToMachine), false);
+        let Page::Info(i) = &blocked.page else {
+            panic!("應該顯示結果頁");
+        };
+        assert_eq!(i.title, "“Haze” can’t be installed");
+
+        let a = app_lang(Lang::En, Mode::Install, false);
+        let info = a.info_for(&Outcome::InstallNotStarted);
+        assert_eq!(info.title, "“Haze” couldn’t be installed");
+    }
+
+    #[test]
+    fn 程式名稱含有大括號時原樣顯示() {
+        let mut a = app_with(
+            InstallKind::Downgrade {
+                from: "0.2.0".into(),
+            },
+            "0.1.0",
+            None,
+        );
+        a.s.name = "{v}".into();
+        let info = a.info_for(&Outcome::Installed {
+            kept: vec![],
+            left_behind: false,
+        });
+        assert_eq!(info.title, "已安裝「{v}」0.1.0");
     }
 }

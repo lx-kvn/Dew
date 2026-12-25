@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result};
 
 use super::gfx::{Fonts, Gfx, IconSources};
+use super::texts;
 use super::view::{Action, App, H, ICON, InUseSlot, W};
 use super::{Mode, Outcome, Screen, Worker};
 use crate::product::PRODUCT_NAME;
@@ -513,9 +514,9 @@ pub fn run_with(screen: Screen, work: impl Worker, options: RunOptions) -> Resul
 fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Result<()> {
     let install = screen.mode == Mode::Install;
     let title = if install {
-        format!("安裝「{}」", screen.name)
+        texts::WINDOW_INSTALL.fill(screen.lang, &[("n", &screen.name)])
     } else {
-        format!("解除安裝「{}」", screen.name)
+        texts::WINDOW_UNINSTALL.fill(screen.lang, &[("n", &screen.name)])
     };
     // SAFETY: 以下都是建立視窗、COM 物件的一般呼叫
     unsafe {
@@ -523,7 +524,7 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
         let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let wic: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let fonts = Fonts::new(&dw)?;
+        let fonts = Fonts::new(&dw, screen.lang)?;
         let icons = IconSources::load(&wic, &screen.icon);
 
         let dark = options.dark.unwrap_or_else(system_dark);

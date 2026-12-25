@@ -73,7 +73,7 @@ use stub::roots::{self, AllowedRoots};
 use stub::secure;
 use stub::self_delete::{self, ARG_FROM, ARG_PARENT};
 use stub::ui::{
-    self, AppIcon, Blocked, Cause, ConflictPrompt, InstallKind, Mode as UiMode, Notifier,
+    self, AppIcon, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Mode as UiMode, Notifier,
     Outcome as UiOutcome, ScopeOption, ScopeTarget, Screen, Worker,
 };
 use stub::undo::{Outcome, Report};
@@ -643,6 +643,7 @@ fn screen_from_check(check: &Check) -> Screen {
     let (kind, already_installed) = ui_kind(&check.kind, check.version_order, &version);
     Screen {
         mode: UiMode::Install,
+        lang: Lang::ZhTw, // 116 會改成系統的語言
         name: m.app_name.clone(),
         version,
         install_path: check.install_dir.display().to_string(),
@@ -1805,6 +1806,7 @@ fn uninstall_screen(env: &Env, journal_path: &Path, elevated: bool) -> Result<Sc
     };
     Ok(Screen {
         mode: UiMode::Uninstall,
+        lang: Lang::ZhTw, // 116 會改成系統的語言
         name,
         version: run.begin.app_version.clone(),
         install_path: dir.display().to_string(),

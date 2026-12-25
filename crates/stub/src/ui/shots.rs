@@ -14,7 +14,7 @@ use windows::core::{HSTRING, Result};
 
 use super::gfx::{Fonts, Gfx, IconSources};
 use super::view::{App, H, ICON, W};
-use super::{Outcome, Screen};
+use super::{Lang, Outcome, Screen};
 
 /// 要拍哪一格。
 #[derive(Clone, Debug)]
@@ -56,7 +56,7 @@ pub struct Shooter {
 const SCALE: f32 = 2.0;
 
 impl Shooter {
-    pub fn new() -> Result<Self> {
+    pub fn new(lang: Lang) -> Result<Self> {
         // SAFETY: 一般 COM 呼叫。COM 不收掉：截圖工具用完就結束行程
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -64,7 +64,7 @@ impl Shooter {
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let wic: IWICImagingFactory =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-            let fonts = Fonts::new(&dw)?;
+            let fonts = Fonts::new(&dw, lang)?;
             let (pw, ph) = ((W * SCALE) as u32, (H * SCALE) as u32);
             let bmp =
                 wic.CreateBitmap(pw, ph, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;

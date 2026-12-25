@@ -9,9 +9,11 @@
 
 mod gfx;
 mod shots;
+mod texts;
 mod view;
 mod window;
 
+pub use ::ui::i18n::Lang;
 pub use shots::{Scene, Shooter};
 pub use window::{Notifier, RunOptions, run, run_with};
 
@@ -28,6 +30,8 @@ pub enum Mode {
 #[derive(Clone, Debug)]
 pub struct Screen {
     pub mode: Mode,
+    /// 畫面的語言
+    pub lang: Lang,
     /// 程式名稱
     pub name: String,
     /// 版本。只有「已安裝」頁會顯示
