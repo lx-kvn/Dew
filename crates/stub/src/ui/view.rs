@@ -42,6 +42,10 @@ const ABSORB: f32 = 0.34;
 /// 彈回來時稍微縮過頭一點，半秒內停好
 const SPIT_KICK: f32 = 2.6;
 const BOX_W: f32 = 400.0;
+/// 在標點後面換行時，說明文字為了配合標點最多可以增加到的行數。
+const MSG_BREAK_MAX_LINES: usize = 4;
+/// 不在句子結尾換行時增加的成本（DIP）。
+const MID_SENTENCE_COST: f32 = 40.0;
 const LINE_H: f32 = 18.0;
 const BOX_PAD: f32 = 10.0;
 const BOX_MAX_LINES: f32 = 5.0;
@@ -232,6 +236,8 @@ pub struct Info {
     glyph: Glyph,
     title: String,
     msg: String,
+    /// 繪製和量測高度用的說明文字，可能含有換行。
+    msg_draw: String,
     /// 內文換行的寬度。建立頁面時算一次，繪製時直接使用。
     msg_w: f32,
     lines: Vec<String>,
@@ -253,6 +259,7 @@ impl Info {
         let mut i = Self {
             glyph,
             title,
+            msg_draw: msg.clone(),
             msg,
             msg_w: BOX_W,
             lines,
@@ -280,6 +287,82 @@ impl Info {
 
     fn max_scroll(&self) -> f32 {
         (self.content_h() - self.box_target()).max(0.0)
+    }
+}
+
+/// 說明文字可以換行的位置（UTF-8 位元組索引），以及這個位置是否在句子的結尾。
+/// 只列標點後面的位置，不包含開頭和結尾。
+fn punctuation_breaks(msg: &str) -> Vec<(usize, bool)> {
+    let mut found = Vec::new();
+    // 引號裡面是程式或資料夾的名稱，其中的標點不算
+    let mut depth = 0usize;
+    let mut chars = msg.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '「' | '“' => depth += 1,
+            '」' | '”' => depth = depth.saturating_sub(1),
+            '。' | '、' | '，' | '：' | '；' if depth == 0 => {
+                let mut at = i + c.len_utf8();
+                // 結尾符號要和前面的標點留在同一行
+                while let Some((j, close)) =
+                    chars.next_if(|&(_, c)| matches!(c, '」' | '”' | '』' | '）'))
+                {
+                    at = j + close.len_utf8();
+                }
+                if at < msg.len() {
+                    found.push((at, c == '。'));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// 列舉分成 `lines` 行的所有組合，把成本最低的留在 `best`。`chosen` 是已經選定的行首，
+/// `so_far` 是目前最寬一行的寬度和換行的成本。位置由前往後列舉，只有成本更低時才取代，
+/// 所以成本相同時保留換行位置較前面的組合。
+fn best_breaks(
+    points: &[(usize, bool)],
+    widths: &[Vec<f32>],
+    lines: usize,
+    chosen: &mut Vec<usize>,
+    so_far: (f32, f32),
+    best: &mut Option<(f32, Vec<usize>)>,
+) {
+    let from = chosen.last().copied().unwrap_or(0);
+    let end = points.len() - 1;
+    let (widest, penalty) = so_far;
+    if chosen.len() == lines {
+        let w = widths[from][end];
+        let cost = widest.max(w) + penalty;
+        if w <= BOX_W && best.as_ref().is_none_or(|(c, _)| cost < *c) {
+            let mut all = chosen.clone();
+            all.push(end);
+            *best = Some((cost, all));
+        }
+        return;
+    }
+    for next in from + 1..end {
+        let w = widths[from][next];
+        if w > BOX_W {
+            continue;
+        }
+        let extra = if points[next].1 {
+            0.0
+        } else {
+            MID_SENTENCE_COST
+        };
+        chosen.push(next);
+        best_breaks(
+            points,
+            widths,
+            lines,
+            chosen,
+            (widest.max(w), penalty + extra),
+            best,
+        );
+        chosen.pop();
     }
 }
 
@@ -589,6 +672,56 @@ impl App {
         }
     }
 
+    /// 繪製用的說明文字。需要多行時，在標點後面加入換行。沒有合適的位置時回傳 `None`。
+    fn break_at_punctuation(&self, msg: &str) -> Option<String> {
+        if self.s.lang == ui::i18n::Lang::En {
+            return None;
+        }
+        // SAFETY: 一般 COM 呼叫，輸出參數是本函式擁有的
+        let full = unsafe {
+            let layout = self
+                .dw
+                .CreateTextLayout(&wide(msg), &self.fonts.msg, BOX_W, 10_000.0)
+                .ok()?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut m).ok()?;
+            m.lineCount as usize
+        };
+        if full <= 1 {
+            return None;
+        }
+        let breaks = punctuation_breaks(msg);
+        // 可以當作行首或行尾的位置：開頭、每個可以換行的位置、結尾
+        let mut points = vec![(0, true)];
+        points.extend_from_slice(&breaks);
+        points.push((msg.len(), true));
+        // `widths[a][b]` 是從第 a 個位置到第 b 個位置這一段排成一行的寬度
+        let widths: Vec<Vec<f32>> = (0..points.len())
+            .map(|a| {
+                (0..points.len())
+                    .map(|b| {
+                        if b <= a {
+                            return f32::INFINITY;
+                        }
+                        let part = &msg[points[a].0..points[b].0];
+                        measure(&self.dw, part, &self.fonts.msg, 100_000.0).0
+                    })
+                    .collect()
+            })
+            .collect();
+        let max_lines = (full + 1).min(MSG_BREAK_MAX_LINES).max(full);
+        (full..=max_lines).find_map(|lines| {
+            let mut best = None;
+            best_breaks(&points, &widths, lines, &mut vec![0], (0.0, 0.0), &mut best);
+            let (_, chosen) = best?;
+            let parts: Vec<&str> = chosen
+                .windows(2)
+                .map(|w| &msg[points[w[0]].0..points[w[1]].0])
+                .collect();
+            Some(parts.join("\n"))
+        })
+    }
+
     /// 建立結果頁。
     fn info(
         &self,
@@ -598,11 +731,17 @@ impl App {
         lines: Vec<String>,
         buttons: Vec<Btn>,
     ) -> Info {
-        let msg_w = self.balanced_width(&msg);
-        Info {
-            msg_w,
-            ..Info::new(glyph, title, msg, lines, buttons)
+        let broken = self.break_at_punctuation(&msg);
+        let msg_w = match broken {
+            Some(_) => BOX_W,
+            None => self.balanced_width(&msg),
+        };
+        let mut info = Info::new(glyph, title, msg, lines, buttons);
+        info.msg_w = msg_w;
+        if let Some(broken) = broken {
+            info.msg_draw = broken;
         }
+        info
     }
 
     // ---------- 狀態切換 ----------
@@ -1840,7 +1979,7 @@ impl App {
         let msg_h = if i.msg.is_empty() {
             -6.0
         } else {
-            measure(&self.dw, &i.msg, &self.fonts.msg, BOX_W).1
+            measure(&self.dw, &i.msg_draw, &self.fonts.msg, BOX_W).1
         };
         let title_h = 24.0;
         let bh = i.box_h.x.max(0.0);
@@ -2420,7 +2559,7 @@ impl App {
         );
         self.text(
             g,
-            &i.msg,
+            &i.msg_draw,
             &self.fonts.msg,
             rect(
                 (W - i.msg_w) / 2.0,
@@ -4389,6 +4528,109 @@ mod grace_tests {
                     lines(&a, &msg, BOX_W),
                     "{lang:?} {name}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn 標點後面可以換行() {
+        // 回傳每個位置前面的文字，方便比對
+        let cut = |msg: &str| -> Vec<(String, bool)> {
+            punctuation_breaks(msg)
+                .into_iter()
+                .map(|(at, end)| (msg[..at].to_string(), end))
+                .collect()
+        };
+        let want = |v: &[(&str, bool)]| -> Vec<(String, bool)> {
+            v.iter().map(|&(s, e)| (s.to_string(), e)).collect()
+        };
+        assert_eq!(
+            cut("甲。乙、丙：丁。"),
+            want(&[("甲。", true), ("甲。乙、", false), ("甲。乙、丙：", false)])
+        );
+        assert_eq!(
+            cut("甲，乙；丙"),
+            want(&[("甲，", false), ("甲，乙；", false)])
+        );
+        assert_eq!(
+            cut("（甲。）乙、』丙"),
+            want(&[("（甲。）", true), ("（甲。）乙、』", false)])
+        );
+        assert_eq!(cut("「甲。乙、丙。」"), want(&[]));
+        assert_eq!(cut("“甲。”乙。丙"), want(&[("“甲。”乙。", true)]));
+        assert_eq!(cut("（甲。）"), want(&[]));
+    }
+
+    #[test]
+    fn 名稱裡的標點不換行() {
+        assert_eq!(punctuation_breaks("請結束「A、B。C」後再試一次。"), []);
+    }
+
+    #[test]
+    fn 日文磁碟空間不足在句子後面換行() {
+        let a = app_lang(Lang::Ja, Mode::Install, false);
+        let msg = a.tr(texts::MSG_DISK_FULL);
+        let got = a.break_at_punctuation(msg);
+        // 電腦上沒有 BIZ UDPGothic 時，一行可能放得下
+        if measure(&a.dw, msg, &a.fonts.msg, 100_000.0).0 <= BOX_W {
+            assert_eq!(got, None);
+        } else {
+            assert_eq!(
+                got.as_deref(),
+                Some("ディスクの空き領域が不足しています。\nすべての変更を元に戻しました。")
+            );
+        }
+    }
+
+    #[test]
+    fn 一行放得下時不換行() {
+        let a = app_lang(Lang::ZhTw, Mode::Install, false);
+        assert_eq!(a.break_at_punctuation(a.tr(texts::MSG_DISK_FULL)), None);
+    }
+
+    #[test]
+    fn 英文不使用標點換行() {
+        let a = app_lang(Lang::En, Mode::Install, false);
+        let args = [("n", "Haze"), ("p", "Haze"), ("existing", "Haze")];
+        for (name, t) in texts::ALL {
+            if name.starts_with("MSG_") {
+                let msg = t.fill(Lang::En, &args);
+                assert_eq!(a.break_at_punctuation(&msg), None, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn 換行只加入換行字元() {
+        for lang in [Lang::ZhTw, Lang::ZhCn, Lang::Ja] {
+            let a = app_lang(lang, Mode::Install, false);
+            let args = [("n", "Haze"), ("p", "Haze"), ("existing", "Haze")];
+            for (name, t) in texts::ALL {
+                if !name.starts_with("MSG_") {
+                    continue;
+                }
+                let msg = t.fill(lang, &args);
+                let Some(got) = a.break_at_punctuation(&msg) else {
+                    continue;
+                };
+                assert_eq!(got.replace('\n', ""), msg, "{lang:?} {name}");
+                let parts: Vec<&str> = got.split('\n').collect();
+                assert!(parts.len() <= MSG_BREAK_MAX_LINES, "{lang:?} {name}");
+                for part in &parts {
+                    let w = measure(&a.dw, part, &a.fonts.msg, 100_000.0).0;
+                    assert!(w <= BOX_W, "{lang:?} {name} {part}");
+                }
+                for part in &parts[..parts.len() - 1] {
+                    let last = part
+                        .trim_end_matches(['」', '”', '』', '）'])
+                        .chars()
+                        .last();
+                    assert!(
+                        matches!(last, Some('。' | '、' | '，' | '：' | '；'))
+                            || part.ends_with(['」', '”', '』', '）']),
+                        "{lang:?} {name} {part}"
+                    );
+                }
             }
         }
     }
