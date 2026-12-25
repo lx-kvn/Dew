@@ -1,11 +1,12 @@
-//! 安裝畫面截圖：用假的 `Screen` 把每個畫面存成 2 倍大小的 PNG（淺色和深色各一組），
+//! 安裝畫面截圖：用假的 `Screen` 把每個畫面存成 PNG（淺色和深色各一組），
 //! 改了畫面之後拿來並排比對。圖是程式自己畫的，不是拍螢幕。
 //!
 //! ```text
-//! cargo run --release --example ui_shots -- <輸出資料夾> [--icon <App 圖示的 PNG>] [--lang <zh-TW|zh-CN|en|ja>]
+//! cargo run --release --example ui_shots -- <輸出資料夾> [--icon <App 圖示的 PNG>] [--lang <zh-TW|zh-CN|en|ja>] [--scale <1|1.5|2>] [--name <名稱>]
 //! ```
 //!
-//! 沒給 `--icon` 就用 Windows 一般的程式圖示。沒給 `--lang` 就用 `zh-TW`。路徑、名稱都是假的。
+//! 沒給 `--icon` 就用 Windows 一般的程式圖示。沒給 `--lang` 就用 `zh-TW`。
+//! 沒給 `--scale` 就用 2。`--name` 取代所有畫面的程式名稱「Haze」。路徑、名稱都是假的。
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -15,7 +16,8 @@ use stub::ui::{
     ScopeTarget, Screen, Shooter,
 };
 
-const USAGE: &str = "用法：ui_shots <輸出資料夾> [--icon <PNG>] [--lang <zh-TW|zh-CN|en|ja>]";
+const USAGE: &str = "用法：ui_shots <輸出資料夾> [--icon <PNG>] [--lang <zh-TW|zh-CN|en|ja>] \
+                     [--scale <1|1.5|2>] [--name <名稱>]";
 
 fn parse_lang(tag: &str) -> Option<Lang> {
     match tag {
@@ -27,13 +29,28 @@ fn parse_lang(tag: &str) -> Option<Lang> {
     }
 }
 
-fn screen(lang: Lang, mode: Mode, icon: &Option<Vec<u8>>, already_installed: bool) -> Screen {
+fn parse_scale(s: &str) -> Option<f32> {
+    match s {
+        "1" => Some(1.0),
+        "1.5" => Some(1.5),
+        "2" => Some(2.0),
+        _ => None,
+    }
+}
+
+fn screen(
+    lang: Lang,
+    name: &str,
+    mode: Mode,
+    icon: &Option<Vec<u8>>,
+    already_installed: bool,
+) -> Screen {
     Screen {
         mode,
         lang,
-        name: "Haze".into(),
+        name: name.into(),
         version: "0.2.0".into(),
-        install_path: "C:\\Users\\x\\AppData\\Local\\Programs\\Haze".into(),
+        install_path: user_path(name),
         icon: icon.clone().map_or(AppIcon::Stock, AppIcon::Png),
         already_installed,
         kind: InstallKind::Fresh,
@@ -45,14 +62,21 @@ fn screen(lang: Lang, mode: Mode, icon: &Option<Vec<u8>>, already_installed: boo
     }
 }
 
-fn list(items: &[&str]) -> Vec<String> {
-    items.iter().map(|s| s.to_string()).collect()
+fn user_path(folder: &str) -> String {
+    format!("C:\\Users\\x\\AppData\\Local\\Programs\\{folder}")
+}
+
+/// 假的清單內容。「Haze」換成指定的程式名稱。
+fn list(name: &str, items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.replace("Haze", name)).collect()
 }
 
 fn main() -> ExitCode {
     let mut dir = None;
     let mut icon_path = None;
     let mut lang = Lang::ZhTw;
+    let mut scale = 2.0;
+    let mut name = "Haze".to_string();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -67,6 +91,20 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 };
                 lang = parsed;
+            }
+            "--scale" => {
+                let Some(parsed) = args.next().as_deref().and_then(parse_scale) else {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                };
+                scale = parsed;
+            }
+            "--name" => {
+                let Some(value) = args.next() else {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                };
+                name = value;
             }
             _ => dir = Some(PathBuf::from(a)),
         }
@@ -87,43 +125,43 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let install = screen(lang, Mode::Install, &icon, false);
-    let blocked = screen(lang, Mode::Install, &icon, true);
-    let uninstall = screen(lang, Mode::Uninstall, &icon, false);
-    let mut upgrade = screen(lang, Mode::Install, &icon, false);
+    let install = screen(lang, &name, Mode::Install, &icon, false);
+    let blocked = screen(lang, &name, Mode::Install, &icon, true);
+    let uninstall = screen(lang, &name, Mode::Uninstall, &icon, false);
+    let mut upgrade = screen(lang, &name, Mode::Install, &icon, false);
     upgrade.kind = InstallKind::Upgrade {
         from: "0.2.0".into(),
     };
     upgrade.new_version = "0.3.0".into();
-    let mut unordered = screen(lang, Mode::Install, &icon, false);
+    let mut unordered = screen(lang, &name, Mode::Install, &icon, false);
     unordered.kind = InstallKind::Unordered {
         from: "0.2.0".into(),
     };
     unordered.new_version = "build 7".into();
-    let mut reinstall = screen(lang, Mode::Install, &icon, false);
+    let mut reinstall = screen(lang, &name, Mode::Install, &icon, false);
     reinstall.kind = InstallKind::Reinstall {
         from: "0.2.0".into(),
     };
     reinstall.new_version = "0.2.0".into();
-    let mut downgrade = screen(lang, Mode::Install, &icon, false);
+    let mut downgrade = screen(lang, &name, Mode::Install, &icon, false);
     downgrade.kind = InstallKind::Downgrade {
         from: "0.2.0".into(),
     };
     downgrade.new_version = "0.1.0".into();
-    let mut conflict = screen(lang, Mode::Install, &icon, false);
+    let mut conflict = screen(lang, &name, Mode::Install, &icon, false);
     conflict.conflict = Some(ConflictPrompt {
-        existing: "Haze".into(),
-        proposed: Some("Haze 2".into()),
-        proposed_path: Some("C:\\Users\\x\\AppData\\Local\\Programs\\Haze 2".into()),
+        existing: name.clone(),
+        proposed: Some(format!("{name} 2")),
+        proposed_path: Some(user_path(&format!("{name} 2"))),
     });
-    let mut conflict_full = screen(lang, Mode::Install, &icon, false);
+    let mut conflict_full = screen(lang, &name, Mode::Install, &icon, false);
     conflict_full.conflict = Some(ConflictPrompt {
-        existing: "Haze".into(),
+        existing: name.clone(),
         proposed: None,
         proposed_path: None,
     });
-    let machine_path = "C:\\Program Files\\Haze".to_string();
-    let mut scope_off = screen(lang, Mode::Install, &icon, false);
+    let machine_path = format!("C:\\Program Files\\{name}");
+    let mut scope_off = screen(lang, &name, Mode::Install, &icon, false);
     scope_off.scope = Some(ScopeOption {
         machine: false,
         enabled: true,
@@ -132,18 +170,18 @@ fn main() -> ExitCode {
             conflict: None,
         }),
     });
-    let mut scope_on = screen(lang, Mode::Install, &icon, false);
+    let mut scope_on = screen(lang, &name, Mode::Install, &icon, false);
     scope_on.install_path = machine_path;
     scope_on.scope = Some(ScopeOption {
         machine: true,
         enabled: true,
         other: Some(ScopeTarget {
-            install_path: "C:\\Users\\x\\AppData\\Local\\Programs\\Haze".into(),
+            install_path: user_path(&name),
             conflict: None,
         }),
     });
-    let mut scope_fixed = screen(lang, Mode::Install, &icon, false);
-    scope_fixed.install_path = "C:\\Program Files\\Haze".into();
+    let mut scope_fixed = screen(lang, &name, Mode::Install, &icon, false);
+    scope_fixed.install_path = format!("C:\\Program Files\\{name}");
     scope_fixed.kind = InstallKind::Upgrade {
         from: "0.2.0".into(),
     };
@@ -153,8 +191,8 @@ fn main() -> ExitCode {
         enabled: false,
         other: None,
     });
-    let mut uninstall_machine = screen(lang, Mode::Uninstall, &icon, false);
-    uninstall_machine.install_path = "C:\\Program Files\\Haze".into();
+    let mut uninstall_machine = screen(lang, &name, Mode::Uninstall, &icon, false);
+    uninstall_machine.install_path = format!("C:\\Program Files\\{name}");
     uninstall_machine.scope = Some(ScopeOption {
         machine: true,
         enabled: false,
@@ -162,21 +200,24 @@ fn main() -> ExitCode {
     });
     let mut uninstall_machine_elevated = uninstall_machine.clone();
     uninstall_machine_elevated.elevated = true;
-    let mut blocked_locked_machine = screen(lang, Mode::Install, &icon, false);
+    let mut blocked_locked_machine = screen(lang, &name, Mode::Install, &icon, false);
     blocked_locked_machine.blocked = Some(Blocked::LockedToMachine);
-    let mut blocked_locked_user = screen(lang, Mode::Install, &icon, false);
+    let mut blocked_locked_user = screen(lang, &name, Mode::Install, &icon, false);
     blocked_locked_user.blocked = Some(Blocked::LockedToUser);
-    let mut blocked_both = screen(lang, Mode::Install, &icon, false);
+    let mut blocked_both = screen(lang, &name, Mode::Install, &icon, false);
     blocked_both.blocked = Some(Blocked::InstalledInBoth);
-    let kept = list(&[
-        "config\\settings.json",
-        "config\\keymap.json",
-        "logs\\2026-12-10.log",
-        "logs\\2026-12-11.log",
-        "logs\\2026-12-12.log",
-        "themes\\我的主題.toml",
-        "notes.txt",
-    ]);
+    let kept = list(
+        &name,
+        &[
+            "config\\settings.json",
+            "config\\keymap.json",
+            "logs\\2026-12-10.log",
+            "logs\\2026-12-11.log",
+            "logs\\2026-12-12.log",
+            "themes\\我的主題.toml",
+            "notes.txt",
+        ],
+    );
     let shots: Vec<(&str, &Screen, Scene)> = vec![
         ("01-install", &install, Scene::Initial),
         ("02-install-dragging", &install, Scene::Dragging),
@@ -205,10 +246,10 @@ fn main() -> ExitCode {
         (
             "07-install-incomplete",
             &install,
-            Scene::Result(Outcome::InstallIncomplete(list(&[
-                "Haze.exe（使用中）",
-                "「開始」功能表捷徑",
-            ]))),
+            Scene::Result(Outcome::InstallIncomplete(list(
+                &name,
+                &["Haze.exe（使用中）", "「開始」功能表捷徑"],
+            ))),
         ),
         ("08-already-installed", &blocked, Scene::Initial),
         ("09-uninstall", &uninstall, Scene::Initial),
@@ -226,7 +267,7 @@ fn main() -> ExitCode {
         (
             "13-uninstall-incomplete",
             &uninstall,
-            Scene::Result(Outcome::UninstallIncomplete(list(&["Haze.exe"]))),
+            Scene::Result(Outcome::UninstallIncomplete(list(&name, &["Haze.exe"]))),
         ),
         ("14-uninstall-progress", &uninstall, Scene::Working),
         (
@@ -248,12 +289,12 @@ fn main() -> ExitCode {
         (
             "19-uninstall-in-use",
             &uninstall,
-            Scene::Result(Outcome::UninstallInUse(list(&["Haze"]))),
+            Scene::Result(Outcome::UninstallInUse(list(&name, &["Haze"]))),
         ),
         (
             "20-uninstall-in-use-many",
             &uninstall,
-            Scene::Result(Outcome::UninstallInUse(list(&["Haze", "記事本"]))),
+            Scene::Result(Outcome::UninstallInUse(list(&name, &["Haze", "記事本"]))),
         ),
         ("21-upgrade", &upgrade, Scene::Initial),
         ("22-upgrade-dragging", &upgrade, Scene::Dragging),
@@ -275,7 +316,10 @@ fn main() -> ExitCode {
             "30-upgrade-done-kept",
             &upgrade,
             Scene::Result(Outcome::Installed {
-                kept: list(&["settings (0.2.0).json", "themes\\dark (0.2.0).css"]),
+                kept: list(
+                    &name,
+                    &["settings (0.2.0).json", "themes\\dark (0.2.0).css"],
+                ),
                 left_behind: true,
             }),
         ),
@@ -300,7 +344,7 @@ fn main() -> ExitCode {
         (
             "34-install-in-use",
             &upgrade,
-            Scene::Result(Outcome::InstallInUse(list(&["Haze"]))),
+            Scene::Result(Outcome::InstallInUse(list(&name, &["Haze"]))),
         ),
         ("35-scope-off", &scope_off, Scene::Initial),
         ("36-scope-on", &scope_on, Scene::Initial),
@@ -355,7 +399,7 @@ fn main() -> ExitCode {
         ),
     ];
 
-    let shooter = match Shooter::new(lang) {
+    let shooter = match Shooter::new(lang, scale) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("畫圖工具建不起來：{e}");

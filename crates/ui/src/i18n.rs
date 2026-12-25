@@ -1,6 +1,6 @@
 //! 語言、翻譯表和依語言選字型用的語言標記。
 
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Globalization::{GetUserDefaultLocaleName, GetUserDefaultUILanguage};
 
 /// 支援的語言。順序和 [`Text`] 的四個欄位相同。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +63,44 @@ impl Lang {
         // SAFETY: 只讀取目前使用者的顯示語言，不需要釋放任何資源。
         let id = unsafe { GetUserDefaultUILanguage() };
         Self::from_langid(id)
+    }
+}
+
+/// 選漢字字形用的語言標記。
+///
+/// 中文和日文介面使用介面的語言。英文介面可能出現中文或日文的程式名稱和路徑，
+/// 這些漢字的字形依 Windows 的地區格式決定。
+pub fn font_locale(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            // LOCALE_NAME_MAX_LENGTH
+            let mut buf = [0u16; 85];
+            // SAFETY: 緩衝區由本函式擁有，API 依切片長度寫入。
+            let len = unsafe { GetUserDefaultLocaleName(&mut buf) };
+            // 回傳值包含結尾的 0；讀取失敗時是 0
+            let len = usize::try_from(len).unwrap_or(0).saturating_sub(1);
+            han_locale(&String::from_utf16_lossy(&buf[..len]))
+        }
+        Lang::ZhTw | Lang::ZhCn | Lang::Ja => lang.locale(),
+    }
+}
+
+/// 地區格式名稱對應的漢字語言標記。比對時不分大小寫。
+fn han_locale(name: &str) -> &'static str {
+    let name = name.to_ascii_lowercase();
+    let is_language = |lang: &str| {
+        name.strip_prefix(lang)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    };
+    let traditional = ["zh-tw", "zh-hk", "zh-mo", "zh-hant"];
+    if traditional.iter().any(|p| name.starts_with(p)) {
+        "zh-tw"
+    } else if is_language("zh") {
+        "zh-cn"
+    } else if is_language("ja") {
+        "ja-jp"
+    } else {
+        "en-us"
     }
 }
 
@@ -247,6 +285,25 @@ mod tests {
         for id in [0x0409, 0x0809, 0x040c, 0x0412, 0, 0x1000] {
             assert_eq!(Lang::from_langid(id), Lang::En);
         }
+    }
+
+    #[test]
+    fn 漢字字型_依地區格式() {
+        for name in ["zh-TW", "zh-HK", "zh-MO", "zh-Hant-CN", "ZH-tw"] {
+            assert_eq!(han_locale(name), "zh-tw", "{name}");
+        }
+        for name in ["zh-CN", "zh-SG", "zh-Hans-HK", "zh"] {
+            assert_eq!(han_locale(name), "zh-cn", "{name}");
+        }
+        for name in ["ja-JP", "ja"] {
+            assert_eq!(han_locale(name), "ja-jp", "{name}");
+        }
+        for name in ["en-US", "ko-KR", "", "zha-Latn", "jav-Latn"] {
+            assert_eq!(han_locale(name), "en-us", "{name}");
+        }
+        assert_eq!(font_locale(Lang::ZhTw), "zh-tw");
+        assert_eq!(font_locale(Lang::ZhCn), "zh-cn");
+        assert_eq!(font_locale(Lang::Ja), "ja-jp");
     }
 
     #[test]

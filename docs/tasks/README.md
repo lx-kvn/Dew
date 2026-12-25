@@ -213,7 +213,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 |---|---|---|---|---|---|
 | [112](m6/112-i18n-base.md) | `ui` 新增語言、翻譯表的格式和依語言選字型 | 否 | DeepSeek | Opus | 完成 |
 | [113](m6/113-setup-texts.md) | 安裝和解除安裝畫面的文字改用翻譯表 | 否 | DeepSeek | Opus | 完成 |
-| [114](m6/114-setup-layout.md) | 修正安裝畫面在四種語言下的排版 | 否 | Sonnet | Opus＋使用者看截圖 | 待做 |
+| [114](m6/114-setup-layout.md) | 修正安裝畫面在四種語言下的排版 | 否 | Sonnet | Opus＋使用者看截圖 | 完成 |
 | [115](m6/115-worker-items.md) | 寫檔程式回報的項目改由畫面翻譯 | 是 | Sonnet | Opus | 待做 |
 | [116](m6/116-message-boxes.md) | 系統訊息框的文字翻譯，並開始使用系統的語言 | 否 | Sonnet | Opus | 待做 |
 | [117](m6/117-packager-texts.md) | 打包工具的文字改用翻譯表 | 否 | Sonnet | Opus＋使用者看截圖 | 完成 |

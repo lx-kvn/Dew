@@ -8,7 +8,7 @@ use windows::Win32::UI::Shell::*;
 use windows::core::Result;
 
 use ui::color::rgba;
-use ui::i18n::Lang;
+use ui::i18n::{Lang, font_locale};
 use ui::image::{exe_icon, png, stock_icon, to_d2d};
 use ui::shadow::IconShadows;
 use ui::text::{Align, Face, format, has_family};
@@ -38,7 +38,7 @@ impl Fonts {
         // 內文和按鈕用一般粗細：微軟正黑體沒有中粗，用中粗的話英文變粗、中文沒變，混在一起很怪
         let n = DWRITE_FONT_WEIGHT_NORMAL;
         let sb = DWRITE_FONT_WEIGHT_SEMI_BOLD;
-        let locale = lang.locale();
+        let locale = font_locale(lang);
         let text = Face {
             family: text_family,
             locale,
@@ -47,13 +47,23 @@ impl Fonts {
             family: display_family,
             locale,
         };
+        // 單行格式固定行高和基線，不讓遞補字型改變文字的上下位置
+        let fixed = |size: f32| Some((size * 1.27, size * 1.0156));
+        // 按鈕高 32，文字框和按鈕相同。基線在距頂端 21 的位置時，大寫字母和漢字的筆畫中心
+        // 與按鈕中心的差都在 0.5 DIP 以內。英文的小寫字母集中在下半部，使用相同的基線時
+        // 看起來偏下，所以英文使用 20.5。這個位置是使用者比較對照圖之後選定的。
+        let button_baseline = match lang {
+            Lang::En => 20.5,
+            Lang::ZhTw | Lang::ZhCn | Lang::Ja => 21.0,
+        };
+        let button_line = Some((32.0, button_baseline));
         Ok(Self {
-            label: format(dw, text, 13.0, n, Align::Center, false, None)?,
-            sub: format(dw, text, 11.0, n, Align::Center, false, None)?,
-            title: format(dw, display, 17.0, sb, Align::Center, false, None)?,
+            label: format(dw, text, 13.0, n, Align::Center, false, fixed(13.0))?,
+            sub: format(dw, text, 11.0, n, Align::Center, false, fixed(11.0))?,
+            title: format(dw, display, 17.0, sb, Align::Center, false, fixed(17.0))?,
             msg: format(dw, text, 13.0, n, Align::Center, true, Some((21.0, 16.0)))?,
-            button: format(dw, text, 13.0, n, Align::Center, false, None)?,
-            list: format(dw, text, 12.0, n, Align::Leading, false, None)?,
+            button: format(dw, text, 13.0, n, Align::Center, false, button_line)?,
+            list: format(dw, text, 12.0, n, Align::Leading, false, fixed(12.0))?,
         })
     }
 }

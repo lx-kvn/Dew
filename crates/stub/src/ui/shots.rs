@@ -1,4 +1,4 @@
-//! 截圖：不開視窗，把畫面畫到圖片上存成 PNG（2 倍大小）。給 `examples/ui_shots.rs` 用，
+//! 截圖：不開視窗，把畫面畫到圖片上存成 PNG（放大倍率由呼叫的人指定）。給 `examples/ui_shots.rs` 用，
 //! 改了畫面之後拿來並排比對。圖是程式自己畫的，不是拍螢幕，不會拍到別的東西。
 
 use std::path::Path;
@@ -51,12 +51,12 @@ pub struct Shooter {
     fonts: Fonts,
     bmp: IWICBitmap,
     rt: ID2D1RenderTarget,
+    /// 放大倍率，2 代表 192 DPI。
+    scale: f32,
 }
 
-const SCALE: f32 = 2.0;
-
 impl Shooter {
-    pub fn new(lang: Lang) -> Result<Self> {
+    pub fn new(lang: Lang, scale: f32) -> Result<Self> {
         // SAFETY: 一般 COM 呼叫。COM 不收掉：截圖工具用完就結束行程
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -65,7 +65,7 @@ impl Shooter {
             let wic: IWICImagingFactory =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
             let fonts = Fonts::new(&dw, lang)?;
-            let (pw, ph) = ((W * SCALE) as u32, (H * SCALE) as u32);
+            let (pw, ph) = ((W * scale) as u32, (H * scale) as u32);
             let bmp =
                 wic.CreateBitmap(pw, ph, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
             let props = D2D1_RENDER_TARGET_PROPERTIES {
@@ -84,6 +84,7 @@ impl Shooter {
                 fonts,
                 bmp,
                 rt,
+                scale,
             })
         }
     }
@@ -91,7 +92,7 @@ impl Shooter {
     /// 畫一格存成 `path`（PNG）。
     pub fn shoot(&self, screen: &Screen, scene: &Scene, dark: bool, path: &Path) -> Result<()> {
         let mut app = App::new(
-            96.0 * SCALE,
+            96.0 * self.scale,
             self.dw.clone(),
             self.fonts.clone(),
             screen.clone(),
@@ -121,7 +122,7 @@ impl Shooter {
             self.rt.clone(),
             &icons,
             ICON,
-            96.0 * SCALE,
+            96.0 * self.scale,
         )?;
         // SAFETY: BeginDraw/EndDraw 成對
         unsafe {

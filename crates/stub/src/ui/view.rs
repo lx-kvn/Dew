@@ -67,6 +67,31 @@ const UNDO_TOP: f32 = 352.0;
 const OPT_Y: f32 = 366.0;
 /// 完成頁最多有三個按鈕，另外兩個加間距約 270，視窗寬 600、左右各留 32 後剩 536，所以主要按鈕最多約 240。
 const OPEN_BTN_MAX_W: f32 = 240.0;
+/// 標題、進度文字和「安裝到」按鈕文字的寬度上限。名稱放不下時只縮短名稱。
+const TITLE_W: f32 = W - 80.0;
+const PROGRESS_W: f32 = 320.0;
+const INSTALL_TO_W: f32 = 300.0;
+
+/// 名稱放不下時保留哪一部分。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Keep {
+    /// 保留開頭，例如「Northwind Photo…」。
+    Start,
+    /// 保留開頭和結尾，例如「企業級跨平台…專業版 2」。
+    Ends,
+}
+
+/// 把名稱縮短到只保留 `k` 個字元叢集。`bounds` 是叢集邊界的位元組位置，包含 0 和名稱長度，
+/// `k` 要小於叢集總數。
+fn shorten(name: &str, bounds: &[usize], k: usize, keep: Keep) -> String {
+    let tail = match keep {
+        Keep::Ends if k > 0 => (k / 2).clamp(1, 6),
+        Keep::Ends | Keep::Start => 0,
+    };
+    let head = &name[..bounds[k - tail]];
+    let tail = &name[bounds[bounds.len() - 1 - tail]..];
+    format!("{}…{}", head.trim_end(), tail.trim_start())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
@@ -206,6 +231,8 @@ pub struct Info {
     glyph: Glyph,
     title: String,
     msg: String,
+    /// 內文換行的寬度。建立頁面時算一次，繪製時直接使用。
+    msg_w: f32,
     lines: Vec<String>,
     buttons: Vec<Btn>,
     box_h: Spring,
@@ -226,6 +253,7 @@ impl Info {
             glyph,
             title,
             msg,
+            msg_w: BOX_W,
             lines,
             buttons,
             box_h: Spring::new(0.0, 0.3, 1.0),
@@ -352,6 +380,9 @@ pub struct App {
     working: bool,
     /// 已經要求取消（只會要求一次）
     cancelling: bool,
+    /// 進度文字（不含取消中）。`App::new` 算一次，繪製時只讀取，避免每一幀重新量測。
+    /// 它只取決於程式名稱、安裝種類、模式和語言，這些在畫面執行期間不會改變。
+    progress: String,
     /// 正在等待使用者回應權限確認視窗
     pub waiting: bool,
     /// 使用者上次在權限確認視窗按了「否」，勾選框下方顯示說明
@@ -398,6 +429,7 @@ impl App {
             quit: false,
             working: false,
             cancelling: false,
+            progress: String::new(),
             waiting: false,
             denied: false,
             inbox: Arc::new(Mutex::new(None)),
@@ -405,6 +437,7 @@ impl App {
             result: None,
             check_gen: 0,
         };
+        app.progress = app.fitted_progress();
         if mode == Mode::Install {
             if let Some(b) = app.s.blocked {
                 app.page = Page::Info(app.scope_blocked_info(b));
@@ -427,6 +460,148 @@ impl App {
     /// 目前語言的文字，並代入占位符。
     fn trf(&self, t: Text, args: &[(&str, &str)]) -> String {
         t.fill(self.s.lang, args)
+    }
+
+    /// 目前語言的文字。整句超出 `max_w` 時，只縮短 `key` 代入的名稱。
+    fn trf_fit(
+        &self,
+        t: Text,
+        args: &[(&str, &str)],
+        key: &str,
+        keep: Keep,
+        f: &IDWriteTextFormat,
+        max_w: f32,
+    ) -> String {
+        let fits = |s: &str| measure(&self.dw, s, f, 10_000.0).0 <= max_w;
+        let full = self.trf(t, args);
+        if fits(&full) {
+            return full;
+        }
+        let Some(&(_, name)) = args.iter().find(|(k, _)| *k == key) else {
+            return full;
+        };
+        // 量不到叢集時保留整句，由文字格式在結尾裁切
+        let Some(bounds) = self.cluster_bounds(name, f) else {
+            return full;
+        };
+        let with = |k: usize| {
+            let short = shorten(name, &bounds, k, keep);
+            let mut args = args.to_vec();
+            for a in &mut args {
+                if a.0 == key {
+                    a.1 = &short;
+                }
+            }
+            self.trf(t, &args)
+        };
+        // 二分搜尋放得下的最大 k。全部保留就是原本的整句，所以 k 最大是叢集數減一
+        let (mut lo, mut hi) = (0, bounds.len().saturating_sub(2));
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if fits(&with(mid)) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        if bounds.len() < 2 {
+            return full;
+        }
+        with(lo)
+    }
+
+    /// DirectWrite 字元叢集邊界的位元組位置，包含 0 和 `s` 的長度。
+    fn cluster_bounds(&self, s: &str, f: &IDWriteTextFormat) -> Option<Vec<usize>> {
+        let text = wide(s);
+        let mut clusters = vec![DWRITE_CLUSTER_METRICS::default(); text.len()];
+        let mut count = 0;
+        // SAFETY: 一般 COM 呼叫；叢集數不會超過 UTF-16 單位數，緩衝區足夠
+        unsafe {
+            self.dw
+                .CreateTextLayout(&text, f, 100_000.0, 10_000.0)
+                .and_then(|l| l.GetClusterMetrics(Some(&mut clusters), &mut count))
+                .ok()?;
+        }
+        let mut bounds = vec![0];
+        let mut chars = s.char_indices().peekable();
+        let (mut units, mut end) = (0usize, 0usize);
+        for c in clusters.iter().take(count as usize) {
+            end += usize::from(c.length);
+            while units < end {
+                let Some((_, ch)) = chars.next() else { break };
+                units += ch.len_utf16();
+            }
+            let at = chars.peek().map_or(s.len(), |&(i, _)| i);
+            if bounds.last() != Some(&at) {
+                bounds.push(at);
+            }
+        }
+        Some(bounds)
+    }
+
+    /// 結果頁的標題。放不下時保留名稱的開頭。
+    fn title(&self, t: Text, args: &[(&str, &str)], key: &str) -> String {
+        self.trf_fit(t, args, key, Keep::Start, &self.fonts.title, TITLE_W)
+    }
+
+    /// 含程式名稱的進度文字。放不下時保留名稱的開頭。
+    fn progress_named(&self, t: Text) -> String {
+        let args = [("n", self.s.name.as_str())];
+        self.trf_fit(t, &args, "n", Keep::Start, &self.fonts.sub, PROGRESS_W)
+    }
+
+    /// 內文換行的寬度：在行數和 `BOX_W` 相同的前提下取最小值，讓各行的寬度接近。
+    fn balanced_width(&self, msg: &str) -> f32 {
+        // SAFETY: 一般 COM 呼叫，輸出參數是本函式擁有的
+        unsafe {
+            let Ok(layout) = self
+                .dw
+                .CreateTextLayout(&wide(msg), &self.fonts.msg, BOX_W, 10_000.0)
+            else {
+                return BOX_W;
+            };
+            let lines = |w: f32| {
+                let mut m = DWRITE_TEXT_METRICS::default();
+                if layout.SetMaxWidth(w).is_err() || layout.GetMetrics(&mut m).is_err() {
+                    return u32::MAX;
+                }
+                m.lineCount
+            };
+            let full = lines(BOX_W);
+            if full <= 1 || full == u32::MAX {
+                return BOX_W;
+            }
+            // 下限是最長的不可分割單位，避免在單字中間斷行
+            let Ok(min) = layout.DetermineMinWidth() else {
+                return BOX_W;
+            };
+            let (mut lo, mut hi) = (min.ceil() as u32, BOX_W as u32);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if lines(mid as f32) == full {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            (hi as f32).min(BOX_W)
+        }
+    }
+
+    /// 建立結果頁。
+    fn info(
+        &self,
+        glyph: Glyph,
+        title: String,
+        msg: String,
+        lines: Vec<String>,
+        buttons: Vec<Btn>,
+    ) -> Info {
+        let msg_w = self.balanced_width(&msg);
+        Info {
+            msg_w,
+            ..Info::new(glyph, title, msg, lines, buttons)
+        }
     }
 
     // ---------- 狀態切換 ----------
@@ -465,12 +640,15 @@ impl App {
             }
             Outcome::Installed { kept, left_behind } => {
                 let title = match &self.s.kind {
-                    InstallKind::Fresh => self.trf(texts::DONE_INSTALL, &[("n", n)]),
-                    InstallKind::Upgrade { .. } => self.trf(texts::DONE_UPDATE, &[("n", n)]),
-                    InstallKind::Reinstall { .. } => self.trf(texts::DONE_REINSTALL, &[("n", n)]),
-                    InstallKind::Downgrade { .. } | InstallKind::Unordered { .. } => self.trf(
+                    InstallKind::Fresh => self.title(texts::DONE_INSTALL, &[("n", n)], "n"),
+                    InstallKind::Upgrade { .. } => self.title(texts::DONE_UPDATE, &[("n", n)], "n"),
+                    InstallKind::Reinstall { .. } => {
+                        self.title(texts::DONE_REINSTALL, &[("n", n)], "n")
+                    }
+                    InstallKind::Downgrade { .. } | InstallKind::Unordered { .. } => self.title(
                         texts::DONE_INSTALL_VERSION,
                         &[("n", n), ("v", &self.s.new_version)],
+                        "n",
                     ),
                 };
                 let msg = match (*left_behind, kept.is_empty()) {
@@ -489,9 +667,9 @@ impl App {
                 }
                 buttons.push(btn(self.tr(texts::CLOSE), Act::Done, false));
                 buttons.push(btn(&self.open_label(), Act::OpenApp, true));
-                Info::new(Glyph::Check, title, msg, kept.clone(), buttons)
+                self.info(Glyph::Check, title, msg, kept.clone(), buttons)
             }
-            Outcome::InstallRolledBack(cause) => Info::new(
+            Outcome::InstallRolledBack(cause) => self.info(
                 Glyph::Cross,
                 self.fail_title(),
                 match cause {
@@ -502,7 +680,7 @@ impl App {
                 vec![],
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
-            Outcome::InstallIncomplete(left) => Info::new(
+            Outcome::InstallIncomplete(left) => self.info(
                 Glyph::Bang,
                 self.fail_title(),
                 self.trf(texts::MSG_INSTALL_INCOMPLETE, &[]),
@@ -512,17 +690,19 @@ impl App {
             Outcome::AlreadyInstalled => self.blocked_info(),
             // 取消並收乾淨：一定要講清楚什麼都沒裝。視窗直接消失的話，
             // 使用者可能以為已經裝好了（2026-12-13 使用者決定）。
-            Outcome::Cancelled => Info::new(
+            Outcome::Cancelled => self.info(
                 Glyph::Stopped,
                 match &self.s.kind {
-                    InstallKind::Upgrade { .. } => self.trf(texts::CANCELLED_UPDATE, &[("n", n)]),
+                    InstallKind::Upgrade { .. } => {
+                        self.title(texts::CANCELLED_UPDATE, &[("n", n)], "n")
+                    }
                     InstallKind::Reinstall { .. } => {
-                        self.trf(texts::CANCELLED_REINSTALL, &[("n", n)])
+                        self.title(texts::CANCELLED_REINSTALL, &[("n", n)], "n")
                     }
                     InstallKind::Fresh
                     | InstallKind::Downgrade { .. }
                     | InstallKind::Unordered { .. } => {
-                        self.trf(texts::CANCELLED_INSTALL, &[("n", n)])
+                        self.title(texts::CANCELLED_INSTALL, &[("n", n)], "n")
                     }
                 },
                 if matches!(self.s.kind, InstallKind::Fresh) {
@@ -533,9 +713,9 @@ impl App {
                 vec![],
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
-            Outcome::Uninstalled { kept } if !kept.is_empty() => Info::new(
+            Outcome::Uninstalled { kept } if !kept.is_empty() => self.info(
                 Glyph::Check,
-                self.trf(texts::DONE_UNINSTALL, &[("n", n)]),
+                self.title(texts::DONE_UNINSTALL, &[("n", n)], "n"),
                 self.tr(texts::MSG_UNINSTALL_KEPT).to_string(),
                 kept.clone(),
                 vec![
@@ -543,9 +723,9 @@ impl App {
                     btn(self.tr(texts::CLOSE), Act::Done, true),
                 ],
             ),
-            Outcome::Uninstalled { .. } => Info::new(
+            Outcome::Uninstalled { .. } => self.info(
                 Glyph::Check,
-                self.trf(texts::DONE_UNINSTALL, &[("n", n)]),
+                self.title(texts::DONE_UNINSTALL, &[("n", n)], "n"),
                 String::new(),
                 vec![],
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
@@ -553,9 +733,9 @@ impl App {
             // 拆之前已經檢查過有沒有程式開著，會到這裡的是檢查完才被開起來，或權限之類的問題。
             // 「設定 → 應用程式」的項目和 uninstall.exe 最後才拆，這時候都還在（任務單 024），
             // 所以「再解除安裝一次」做得到。
-            Outcome::UninstallIncomplete(left) => Info::new(
+            Outcome::UninstallIncomplete(left) => self.info(
                 Glyph::Bang,
-                self.trf(texts::FAIL_UNINSTALL_PARTIAL, &[("n", n)]),
+                self.title(texts::FAIL_UNINSTALL_PARTIAL, &[("n", n)], "n"),
                 self.trf(texts::MSG_UNINSTALL_INCOMPLETE, &[("n", n)]),
                 left.clone(),
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
@@ -563,17 +743,17 @@ impl App {
             // 什麼都沒動，只是要等使用者先結束程式：不是錯誤，用「資訊」的符號。
             Outcome::UninstallInUse(names) if names.len() == 1 => {
                 let p = &names[0];
-                Info::new(
+                self.info(
                     Glyph::Info,
-                    self.trf(texts::TITLE_RUNNING, &[("p", p)]),
+                    self.title(texts::TITLE_RUNNING, &[("p", p)], "p"),
                     self.trf(texts::MSG_RUNNING_UNINSTALL, &[("p", p)]),
                     vec![],
                     vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
                 )
             }
-            Outcome::UninstallInUse(names) => Info::new(
+            Outcome::UninstallInUse(names) => self.info(
                 Glyph::Info,
-                self.trf(texts::TITLE_IN_USE, &[("n", n)]),
+                self.title(texts::TITLE_IN_USE, &[("n", n)], "n"),
                 self.tr(texts::MSG_IN_USE_UNINSTALL).to_string(),
                 names.clone(),
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
@@ -581,22 +761,22 @@ impl App {
             // 升級前先查過，什麼都沒動，只是要等使用者先結束程式（任務單 060）。
             Outcome::InstallInUse(names) if names.len() == 1 => {
                 let p = &names[0];
-                Info::new(
+                self.info(
                     Glyph::Info,
-                    self.trf(texts::TITLE_RUNNING, &[("p", p)]),
+                    self.title(texts::TITLE_RUNNING, &[("p", p)], "p"),
                     self.trf(texts::MSG_RUNNING_INSTALL, &[("p", p)]),
                     vec![],
                     vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
                 )
             }
-            Outcome::InstallInUse(names) => Info::new(
+            Outcome::InstallInUse(names) => self.info(
                 Glyph::Info,
-                self.trf(texts::TITLE_IN_USE, &[("n", n)]),
+                self.title(texts::TITLE_IN_USE, &[("n", n)], "n"),
                 self.tr(texts::MSG_IN_USE_INSTALL).to_string(),
                 names.clone(),
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
-            Outcome::InstallInterrupted => Info::new(
+            Outcome::InstallInterrupted => self.info(
                 Glyph::Cross,
                 self.fail_title(),
                 self.tr(texts::MSG_INSTALL_INTERRUPTED).to_string(),
@@ -605,30 +785,30 @@ impl App {
             ),
             // ElevationDenied 正常不會走到結果頁（work_done 直接回到拖曳頁），
             // 若還是走到這裡，就和 InstallNotStarted 顯示相同的頁面。
-            Outcome::ElevationDenied | Outcome::InstallNotStarted => Info::new(
+            Outcome::ElevationDenied | Outcome::InstallNotStarted => self.info(
                 Glyph::Cross,
                 self.fail_title(),
                 self.tr(texts::MSG_NO_FILE_CHANGED).to_string(),
                 vec![],
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
-            Outcome::UninstallFailed { removed: false } => Info::new(
+            Outcome::UninstallFailed { removed: false } => self.info(
                 Glyph::Cross,
-                self.trf(texts::FAIL_UNINSTALL, &[("n", n)]),
+                self.title(texts::FAIL_UNINSTALL, &[("n", n)], "n"),
                 self.tr(texts::MSG_NOTHING_REMOVED).to_string(),
                 vec![],
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
-            Outcome::UninstallFailed { removed: true } => Info::new(
+            Outcome::UninstallFailed { removed: true } => self.info(
                 Glyph::Bang,
-                self.trf(texts::FAIL_UNINSTALL_PARTIAL, &[("n", n)]),
+                self.title(texts::FAIL_UNINSTALL_PARTIAL, &[("n", n)], "n"),
                 self.trf(texts::MSG_UNINSTALL_LEFTOVER, &[("n", n)]),
                 vec![],
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
-            Outcome::UninstallInterrupted => Info::new(
+            Outcome::UninstallInterrupted => self.info(
                 Glyph::Bang,
-                self.trf(texts::FAIL_UNINSTALL_PARTIAL, &[("n", n)]),
+                self.title(texts::FAIL_UNINSTALL_PARTIAL, &[("n", n)], "n"),
                 self.tr(texts::MSG_UNINSTALL_INTERRUPTED).to_string(),
                 vec![],
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
@@ -638,9 +818,13 @@ impl App {
 
     fn blocked_info(&self) -> Info {
         let n = &self.s.name;
-        Info::new(
+        self.info(
             Glyph::Info,
-            self.trf(texts::TITLE_ALREADY, &[("n", n), ("v", &self.s.version)]),
+            self.title(
+                texts::TITLE_ALREADY,
+                &[("n", n), ("v", &self.s.version)],
+                "n",
+            ),
             self.tr(texts::MSG_ALREADY).to_string(),
             vec![],
             vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
@@ -655,9 +839,9 @@ impl App {
             Blocked::LockedToUser => self.trf(texts::MSG_LOCKED_USER, &[("n", n)]),
             Blocked::InstalledInBoth => self.trf(texts::MSG_BOTH, &[("n", n)]),
         };
-        Info::new(
+        self.info(
             Glyph::Info,
-            self.trf(texts::CANNOT_INSTALL, &[("n", n)]),
+            self.title(texts::CANNOT_INSTALL, &[("n", n)], "n"),
             msg,
             vec![],
             vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
@@ -669,10 +853,10 @@ impl App {
         let n = &self.s.name;
         match &self.s.kind {
             InstallKind::Fresh | InstallKind::Unordered { .. } | InstallKind::Downgrade { .. } => {
-                self.trf(texts::FAIL_INSTALL, &[("n", n)])
+                self.title(texts::FAIL_INSTALL, &[("n", n)], "n")
             }
-            InstallKind::Upgrade { .. } => self.trf(texts::FAIL_UPDATE, &[("n", n)]),
-            InstallKind::Reinstall { .. } => self.trf(texts::FAIL_REINSTALL, &[("n", n)]),
+            InstallKind::Upgrade { .. } => self.title(texts::FAIL_UPDATE, &[("n", n)], "n"),
+            InstallKind::Reinstall { .. } => self.title(texts::FAIL_REINSTALL, &[("n", n)], "n"),
         }
     }
 
@@ -701,20 +885,26 @@ impl App {
         }
     }
 
-    /// 進度文字（含取消中、解除安裝）。
-    fn progress_text(&self) -> String {
-        let n = &self.s.name;
+    /// 進度文字（含取消中、解除安裝）。只讀取算好的文字，不量測。
+    fn progress_text(&self) -> &str {
         if self.cancelling {
-            self.trf(texts::PROGRESS_CANCEL, &[])
-        } else if self.mode == Mode::Uninstall {
-            self.trf(texts::PROGRESS_UNINSTALL, &[("n", n)])
+            self.tr(texts::PROGRESS_CANCEL)
+        } else {
+            &self.progress
+        }
+    }
+
+    /// 依模式和安裝種類組出進度文字，名稱放不下時縮短。要量測文字，只在 `App::new` 呼叫。
+    fn fitted_progress(&self) -> String {
+        if self.mode == Mode::Uninstall {
+            self.progress_named(texts::PROGRESS_UNINSTALL)
         } else {
             match &self.s.kind {
-                InstallKind::Upgrade { .. } => self.trf(texts::PROGRESS_UPDATE, &[("n", n)]),
-                InstallKind::Reinstall { .. } => self.trf(texts::PROGRESS_REINSTALL, &[("n", n)]),
+                InstallKind::Upgrade { .. } => self.progress_named(texts::PROGRESS_UPDATE),
+                InstallKind::Reinstall { .. } => self.progress_named(texts::PROGRESS_REINSTALL),
                 InstallKind::Fresh
                 | InstallKind::Unordered { .. }
-                | InstallKind::Downgrade { .. } => self.trf(texts::PROGRESS_INSTALL, &[("n", n)]),
+                | InstallKind::Downgrade { .. } => self.progress_named(texts::PROGRESS_INSTALL),
             }
         }
     }
@@ -736,23 +926,37 @@ impl App {
             ),
         };
         match proposed {
-            Some(p) => Info::new(
+            Some(p) => self.info(
                 Glyph::Info,
-                self.trf(texts::TITLE_CONFLICT, &[("existing", &existing)]),
+                self.trf_fit(
+                    texts::TITLE_CONFLICT,
+                    &[("existing", &existing)],
+                    "existing",
+                    Keep::Ends,
+                    &self.fonts.title,
+                    TITLE_W,
+                ),
                 self.trf(texts::MSG_CONFLICT, &[("n", n)]),
                 vec![],
                 vec![
                     btn(self.tr(texts::CANCEL), Act::Back, false),
                     btn(
-                        &self.trf(texts::INSTALL_TO, &[("p", &p)]),
+                        &self.trf_fit(
+                            texts::INSTALL_TO,
+                            &[("p", &p)],
+                            "p",
+                            Keep::Ends,
+                            &self.fonts.button,
+                            INSTALL_TO_W,
+                        ),
                         Act::UseProposed,
                         true,
                     ),
                 ],
             ),
-            None => Info::new(
+            None => self.info(
                 Glyph::Info,
-                self.trf(texts::CANNOT_INSTALL, &[("n", n)]),
+                self.title(texts::CANNOT_INSTALL, &[("n", n)], "n"),
                 self.trf(texts::MSG_CONFLICT_FULL, &[("existing", &existing)]),
                 vec![],
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
@@ -1900,14 +2104,17 @@ impl App {
                 t.sub,
                 a,
             );
-            self.text(
-                g,
-                right,
-                &self.fonts.sub,
-                col(TARGET.0, ly + 22.0, 16.0),
-                t.sub,
-                a,
-            );
+            // 等待權限時，右欄的這一列改放等待的說明
+            if !self.waiting {
+                self.text(
+                    g,
+                    right,
+                    &self.fonts.sub,
+                    col(TARGET.0, ly + 22.0, 16.0),
+                    t.sub,
+                    a,
+                );
+            }
         }
         // 路徑平常收起來（畫面保持乾淨），滑到資料夾上或拖曳中才出現。
         // 範圍是整台電腦時，放進資料夾後改顯示正在等待權限，這時不畫路徑。
@@ -1979,10 +2186,9 @@ impl App {
         };
         if bv > 0.002 {
             let y = 306.0;
-            let s = self.progress_text();
             self.text(
                 g,
-                &s,
+                self.progress_text(),
                 &self.fonts.sub,
                 rect(140.0, y, 460.0, y + 16.0),
                 t.sub,
@@ -2202,9 +2408,9 @@ impl App {
             &i.msg,
             &self.fonts.msg,
             rect(
-                (W - BOX_W) / 2.0,
+                (W - i.msg_w) / 2.0,
                 l.msg_y,
-                (W + BOX_W) / 2.0,
+                (W + i.msg_w) / 2.0,
                 l.msg_y + l.msg_h + 4.0,
             ),
             t.sub,
@@ -2328,16 +2534,8 @@ impl App {
                 };
                 g.rt.DrawRoundedRectangle(&ring, g.color(t.accent, a * 0.6), 2.0, None);
             }
-            // 中文字型上下不對稱，字框從按鈕頂端往下 8 才會置中。
-            // 2026-12-13 量截圖：原本的 7 讓「關閉」的字比按鈕中心高 1 DIP，使用者看得出來。
-            self.text(
-                g,
-                label,
-                &self.fonts.button,
-                rect(r.left, r.top + 8.0, r.right, r.bottom),
-                fg,
-                a,
-            );
+            // 上下位置由按鈕格式固定的基線決定（`Fonts::new`）
+            self.text(g, label, &self.fonts.button, *r, fg, a);
             g.rt.SetTransform(&old);
         }
     }
@@ -4011,5 +4209,242 @@ mod grace_tests {
             left_behind: false,
         });
         assert_eq!(info.title, "已安裝「{v}」0.1.0");
+    }
+
+    /// 英文介面測試用的長名稱，40 個字元，寬到任何標題都放不下。
+    const WIDE_NAME: &str = "WWWW MMMM WWWW MMMM WWWW MMMM WWWW MMMMM";
+
+    fn width(a: &App, s: &str, f: &IDWriteTextFormat) -> f32 {
+        measure(&a.dw, s, f, 10_000.0).0
+    }
+
+    const TITLES: [Text; 17] = [
+        texts::DONE_INSTALL,
+        texts::DONE_INSTALL_VERSION,
+        texts::DONE_UPDATE,
+        texts::DONE_REINSTALL,
+        texts::DONE_UNINSTALL,
+        texts::CANCELLED_INSTALL,
+        texts::CANCELLED_UPDATE,
+        texts::CANCELLED_REINSTALL,
+        texts::CANNOT_INSTALL,
+        texts::FAIL_INSTALL,
+        texts::FAIL_UPDATE,
+        texts::FAIL_REINSTALL,
+        texts::FAIL_UNINSTALL,
+        texts::FAIL_UNINSTALL_PARTIAL,
+        texts::TITLE_IN_USE,
+        texts::TITLE_ALREADY,
+        texts::TITLE_RUNNING,
+    ];
+
+    #[test]
+    fn 名稱放得下時不縮短() {
+        for lang in Lang::ALL {
+            let a = app_lang(lang, Mode::Install, false);
+            let args = [("n", "Haze"), ("p", "Haze"), ("v", "0.2.0")];
+            for t in TITLES {
+                let key = if t.get(lang).contains("{p}") {
+                    "p"
+                } else {
+                    "n"
+                };
+                assert_eq!(a.title(t, &args, key), a.trf(t, &args));
+            }
+            for (t, key) in [
+                (texts::TITLE_CONFLICT, "existing"),
+                (texts::INSTALL_TO, "p"),
+            ] {
+                let args = [(key, "Haze")];
+                let got = a.trf_fit(t, &args, key, Keep::Ends, &a.fonts.button, INSTALL_TO_W);
+                assert_eq!(got, a.trf(t, &args));
+            }
+        }
+    }
+
+    #[test]
+    fn 長名稱的標題保留完整的結果() {
+        assert_eq!(WIDE_NAME.chars().count(), 40);
+        for lang in Lang::ALL {
+            let a = app_lang(lang, Mode::Install, false);
+            for t in TITLES {
+                let key = if t.get(lang).contains("{p}") {
+                    "p"
+                } else {
+                    "n"
+                };
+                let args = [(key, WIDE_NAME), ("v", "0.2.0")];
+                let got = a.title(t, &args, key);
+                assert!(got.contains('…'), "{got}");
+                assert!(width(&a, &got, &a.fonts.title) <= TITLE_W, "{got}");
+                let marked = t.fill(lang, &[(key, "\u{1}"), ("v", "0.2.0")]);
+                let (before, after) = marked.split_once('\u{1}').expect("標題含有名稱");
+                assert!(got.starts_with(before) && got.ends_with(after), "{got}");
+            }
+        }
+    }
+
+    #[test]
+    fn 安裝到按鈕保留結尾的編號() {
+        let name = "企業級跨平台檔案同步與備份管理工具專業版 2";
+        assert_eq!(name.chars().count(), 22);
+        for lang in Lang::ALL {
+            let a = app_with_lang(
+                lang,
+                InstallKind::Fresh,
+                "0.2.0",
+                conflict("Haze", Some(name)),
+            );
+            let info = a.conflict_info();
+            let label = &info.buttons[1].label;
+            let marked = texts::INSTALL_TO.fill(lang, &[("p", "\u{1}")]);
+            let (before, after) = marked.split_once('\u{1}').expect("按鈕含有名稱");
+            let part = label
+                .strip_prefix(before)
+                .and_then(|s| s.strip_suffix(after))
+                .expect("句子的其他部分完整");
+            assert!(part.contains('…'), "{label}");
+            assert!(part.ends_with(" 2"), "{label}");
+            assert!(width(&a, label, &a.fonts.button) <= INSTALL_TO_W, "{label}");
+        }
+    }
+
+    #[test]
+    fn 縮短時不切開代理對() {
+        let a = app_lang(Lang::En, Mode::Install, false);
+        // 一般的代理對，以及用零寬連字組成的一個 emoji
+        for unit in ["😀", "👨\u{200d}👩\u{200d}👧"] {
+            let name = unit.repeat(60);
+            for keep in [Keep::Start, Keep::Ends] {
+                // 幾種寬度，讓切割位置落在不同的地方
+                for max_w in [150.0, 163.0, 200.0, 217.0, 300.0] {
+                    let args = [("p", name.as_str())];
+                    let got =
+                        a.trf_fit(texts::INSTALL_TO, &args, "p", keep, &a.fonts.button, max_w);
+                    assert!(!got.contains('\u{fffd}'), "{got}");
+                    let part = got
+                        .strip_prefix("Install to “")
+                        .and_then(|s| s.strip_suffix('”'))
+                        .expect("句子的其他部分完整");
+                    assert!(part.contains('…'), "{got}");
+                    for piece in part.split('…') {
+                        let count = piece.len() / unit.len();
+                        assert_eq!(piece, unit.repeat(count), "{keep:?} {max_w}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 內文的寬度不增加行數() {
+        let lines = |a: &App, msg: &str, w: f32| {
+            // SAFETY: 一般 COM 呼叫，輸出參數是本函式擁有的
+            unsafe {
+                let layout =
+                    a.dw.CreateTextLayout(&wide(msg), &a.fonts.msg, w, 10_000.0)
+                        .expect("排版");
+                let mut m = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut m).expect("量測");
+                m.lineCount
+            }
+        };
+        for lang in Lang::ALL {
+            let a = app_lang(lang, Mode::Install, false);
+            let args = [("n", "Haze"), ("p", "Haze"), ("existing", "Haze")];
+            for (name, t) in texts::ALL {
+                if !name.starts_with("MSG_") {
+                    continue;
+                }
+                let msg = t.fill(lang, &args);
+                let w = a.balanced_width(&msg);
+                assert!(w <= BOX_W, "{lang:?} {name}");
+                assert_eq!(
+                    lines(&a, &msg, w),
+                    lines(&a, &msg, BOX_W),
+                    "{lang:?} {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 按鈕的基線() {
+        for lang in Lang::ALL {
+            let a = app_lang(lang, Mode::Install, false);
+            let mut m = [DWRITE_LINE_METRICS::default(); 1];
+            let mut count = 0;
+            // SAFETY: 一般 COM 呼叫，輸出參數是本函式擁有的
+            unsafe {
+                a.dw.CreateTextLayout(&wide("Close 關閉"), &a.fonts.button, 300.0, 100.0)
+                    .and_then(|l| l.GetLineMetrics(Some(&mut m), &mut count))
+                    .expect("量測");
+            }
+            let expected = if lang == Lang::En { 20.5 } else { 21.0 };
+            assert_eq!(m[0].baseline, expected, "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn 快取的進度文字和直接計算相同() {
+        let from = || "0.2.0".to_string();
+        let cases = [
+            (Mode::Install, InstallKind::Fresh, texts::PROGRESS_INSTALL),
+            (
+                Mode::Install,
+                InstallKind::Upgrade { from: from() },
+                texts::PROGRESS_UPDATE,
+            ),
+            (
+                Mode::Install,
+                InstallKind::Unordered { from: from() },
+                texts::PROGRESS_INSTALL,
+            ),
+            (
+                Mode::Install,
+                InstallKind::Reinstall { from: from() },
+                texts::PROGRESS_REINSTALL,
+            ),
+            (
+                Mode::Install,
+                InstallKind::Downgrade { from: from() },
+                texts::PROGRESS_INSTALL,
+            ),
+            (
+                Mode::Uninstall,
+                InstallKind::Fresh,
+                texts::PROGRESS_UNINSTALL,
+            ),
+        ];
+        let chinese = "企業級跨平台檔案同步與備份管理工具專業版".repeat(2);
+        for lang in Lang::ALL {
+            let base = app_lang(lang, Mode::Install, false);
+            for (mode, kind, text) in &cases {
+                for name in ["Haze", WIDE_NAME, &chinese] {
+                    let mut screen = base.s.clone();
+                    screen.mode = *mode;
+                    screen.kind = kind.clone();
+                    screen.name = name.to_string();
+                    let a = App::new(
+                        96.0,
+                        base.dw.clone(),
+                        base.fonts.clone(),
+                        screen,
+                        false,
+                        false,
+                    );
+                    let args = [("n", name)];
+                    let direct =
+                        a.trf_fit(*text, &args, "n", Keep::Start, &a.fonts.sub, PROGRESS_W);
+                    assert_eq!(a.progress_text(), direct, "{lang:?} {kind:?} {name}");
+                    if name != "Haze" {
+                        assert!(!direct.contains(name), "{direct}");
+                        assert!(width(&a, &direct, &a.fonts.sub) <= PROGRESS_W, "{direct}");
+                    } else {
+                        assert_eq!(direct, a.trf(*text, &args));
+                    }
+                }
+            }
+        }
     }
 }
