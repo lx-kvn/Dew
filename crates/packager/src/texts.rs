@@ -145,6 +145,36 @@ ui::texts! {
         en: "Alternative folder name",
         ja: "代わりのフォルダー名",
     }
+    FIELD_PATH {
+        tw: "加入 PATH 的執行檔",
+        cn: "添加到 PATH 的可执行文件",
+        en: "Executable to add to PATH",
+        ja: "PATH に追加する実行ファイル",
+    }
+    PATH_NONE {
+        tw: "無",
+        cn: "无",
+        en: "None",
+        ja: "なし",
+    }
+    PATH_HINT {
+        tw: "可從終端機執行此檔案和同一資料夾中的其他執行檔。",
+        cn: "可从终端运行此文件和同一文件夹中的其他可执行文件。",
+        en: "This program and others in the same folder can be run from a terminal.",
+        ja: "このファイルと、同じフォルダー内の他の実行ファイルをターミナルから実行できます。",
+    }
+    PATH_ERR_MISSING {
+        tw: "來源資料夾中沒有此檔案。",
+        cn: "源文件夹中没有此文件。",
+        en: "This file isn’t in the source folder.",
+        ja: "ソースフォルダーにこのファイルがありません。",
+    }
+    PATH_ERR_UNSAFE {
+        tw: "資料夾名稱含有「;」或「%」，無法加入 PATH。",
+        cn: "文件夹名称包含“;”或“%”，无法添加到 PATH。",
+        en: "A folder name contains “;” or “%”, so it can’t be added to PATH.",
+        ja: "フォルダー名に「;」または「%」が含まれているため、PATH に追加できません。",
+    }
     ADVANCED {
         tw: "進階",
         cn: "高级",

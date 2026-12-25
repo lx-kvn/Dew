@@ -32,7 +32,7 @@ use crate::settings::{LangChoice, Store};
 use crate::texts;
 use crate::view::{
     App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop, W,
-    adv_edit_rect, edit_rect, field_box, form_height,
+    adv_edit_rect, edit_rect, field_box, form_height, path_box,
 };
 use crate::welcome;
 use ui::color::{DARK, LIGHT};
@@ -765,6 +765,7 @@ fn do_action(hwnd: HWND, hit: Hit) {
             request_preview(hwnd);
         }
         Hit::MainExe => pick_main(hwnd),
+        Hit::PathExe => pick_path(hwnd),
         Hit::Advanced => {
             with_app(|a| a.toggle_advanced());
             fit_window(hwnd);
@@ -896,7 +897,9 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
                 return true;
             }
             match kfocus {
-                Some(h @ (Hit::MainExe | Hit::Language)) if alt && key == VK_DOWN && !in_edit => {
+                Some(h @ (Hit::MainExe | Hit::PathExe | Hit::Language))
+                    if alt && key == VK_DOWN && !in_edit =>
+                {
                     do_action(hwnd, h);
                     true
                 }
@@ -984,6 +987,38 @@ fn pick_main(hwnd: HWND) {
     }
 }
 
+/// 點「加入 PATH 的執行檔」的框：用系統選單列出「無」和所有 exe。
+fn pick_path(hwnd: HWND) {
+    let Some((exes, chosen, lang, dpi)) = with_app(|a| {
+        let exes = a
+            .source
+            .as_ref()
+            .map(|s| s.exes.clone())
+            .unwrap_or_default();
+        let chosen = a
+            .form
+            .as_ref()
+            .and_then(|f| f.path_exe().map(str::to_string));
+        (exes, chosen, a.lang, a.dpi)
+    }) else {
+        return;
+    };
+    if exes.is_empty() && chosen.is_none() {
+        return;
+    }
+    // 目前的值不在清單裡時不勾選任何項目
+    let cur = match &chosen {
+        None => Some(0),
+        Some(c) => exes.iter().position(|e| e == c).map(|i| i + 1),
+    };
+    let labels: Vec<&str> = std::iter::once(texts::PATH_NONE.get(lang))
+        .chain(exes.iter().map(String::as_str))
+        .collect();
+    if let Some(picked) = popup_menu(hwnd, path_box(), dpi, &labels, cur) {
+        with_app(|a| a.choose_path(picked));
+    }
+}
+
 /// 在欄位 `anchor` 下面開系統選單，`cur` 那一項打勾。回傳選了第幾個。
 /// 選單開著時會處理訊息，所以呼叫的人不能借著狀態。
 fn popup_menu(
@@ -1002,7 +1037,9 @@ fn popup_menu(
             } else {
                 MF_STRING
             };
-            let _ = AppendMenuW(menu, flags, i + 1, &HSTRING::from(*label));
+            // 系統選單把單一個 `&` 當成快速鍵標記，寫兩個才會顯示出來
+            let label = HSTRING::from(label.replace('&', "&&"));
+            let _ = AppendMenuW(menu, flags, i + 1, &label);
         }
         let mut pt = POINT {
             x: (anchor.left * dpi / 96.0).round() as i32,

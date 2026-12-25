@@ -36,6 +36,25 @@ impl ConflictError {
     }
 }
 
+/// 「加入 PATH 的執行檔」不能使用的原因。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PathError {
+    /// 來源資料夾中沒有這個檔案。
+    Missing,
+    /// 路徑上的資料夾名稱不能加進 PATH。
+    Unsafe,
+}
+
+impl PathError {
+    /// 畫面上顯示的原因。
+    pub fn text(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Missing => texts::PATH_ERR_MISSING.get(lang),
+            Self::Unsafe => texts::PATH_ERR_UNSAFE.get(lang),
+        }
+    }
+}
+
 /// 可讀 ID 欄位：使用者沒動過之前，改名稱或發行者就跟著重算；動過就不再動。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdField {
@@ -74,8 +93,10 @@ pub struct Form {
     pub main: String,
     /// `main` 真的是來源資料夾裡的檔案
     pub main_ok: bool,
-    /// 要加進 PATH 的執行檔。畫面上沒有這個欄位，只保留設定檔的值（ADR-0017）。
+    /// 要加進 PATH 的執行檔，相對來源資料夾、用 `/` 分隔（ADR-0017）。
     path_exe: Option<String>,
+    /// `path_exe` 是空的，或是掃描結果中的執行檔。
+    path_ok: bool,
     pub icon: IconSource,
     pub round_icon: bool,
     /// 預設的安裝範圍（ADR-0015）。
@@ -116,6 +137,8 @@ impl Form {
                 touched: false,
             },
         };
+        let path_exe = config.and_then(|c| c.path_exe.clone());
+        let path_ok = path_exe.as_ref().is_none_or(|p| scan.exes.contains(p));
         Self {
             version: guess_version(scan, &main, main_ok),
             name,
@@ -123,7 +146,8 @@ impl Form {
             id,
             main,
             main_ok,
-            path_exe: config.and_then(|c| c.path_exe.clone()),
+            path_exe,
+            path_ok,
             icon: config.map_or(IconSource::FromMainExe, |c| c.icon.clone()),
             round_icon: config.is_some_and(|c| c.round_icon),
             scope_default: config.map_or(InstallScope::User, |c| c.scope_default),
@@ -219,6 +243,31 @@ impl Form {
         None
     }
 
+    /// 要加進 PATH 的執行檔；沒有就是不加。
+    pub fn path_exe(&self) -> Option<&str> {
+        self.path_exe.as_deref()
+    }
+
+    /// 選擇要加進 PATH 的執行檔。`exe` 必須來自掃描結果。
+    pub fn set_path_exe(&mut self, exe: Option<&str>) {
+        self.path_exe = exe.map(str::to_string);
+        self.path_ok = true;
+    }
+
+    /// 「加入 PATH 的執行檔」不能使用的原因；沒有選擇檔案時不算錯。
+    pub fn path_error(&self) -> Option<PathError> {
+        let exe = self.path_exe.as_deref()?;
+        if !self.path_ok {
+            return Some(PathError::Missing);
+        }
+        let dir = exe.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let folder = self.folder_name();
+        let safe = [dir, folder.as_str(), self.conflict_folder_name.trim()]
+            .into_iter()
+            .all(payload::path_dir_is_safe);
+        (!safe).then_some(PathError::Unsafe)
+    }
+
     /// 版本號比不出新舊時的提示。不影響「製作安裝檔」能不能按。
     pub fn version_warning(&self) -> bool {
         !builder::version_is_comparable(&self.version)
@@ -231,6 +280,7 @@ impl Form {
             && normalize_readable_id(&self.id.text).is_ok()
             && self.main_ok
             && self.conflict_error().is_none()
+            && self.path_error().is_none()
     }
 
     /// 把目前的值組成打包設定和版本字串。欄位不合格回 `None`。
@@ -410,19 +460,67 @@ mod tests {
 
     #[test]
     fn 設定檔的_path_exe_原樣寫回() {
-        // 第二個值不在掃描結果裡，也要保留。
-        for path_exe in ["Haze.exe", "tools/gone.exe"] {
-            let mut cfg = config("com.lai.haze");
-            cfg.path_exe = Some(path_exe.into());
-            let mut f = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
-            f.version = "1.0".into();
-            let (out, _) = f.build_config().unwrap();
-            assert_eq!(out.path_exe.as_deref(), Some(path_exe));
-        }
+        let mut cfg = config("com.lai.haze");
+        cfg.path_exe = Some("Haze.exe".into());
+        let mut f = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+        f.version = "1.0".into();
+        let (out, _) = f.build_config().unwrap();
+        assert_eq!(out.path_exe.as_deref(), Some("Haze.exe"));
         let mut f = Form::new(&scan(&["Haze.exe"]), None);
         f.version = "1.0".into();
         f.id.user_edit("com.lai.haze");
         assert_eq!(f.build_config().unwrap().0.path_exe, None);
+    }
+
+    #[test]
+    fn path_exe_不存在時不能製作_清除後可以() {
+        let mut cfg = config("com.lai.haze");
+        cfg.path_exe = Some("tools/gone.exe".into());
+        let mut f = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+        f.version = "1.0".into();
+        assert_eq!(f.path_error(), Some(PathError::Missing));
+        assert!(!f.can_make());
+        assert_eq!(f.path_exe(), Some("tools/gone.exe"));
+        f.set_path_exe(None);
+        assert_eq!(f.path_error(), None);
+        assert!(f.can_make());
+        assert_eq!(f.build_config().unwrap().0.path_exe, None);
+    }
+
+    #[test]
+    fn 資料夾名稱不能加進_path_時不能製作() {
+        for bad in ["a;b", "100%"] {
+            let exe = format!("{bad}/Tool.exe");
+            let s = scan(&["Haze.exe", "bin/Tool.exe", &exe]);
+            // 依序是安裝資料夾名稱、備用資料夾名稱、執行檔所在的資料夾。
+            for case in 0..3 {
+                let mut cfg = config("com.lai.haze");
+                cfg.path_exe = Some("bin/Tool.exe".into());
+                match case {
+                    0 => cfg.folder_name = bad.into(),
+                    1 => cfg.conflict_folder_name = Some(bad.into()),
+                    _ => cfg.path_exe = Some(exe.clone()),
+                }
+                let mut f = Form::new(&s, Some(&cfg));
+                f.version = "1.0".into();
+                assert_eq!(f.path_error(), Some(PathError::Unsafe), "{bad} {case}");
+                assert!(!f.can_make(), "{bad} {case}");
+                f.set_path_exe(None);
+                assert_eq!(f.path_error(), None, "{bad} {case}");
+                assert!(f.can_make(), "{bad} {case}");
+            }
+        }
+    }
+
+    #[test]
+    fn 換主程式不改變_path_exe() {
+        let s = scan(&["Haze.exe", "Tool.exe"]);
+        let mut f = Form::new(&s, None);
+        f.set_path_exe(Some("Tool.exe"));
+        f.set_main(&s, "Tool.exe");
+        assert_eq!(f.path_exe(), Some("Tool.exe"));
+        f.set_main(&s, "Haze.exe");
+        assert_eq!(f.path_exe(), Some("Tool.exe"));
     }
 
     #[test]

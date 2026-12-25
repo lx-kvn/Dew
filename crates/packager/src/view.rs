@@ -30,7 +30,7 @@ use crate::welcome::{self, RecentItem, Welcome};
 pub const W: f32 = 560.0;
 pub const H: f32 = 460.0;
 /// 填資料頁展開「進階」時多出來的高度。
-pub const ADV_EXTRA: f32 = 168.0;
+pub const ADV_EXTRA: f32 = 272.0;
 
 /// Tab 會走過的東西：系統的輸入框（第幾個），或自己畫的按鈕、開關、下拉。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -65,6 +65,8 @@ pub enum Hit {
     MainExe,
     /// 「進階」開關
     Advanced,
+    /// 「加入 PATH 的執行檔」下拉（在「進階」裡）
+    PathExe,
     /// 「供此電腦的所有使用者使用」開關（在「進階」裡）
     ScopeMachine,
     /// 「允許在安裝時變更安裝範圍」開關（在「進階」裡）
@@ -227,12 +229,12 @@ pub fn adv_toggle_rect(lang: Lang) -> D2D_RECT_F {
 
 /// 展開後「備用資料夾名稱」標籤的 y。
 pub fn adv_label_y() -> f32 {
-    398.0
+    404.0
 }
 
 /// 撞名時的名稱下面的提示或錯誤，最多兩行。
 pub fn adv_hint_rect() -> D2D_RECT_F {
-    rect(FIELD_X, 452.0, FIELD_R, 484.0)
+    rect(FIELD_X, 458.0, FIELD_R, 490.0)
 }
 
 /// 第五個（撞名時的名稱）系統輸入框的位置，在 `field_box(adv_label_y())` 裡面。
@@ -241,14 +243,29 @@ pub fn adv_edit_rect() -> D2D_RECT_F {
     rect(b.left + 10.0, b.top + 6.0, b.right - 10.0, b.top + 24.0)
 }
 
+/// 展開後「加入 PATH 的執行檔」標籤的 y。
+pub fn path_label_y() -> f32 {
+    502.0
+}
+
+/// 「加入 PATH 的執行檔」的框。
+pub fn path_box() -> D2D_RECT_F {
+    field_box(path_label_y())
+}
+
+/// 「加入 PATH 的執行檔」下面的提示或錯誤，最多兩行。
+pub fn path_hint_rect() -> D2D_RECT_F {
+    rect(FIELD_X, 556.0, FIELD_R, 588.0)
+}
+
 /// 「供此電腦的所有使用者使用」開關那一整列（點哪裡都算）。
 pub fn scope_machine_row() -> D2D_RECT_F {
-    rect(FIELD_X, 496.0, FIELD_R, 520.0)
+    rect(FIELD_X, 600.0, FIELD_R, 624.0)
 }
 
 /// 「允許在安裝時變更安裝範圍」開關那一整列（點哪裡都算）。
 pub fn scope_changeable_row() -> D2D_RECT_F {
-    rect(FIELD_X, 532.0, FIELD_R, 556.0)
+    rect(FIELD_X, 636.0, FIELD_R, 660.0)
 }
 
 /// 從開關那一列的最左邊取出寬 40 的軌道。
@@ -256,7 +273,7 @@ fn switch_track_in(row: D2D_RECT_F) -> D2D_RECT_F {
     rect(row.left, row.top, row.left + 40.0, row.top + 24.0)
 }
 
-/// 填資料頁的內容高度：收起「進階」時 480，展開時 648。
+/// 填資料頁的內容高度：收起「進階」時 480，展開時 752。
 pub fn form_height(open: bool) -> f32 {
     H + form_dy(open)
 }
@@ -503,6 +520,7 @@ fn layout_with(
                 (Hit::Advanced, adv_toggle_rect(lang)),
             ];
             if adv_open {
+                v.push((Hit::PathExe, path_box()));
                 v.push((Hit::ScopeMachine, scope_machine_row()));
                 v.push((Hit::ScopeChangeable, scope_changeable_row()));
             }
@@ -718,6 +736,21 @@ pub struct App {
     pub save_failed: bool,
 }
 
+/// 畫一個下拉選單需要的東西。兩個下拉選單共用 [`App::draw_dropdown`]。
+struct DropdownDraw<'a> {
+    hit: Hit,
+    /// 框的位置
+    bx: D2D_RECT_F,
+    /// 框裡的字和字的顏色
+    text: &'a str,
+    text_color: D2D1_COLOR_F,
+    /// 框線的顏色和寬度
+    edge: D2D1_COLOR_F,
+    edge_width: f32,
+    /// 整個下拉選單的透明度
+    alpha: f32,
+}
+
 /// 畫一個開關需要的東西。三個開關共用 [`App::draw_switch`]。
 struct SwitchDraw {
     /// 軌道的位置（寬 40、高 24）
@@ -801,6 +834,11 @@ impl App {
                 .as_ref()
                 .is_some_and(|f| f.icon != IconSource::FromMainExe),
             Hit::MainExe => self.source.as_ref().is_some_and(|s| !s.exes.is_empty()),
+            // 有舊值時也能按，使用者才能清除不存在的檔案
+            Hit::PathExe => {
+                self.source.as_ref().is_some_and(|s| !s.exes.is_empty())
+                    || self.form.as_ref().is_some_and(|f| f.path_exe().is_some())
+            }
             Hit::Recent(i) => i < self.recent.len(),
             _ => true,
         }
@@ -844,7 +882,11 @@ impl App {
                 }
                 v.extend(btns(&[Hit::MainExe, Hit::Advanced]));
                 if self.adv_open {
-                    v.extend(btns(&[Hit::ScopeMachine, Hit::ScopeChangeable]));
+                    v.extend(btns(&[
+                        Hit::PathExe,
+                        Hit::ScopeMachine,
+                        Hit::ScopeChangeable,
+                    ]));
                 }
                 v.extend(btns(&[Hit::Round, Hit::Make]));
                 v
@@ -1077,6 +1119,7 @@ impl App {
                         .is_some_and(|name| !name.trim().is_empty())
                         || c.scope_default == InstallScope::Machine
                         || c.scope_locked
+                        || c.path_exe.is_some()
                 });
                 let on = if form.round_icon { 1.0 } else { 0.0 };
                 self.knob = Spring::new(on, 0.25, 1.0);
@@ -1321,6 +1364,21 @@ impl App {
         };
         if let Some(m) = scan.exes.get(i) {
             f.set_main(scan, m);
+        }
+    }
+
+    /// 在「加入 PATH 的執行檔」下拉選了第 `i` 個：0 是「無」，之後依序是掃描到的執行檔。
+    pub fn choose_path(&mut self, i: usize) {
+        let (Some(scan), Some(f)) = (self.source.as_ref(), self.form.as_mut()) else {
+            return;
+        };
+        match i.checked_sub(1) {
+            None => f.set_path_exe(None),
+            Some(i) => {
+                if let Some(exe) = scan.exes.get(i) {
+                    f.set_path_exe(Some(exe));
+                }
+            }
         }
     }
 
@@ -1936,6 +1994,70 @@ impl App {
         }
     }
 
+    /// 畫一個下拉選單：底色、外框、鍵盤焦點框、字和箭頭。
+    fn draw_dropdown(&self, g: &Gfx, fonts: &Fonts, t: &Theme, d: &DropdownDraw) {
+        let rt = &g.rt;
+        let brush = &g.brush;
+        let color = |c: D2D1_COLOR_F| {
+            // SAFETY: 一般 COM 呼叫
+            unsafe {
+                brush.SetColor(&D2D1_COLOR_F {
+                    a: c.a * d.alpha,
+                    ..c
+                });
+            }
+            brush
+        };
+        let rounded = |r: D2D_RECT_F, radius: f32| D2D1_ROUNDED_RECT {
+            rect: r,
+            radiusX: radius,
+            radiusY: radius,
+        };
+        let bx = d.bx;
+        let hot = self.hover == Some(d.hit);
+        let down = hot && self.pressed == Some(d.hit);
+        let fill = if down {
+            t.btn2_hover
+        } else if hot {
+            t.btn2
+        } else {
+            t.box_bg
+        };
+        // SAFETY: 一般 COM 呼叫
+        unsafe {
+            rt.FillRoundedRectangle(&rounded(bx, 6.0), color(fill));
+            rt.DrawRoundedRectangle(&rounded(bx, 6.0), color(d.edge), d.edge_width, None);
+            if self.kfocus == Some(d.hit) {
+                rt.DrawRoundedRectangle(
+                    &rounded(
+                        rect(bx.left - 3.0, bx.top - 3.0, bx.right + 3.0, bx.bottom + 3.0),
+                        9.0,
+                    ),
+                    color(t.accent),
+                    2.0,
+                    None,
+                );
+            }
+            rt.DrawText(
+                &wide(d.text),
+                &fonts.field,
+                &rect(bx.left + 10.0, bx.top, bx.right - 32.0, bx.bottom),
+                color(d.text_color),
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+            // 下拉箭頭
+            rt.DrawText(
+                &wide("▾"),
+                &fonts.arrow,
+                &rect(bx.right - 30.0, bx.top, bx.right - 6.0, bx.bottom),
+                color(t.sub),
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+
     /// 填資料頁。
     fn draw_form(&self, g: &Gfx, fonts: &Fonts, form: &Form, button: &dyn Fn(Hit, &str, bool)) {
         let t = self.theme();
@@ -2064,32 +2186,6 @@ impl App {
             rect(FIELD_X, MAIN_Y, FIELD_R, MAIN_Y + 16.0),
             t.sub,
         );
-        let bx = field_box(MAIN_Y);
-        let hot = self.hover == Some(Hit::MainExe);
-        let down = hot && self.pressed == Some(Hit::MainExe);
-        let fill = if down {
-            t.btn2_hover
-        } else if hot {
-            t.btn2
-        } else {
-            t.box_bg
-        };
-        // SAFETY: 一般 COM 呼叫
-        unsafe {
-            rt.FillRoundedRectangle(&rounded(bx, 6.0), color(fill));
-            rt.DrawRoundedRectangle(&rounded(bx, 6.0), color(t.box_border), 1.0, None);
-            if self.kfocus == Some(Hit::MainExe) {
-                rt.DrawRoundedRectangle(
-                    &rounded(
-                        rect(bx.left - 3.0, bx.top - 3.0, bx.right + 3.0, bx.bottom + 3.0),
-                        9.0,
-                    ),
-                    color(t.accent),
-                    2.0,
-                    None,
-                );
-            }
-        }
         let (shown, shown_color) = if form.main.is_empty() {
             (texts::NO_EXE.get(lang), t.sub)
         } else if !form.main_ok {
@@ -2097,33 +2193,28 @@ impl App {
         } else {
             (form.main.as_str(), t.text)
         };
-        draw_text(
-            shown,
-            &fonts.field,
-            rect(bx.left + 10.0, bx.top, bx.right - 32.0, bx.bottom),
-            shown_color,
-        );
-        // 下拉箭頭
-        draw_text(
-            "▾",
-            &fonts.arrow,
-            rect(bx.right - 30.0, bx.top, bx.right - 6.0, bx.bottom),
-            t.sub,
+        self.draw_dropdown(
+            g,
+            fonts,
+            &t,
+            &DropdownDraw {
+                hit: Hit::MainExe,
+                bx: field_box(MAIN_Y),
+                text: shown,
+                text_color: shown_color,
+                edge: t.box_border,
+                edge_width: 1.0,
+                alpha: 1.0,
+            },
         );
 
         // 「進階」和展開後的撞名時的名稱
         let adv = self.adv_progress().clamp(0.0, 1.0);
         let conflict_error = form.conflict_error();
-        let toggle_arrow = if !self.adv_open && conflict_error.is_some() {
-            t.danger
-        } else {
-            t.sub
-        };
-        let toggle_text = if !self.adv_open && conflict_error.is_some() {
-            t.danger_text
-        } else {
-            t.sub
-        };
+        let path_error = form.path_error();
+        let closed_error = !self.adv_open && (conflict_error.is_some() || path_error.is_some());
+        let toggle_arrow = if closed_error { t.danger } else { t.sub };
+        let toggle_text = if closed_error { t.danger_text } else { t.sub };
         // 箭頭用兩條線畫，中心就是轉動的支點。用字「›」的話字形不在格子正中間，轉起來像繞著一邊。
         // 朝右時三個點是 (-2,-4)、(2,0)、(-2,4)，外框正好以中心對稱；展開時轉 90° 朝下。
         let (cx, cy) = (FIELD_X + 6.0, 386.0);
@@ -2182,18 +2273,63 @@ impl App {
                 rt.FillRoundedRectangle(&bx, color(alpha(t.box_bg, adv)));
                 rt.DrawRoundedRectangle(&bx, color(alpha(edge, adv)), width, None);
             }
-            match &conflict_error {
-                Some(e) => draw_text(
-                    &e.text(lang),
-                    &fonts.hint,
-                    adv_hint_rect(),
-                    alpha(t.danger_text, adv),
+            let hint_w = FIELD_R - FIELD_X;
+            let (hint, hint_color) = match &conflict_error {
+                Some(e) => (e.text(lang), t.danger_text),
+                None => (
+                    texts::CONFLICT_HINT.fill(lang, &[("p", &form.conflict_default())]),
+                    t.sub,
                 ),
-                None => {
-                    let hint = texts::CONFLICT_HINT.fill(lang, &[("p", &form.conflict_default())]);
-                    draw_text(&hint, &fonts.hint, adv_hint_rect(), alpha(t.sub, adv));
-                }
-            }
+            };
+            draw_text(
+                &fonts.fit(&hint, &fonts.hint, hint_w, 2),
+                &fonts.hint,
+                adv_hint_rect(),
+                alpha(hint_color, adv),
+            );
+
+            // 加入 PATH 的執行檔
+            let bx = path_box();
+            let label_y = path_label_y();
+            draw_text(
+                texts::FIELD_PATH.get(lang),
+                &fonts.label,
+                rect(FIELD_X, label_y, FIELD_R, label_y + 16.0),
+                alpha(t.sub, adv),
+            );
+            let shown = match form.path_exe() {
+                Some(exe) => fonts.fit(exe, &fonts.field, bx.right - bx.left - 42.0, 1),
+                None => texts::PATH_NONE.get(lang).to_string(),
+            };
+            let (text_color, edge, edge_width) = if path_error.is_some() {
+                (t.danger_text, t.danger, 1.5)
+            } else {
+                (t.text, t.box_border, 1.0)
+            };
+            self.draw_dropdown(
+                g,
+                fonts,
+                &t,
+                &DropdownDraw {
+                    hit: Hit::PathExe,
+                    bx,
+                    text: &shown,
+                    text_color,
+                    edge,
+                    edge_width,
+                    alpha: adv,
+                },
+            );
+            let (hint, hint_color) = match path_error {
+                Some(e) => (e.text(lang), t.danger_text),
+                None => (texts::PATH_HINT.get(lang), t.sub),
+            };
+            draw_text(
+                &fonts.fit(hint, &fonts.hint, hint_w, 2),
+                &fonts.hint,
+                path_hint_rect(),
+                alpha(hint_color, adv),
+            );
             // 範圍的兩個開關，跟「備用資料夾名稱」一起淡入淡出
             let machine_row = scope_machine_row();
             self.draw_switch(
@@ -2898,6 +3034,7 @@ mod tests {
                 Stop::Edit(4),
                 Stop::Btn(Hit::MainExe),
                 Stop::Btn(Hit::Advanced),
+                Stop::Btn(Hit::PathExe),
                 Stop::Btn(Hit::ScopeMachine),
                 Stop::Btn(Hit::ScopeChangeable),
                 Stop::Btn(Hit::Round),
@@ -3129,7 +3266,7 @@ mod tests {
     #[test]
     fn 進階_收起和展開的版面() {
         assert_eq!(form_height(false), 480.0);
-        assert_eq!(form_height(true), 648.0);
+        assert_eq!(form_height(true), 752.0);
         // 收起時底下那排往下移 20
         let closed = layout_with(Page::Form, 0, 1, false, Lang::ZhTw);
         assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 418.0, 155.0, 450.0]);
@@ -3180,6 +3317,8 @@ mod tests {
             ("標籤", rect(FIELD_X, label_y, FIELD_R, label_y + 16.0)),
             ("框", field_box(label_y)),
             ("提示", adv_hint_rect()),
+            ("PATH 框", path_box()),
+            ("PATH 提示", path_hint_rect()),
             ("資訊", info_rect(form_dy(true), Lang::ZhTw)),
             ("紅字", form_error_rect(form_dy(true))),
             ("選擇其他資料夾", hit_rect(&open, Hit::Reset)),
@@ -3396,9 +3535,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("{h:?} 不在 tab 順序裡"))
         };
         let advanced = pos(Hit::Advanced);
-        assert_eq!(pos(Hit::ScopeMachine), advanced + 1);
-        assert_eq!(pos(Hit::ScopeChangeable), advanced + 2);
-        assert_eq!(pos(Hit::Round), advanced + 3);
+        assert_eq!(pos(Hit::PathExe), advanced + 1);
+        assert_eq!(pos(Hit::ScopeMachine), advanced + 2);
+        assert_eq!(pos(Hit::ScopeChangeable), advanced + 3);
+        assert_eq!(pos(Hit::Round), advanced + 4);
     }
 
     #[test]
@@ -3645,6 +3785,9 @@ mod tests {
                 (texts::ICON_UNREADABLE, &fonts.note, width(&note_rect())),
                 (texts::FIELD_MAIN, &fonts.label, FIELD_R - FIELD_X),
                 (texts::FIELD_CONFLICT, &fonts.label, FIELD_R - FIELD_X),
+                (texts::FIELD_PATH, &fonts.label, FIELD_R - FIELD_X),
+                // 框內左邊留 10，右邊扣掉箭頭的 32
+                (texts::PATH_NONE, &fonts.field, width(&path_box()) - 42.0),
             ];
             for (label, _) in FIELDS {
                 items.push((label, &fonts.label, FIELD_R - FIELD_X));
@@ -3662,6 +3805,7 @@ mod tests {
 
     #[test]
     fn 提示不超過兩行() {
+        use crate::form::PathError;
         use builder::IdError;
         let dw = factory();
         let mut bad = Vec::new();
@@ -3669,11 +3813,15 @@ mod tests {
             let fonts = Fonts::new(&dw, lang).unwrap();
             let room = width(&hint_rect());
             assert_eq!(room, width(&adv_hint_rect()));
+            assert_eq!(room, width(&path_hint_rect()));
             let (_, one) = text::measure(&dw, "Ag字", &fonts.hint, room);
             let mut shown = vec![
                 texts::ID_HINT_EMPTY.get(lang).to_string(),
                 texts::ID_HINT.get(lang).to_string(),
                 texts::CONFLICT_HINT.fill(lang, &[("p", "Haze 2")]),
+                texts::PATH_HINT.get(lang).to_string(),
+                PathError::Missing.text(lang).to_string(),
+                PathError::Unsafe.text(lang).to_string(),
             ];
             shown.extend(
                 [
@@ -3702,6 +3850,115 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
+    fn 進階展開時各項不重疊() {
+        check_height(&[
+            ("框", field_box(adv_label_y())),
+            ("提示", adv_hint_rect()),
+            ("PATH 框", path_box()),
+            ("PATH 提示", path_hint_rect()),
+            ("所有使用者", scope_machine_row()),
+            ("變更範圍", scope_changeable_row()),
+        ]);
+    }
+
+    /// 檢查一組東西都在展開後的視窗內、彼此不重疊。
+    fn check_height(items: &[(&str, D2D_RECT_F)]) {
+        for (i, (na, a)) in items.iter().enumerate() {
+            assert!(
+                a.left >= 0.0 && a.right <= W && a.top >= 0.0 && a.bottom <= form_height(true),
+                "{na} 超出視窗"
+            );
+            for (nb, b) in &items[i + 1..] {
+                assert!(!overlap(a, b), "{na} 跟 {nb} 重疊");
+            }
+        }
+    }
+
+    /// 一個有表單的 App，來源資料夾有指定的執行檔，設定檔的 `path_exe` 是 `path_exe`。
+    fn app_with_path(exes: &[&str], path_exe: Option<&str>) -> App {
+        use builder::ScanFile;
+        let source = PathBuf::from("Nope").join("app");
+        let scan = builder::Scan {
+            source: source.clone(),
+            files: exes
+                .iter()
+                .map(|p| ScanFile {
+                    path: (*p).to_string(),
+                    size: 1,
+                })
+                .collect(),
+            total_bytes: exes.len() as u64,
+            exes: exes.iter().map(|p| (*p).to_string()).collect(),
+        };
+        let config = path_exe.map(|p| {
+            let config = BuildConfig {
+                readable_id: "com.x.app".into(),
+                name: "App".into(),
+                publisher: String::new(),
+                copyright: String::new(),
+                folder_name: "App".into(),
+                conflict_folder_name: None,
+                main_exe: "App.exe".into(),
+                path_exe: Some(p.to_string()),
+                icon: IconSource::None,
+                round_icon: false,
+                scope_default: InstallScope::User,
+                scope_locked: false,
+                source,
+            };
+            (PathBuf::from("a.dew.json"), config)
+        });
+        let mut app = new_app();
+        app.finish_loading(Loaded {
+            result: Ok((scan, config)),
+        });
+        app
+    }
+
+    fn path_of(app: &App) -> Option<&str> {
+        app.form.as_ref().unwrap().path_exe()
+    }
+
+    #[test]
+    fn 選擇加入_path_的執行檔() {
+        let mut app = app_with_path(&["App.exe", "bin/Tool.exe"], None);
+        app.choose_path(1);
+        assert_eq!(path_of(&app), Some("App.exe"));
+        app.choose_path(2);
+        assert_eq!(path_of(&app), Some("bin/Tool.exe"));
+        app.choose_path(3);
+        assert_eq!(path_of(&app), Some("bin/Tool.exe"), "超出範圍不做任何事");
+        app.choose_path(0);
+        assert_eq!(path_of(&app), None);
+    }
+
+    #[test]
+    fn 開啟設定檔時_有_path_exe_就展開進階() {
+        for path_exe in ["App.exe", "gone.exe"] {
+            let app = app_with_path(&["App.exe"], Some(path_exe));
+            assert!(app.adv_open, "{path_exe}");
+            assert_eq!(app.adv_progress(), 1.0);
+        }
+    }
+
+    #[test]
+    fn 沒有執行檔時_path_選單不能按_有舊值時可以按() {
+        let mut app = app_with_path(&[], None);
+        app.adv_open = true;
+        assert!(!app.enabled(Hit::PathExe));
+        assert!(!app.tab_stops().contains(&Stop::Btn(Hit::PathExe)));
+        let (x, y) = center(&path_box());
+        assert_eq!(app.hit(x, y), None);
+
+        let mut app = app_with_path(&[], Some("gone.exe"));
+        assert!(app.enabled(Hit::PathExe));
+        assert_eq!(app.hit(x, y), Some(Hit::PathExe));
+        app.choose_path(0);
+        assert_eq!(path_of(&app), None);
+        assert!(!app.enabled(Hit::PathExe));
     }
 
     fn recent_list(n: usize) -> Vec<Recent> {
