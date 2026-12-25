@@ -238,7 +238,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [136](m6/136-end-apps-core.md) | 結束程式的核心 | 是 | Sonnet | Opus 逐行 | 完成 |
 | [137](m6/137-end-apps-pages.md) | 結束程式的畫面 | 否 | Sonnet | Opus，文字和畫面由使用者確認 | 完成 |
 | [138](m6/138-end-apps-flow.md) | 把結束程式接到更新和解除安裝 | 是 | Sonnet | Opus 逐行 | 完成 |
-| [139](m6/139-end-apps-vm-test.md) | 在虛擬機測試結束程式 | 否 | Opus | 不需要 | 進行中 |
+| [139](m6/139-end-apps-vm-test.md) | 在虛擬機測試結束程式 | 否 | Opus | 不需要 | 完成 |
 | [140](m6/140-protected-app-kind.md) | 分辨以系統管理員權限執行的程式 | 是 | Sonnet | Opus 逐行 | 完成 |
 | [141](m6/141-wait-for-services.md) | 等待短暫使用檔案的系統服務 | 是 | Sonnet | Opus 逐行 | 完成 |
 
