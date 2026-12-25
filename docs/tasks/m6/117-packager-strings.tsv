@@ -1,0 +1,87 @@
+id	zh-TW	zh-CN	en	ja
+pick_folder	選擇資料夾	选择文件夹	Choose Folder	フォルダーを選択
+pick_config	開啟設定檔	打开配置文件	Open Configuration	設定ファイルを開く
+again	製作另一個	制作另一个	Create Another	別のインストーラーを作成
+reveal	在檔案總管中顯示	在文件资源管理器中显示	Show in File Explorer	エクスプローラーで表示
+back	返回	返回	Back	戻る
+pick_icon	選擇圖示	选择图标	Choose Icon	アイコンを選択
+use_exe_icon	使用主程式圖示	使用主程序图标	Use App’s Icon	アプリのアイコンを使用
+reset	選擇其他資料夾	选择其他文件夹	Choose Another Folder	別のフォルダーを選択
+make	製作安裝檔	制作安装包	Create Installer	インストーラーを作成
+field_name	名稱	名称	Name	名前
+field_version	版本	版本	Version	バージョン
+field_publisher	發行者（選填）	发布者（可选）	Publisher (optional)	発行元（省略可）
+field_id	可讀 ID	可读 ID	App ID	アプリ ID
+field_main	主程式	主程序	Main program	メインプログラム
+field_conflict	備用資料夾名稱	备用文件夹名称	Alternative folder name	代わりのフォルダー名
+advanced	進階	高级	Advanced	詳細設定
+round	套用圓角	应用圆角	Round corners	角を丸くする
+scope_machine	供此電腦的所有使用者使用	供此电脑的所有用户使用	Install for all users of this PC	このPCのすべてのユーザー用にインストール
+scope_change	允許在安裝時變更安裝範圍	允许在安装时更改安装范围	Allow changing the scope during installation	インストール時に対象ユーザーの変更を許可
+install_to	安裝到「{p}」	安装到“{p}”	Installs to “{p}”	インストール先: 「{p}」
+drop_title	將 App 的資料夾拖到這裡	将应用的文件夹拖到此处	Drag your app’s folder here	アプリのフォルダーをここにドラッグ
+drop_sub	也可以拖入之前儲存的 .dew.json 設定檔	也可以拖入之前保存的 .dew.json 配置文件	You can also drag in a saved .dew.json configuration file	保存済みの .dew.json 設定ファイルもドラッグできます
+drop_rejected	請拖入資料夾或 .dew.json 設定檔。	请拖入文件夹或 .dew.json 配置文件。	Drag in a folder or a .dew.json configuration file.	フォルダーまたは .dew.json 設定ファイルをドラッグしてください。
+loading	正在讀取「{p}」…	正在读取“{p}”…	Reading “{p}”…	「{p}」を読み込んでいます…
+making	正在製作「{n}」{v}	正在制作“{n}”{v}	Creating “{n}” {v}	「{n}」{v} を作成しています
+processed	已處理 {done}／{total}	已处理 {done}/{total}	{done} of {total} processed	{done}/{total} を処理しました
+close_blocked	製作完成前無法關閉。	制作完成前无法关闭。	This window can’t be closed until the installer is finished.	作成が完了するまで閉じることはできません。
+done_title	已製作安裝檔	已制作安装包	The installer was created	インストーラーを作成しました
+fail_title	無法製作安裝檔	无法制作安装包	The installer couldn’t be created	インストーラーを作成できませんでした
+source_stats	{count} 個檔案，共 {size}	{count} 个文件，共 {size}	Files: {count}, total size: {size}	ファイル数: {count}、合計: {size}
+no_icon	沒有圖示	没有图标	No icon	アイコンなし
+exe_no_icon	主程式沒有圖示	主程序没有图标	The app has no icon	アプリにアイコンがありません
+icon_unreadable	無法讀取圖示	无法读取图标	The icon can’t be read	アイコンを読み込めません
+no_exe	資料夾裡沒有 .exe	文件夹中没有 .exe	No .exe in this folder	フォルダーに .exe がありません
+id_hint_empty	例如 com.yourname.app。之後的每個版本都要使用相同的 ID。	例如 com.yourname.app。以后的每个版本都要使用相同的 ID。	For example, com.yourname.app. Use the same ID for every later version.	例: com.yourname.app。以降のすべてのバージョンで同じ ID を使用してください。
+id_hint	每個版本都要使用相同的 ID，否則會視為不同的 App。	每个版本都要使用相同的 ID，否则将视为不同的应用。	Use the same ID for every version. Otherwise, it’s treated as a different app.	すべてのバージョンで同じ ID を使用してください。異なる場合は別のアプリとして扱われます。
+version_not_comparable	無法以此版本號比較新舊。安裝時一律視為升級。	无法使用此版本号比较新旧。安装时一律视为升级。	This version number can’t be compared. Installation is always treated as an update.	このバージョン番号は新旧を比較できません。インストール時は常に更新として扱われます。
+conflict_hint	安裝資料夾已被其他程式使用時，改安裝到此資料夾。\n未填寫時使用「{p}」。	安装文件夹已被其他程序使用时，改为安装到此文件夹。\n未填写时使用“{p}”。	Used when the install folder belongs to another program.\nIf left blank, “{p}” is used.	インストール先が別のプログラムで使用されている場合に使用します。\n未入力の場合は「{p}」を使用します。
+id_err_empty	未填寫可讀 ID。	未填写可读 ID。	Enter an app ID.	アプリ ID を入力してください。
+id_err_short	可讀 ID 至少需要 {count} 個字元。	可读 ID 至少需要 {count} 个字符。	The app ID must have at least {count} characters.	アプリ ID は {count} 文字以上にしてください。
+id_err_long	可讀 ID 最多 {count} 個字元。	可读 ID 最多 {count} 个字符。	The app ID can have at most {count} characters.	アプリ ID は {count} 文字以内にしてください。
+id_err_char	可讀 ID 不能包含「{c}」。只能使用英文字母、數字、「.」和「-」。	可读 ID 不能包含“{c}”。只能使用英文字母、数字、“.”和“-”。	The app ID can’t contain “{c}”. Use only letters, numbers, periods, and hyphens.	アプリ ID に「{c}」は使用できません。英字、数字、「.」、「-」のみ使用できます。
+id_err_no_dot	可讀 ID 至少需要一個「.」，例如 com.yourname.app。	可读 ID 至少需要一个“.”，例如 com.yourname.app。	The app ID must contain at least one period, such as com.yourname.app.	アプリ ID には「.」が 1 つ以上必要です。例: com.yourname.app
+id_err_edge	可讀 ID 的開頭和結尾不能是「.」或「-」。	可读 ID 的开头和结尾不能是“.”或“-”。	The app ID can’t start or end with a period or hyphen.	アプリ ID の先頭と末尾に「.」や「-」は使用できません。
+id_err_double_dot	可讀 ID 不能包含連續的「.」。	可读 ID 不能包含连续的“.”。	The app ID can’t contain consecutive periods.	アプリ ID で「.」を連続して使用することはできません。
+name_err_ascii	只能使用英文字母、數字和符號。	只能使用英文字母、数字和符号。	Use only English letters, numbers, and symbols.	英字、数字、記号のみ使用できます。
+name_err_char	不能包含下列字元：\ / : * ? " < > |	不能包含以下字符：\ / : * ? " < > |	These characters can’t be used: \ / : * ? " < > |	次の文字は使用できません: \ / : * ? " < > |
+name_err_trailing	結尾不能是空格或句點。	结尾不能是空格或句点。	The name can’t end with a space or period.	末尾にスペースやピリオドは使用できません。
+name_err_reserved	這是 Windows 保留的名稱。	这是 Windows 保留的名称。	This name is reserved by Windows.	この名前は Windows で予約されています。
+name_err_long	名稱過長。	名称过长。	The name is too long.	名前が長すぎます。
+name_err_same	不能與安裝資料夾「{p}」相同。	不能与安装文件夹“{p}”相同。	The name can’t be the same as the install folder “{p}”.	インストール先のフォルダー「{p}」と同じ名前は使用できません。
+io_in_use	檔案正由其他程式使用中。	文件正由其他程序使用。	The file is being used by another program.	ファイルは別のプログラムで使用中です。
+io_disk_full	磁碟空間不足。	磁盘空间不足。	There isn’t enough disk space.	ディスクの空き領域が不足しています。
+io_denied	沒有存取權限。	没有访问权限。	Access was denied.	アクセスが拒否されました。
+io_not_found	找不到此檔案或資料夾。	找不到此文件或文件夹。	The file or folder wasn’t found.	ファイルまたはフォルダーが見つかりません。
+err_out_in_source	安裝檔不能儲存在來源資料夾「{p}」中。請選擇其他位置。	安装包不能保存在源文件夹“{p}”中。请选择其他位置。	The installer can’t be saved in the source folder “{p}”. Choose another location.	インストーラーを元のフォルダー「{p}」に保存することはできません。別の場所を選択してください。
+err_read_source	無法讀取來源資料夾中的「{p}」。	无法读取源文件夹中的“{p}”。	“{p}” in the source folder couldn’t be read.	元のフォルダーの「{p}」を読み込めませんでした。
+err_link	來源資料夾中的「{p}」是符號連結或目錄連接，無法打包。請改用實際的檔案或資料夾。	源文件夹中的“{p}”是符号链接或目录联接，无法打包。请改用实际的文件或文件夹。	“{p}” in the source folder is a symbolic link or junction and can’t be packaged. Use the actual file or folder instead.	元のフォルダーの「{p}」はシンボリックリンクまたはジャンクションのため、パッケージに含めることができません。実際のファイルまたはフォルダーを使用してください。
+err_read_icon	無法讀取圖示「{p}」。	无法读取图标“{p}”。	The icon “{p}” couldn’t be read.	アイコン「{p}」を読み込めませんでした。
+err_extract_icon	無法從主程式取得圖示。	无法从主程序获取图标。	The icon couldn’t be taken from the app.	アプリからアイコンを取得できませんでした。
+err_bad_png	無法讀取圖示。檔案可能不是有效的 PNG 圖片。	无法读取图标。文件可能不是有效的 PNG 图片。	The icon couldn’t be read. The file might not be a valid PNG image.	アイコンを読み込めませんでした。有効な PNG 画像ではない可能性があります。
+err_stamp	無法寫入安裝檔的圖示和版本資訊。	无法写入安装包的图标和版本信息。	The installer’s icon and version information couldn’t be written.	インストーラーのアイコンとバージョン情報を書き込めませんでした。
+err_stub	無法讀取「stub.exe」。請確認此檔案和「{p}」在同一個資料夾中。	无法读取“stub.exe”。请确认此文件与“{p}”在同一文件夹中。	“stub.exe” couldn’t be read. Make sure it’s in the same folder as “{p}”.	「stub.exe」を読み込めませんでした。「{p}」と同じフォルダーにあることを確認してください。
+err_too_large	來源資料夾中的檔案總大小過大。	源文件夹中的文件总大小过大。	The files in the source folder are too large in total.	元のフォルダーのファイルの合計サイズが大きすぎます。
+err_manifest	打包設定不正確。	打包设置不正确。	The packaging settings aren’t valid.	パッケージの設定が正しくありません。
+err_write_out	無法儲存安裝檔「{p}」。	无法保存安装包“{p}”。	The installer “{p}” couldn’t be saved.	インストーラー「{p}」を保存できませんでした。
+err_payload	無法寫入安裝檔的內容。	无法写入安装包的内容。	The installer’s contents couldn’t be written.	インストーラーの内容を書き込めませんでした。
+cfg_read	無法讀取設定檔「{p}」。	无法读取配置文件“{p}”。	The configuration file “{p}” couldn’t be read.	設定ファイル「{p}」を読み込めませんでした。
+cfg_write	無法儲存設定檔「{p}」。	无法保存配置文件“{p}”。	The configuration file “{p}” couldn’t be saved.	設定ファイル「{p}」を保存できませんでした。
+cfg_parse	無法辨識設定檔「{p}」的內容。	无法识别配置文件“{p}”的内容。	The contents of the configuration file “{p}” weren’t recognized.	設定ファイル「{p}」の内容を認識できませんでした。
+cfg_newer	此設定檔由較新版本的 {app} 建立。請更新 {app} 後再開啟。	此配置文件由较新版本的 {app} 创建。请更新 {app} 后再打开。	This configuration file was created by a newer version of {app}. Update {app}, and then open it again.	この設定ファイルは新しいバージョンの {app} で作成されています。{app} を更新してから開いてください。
+cfg_format	設定檔的格式版本不正確。	配置文件的格式版本不正确。	The configuration file’s format version isn’t valid.	設定ファイルの形式のバージョンが正しくありません。
+cfg_id	設定檔中的可讀 ID 不正確。	配置文件中的可读 ID 不正确。	The app ID in the configuration file isn’t valid.	設定ファイルのアプリ ID が正しくありません。
+cfg_folder	設定檔中的安裝資料夾名稱不正確。	配置文件中的安装文件夹名称不正确。	The install folder name in the configuration file isn’t valid.	設定ファイルのインストール先フォルダー名が正しくありません。
+cfg_conflict	設定檔中的備用資料夾名稱不正確。	配置文件中的备用文件夹名称不正确。	The alternative folder name in the configuration file isn’t valid.	設定ファイルの代わりのフォルダー名が正しくありません。
+cfg_path	無法使用路徑「{p}」。	无法使用路径“{p}”。	The path “{p}” can’t be used.	パス「{p}」を使用できません。
+cfg_kept_other	未儲存設定檔：同一個位置已有其他 App 的「{p}」。	未保存配置文件：同一位置已有其他应用的“{p}”。	The configuration file wasn’t saved because “{p}” in the same location belongs to another app.	同じ場所に別のアプリの「{p}」があるため、設定ファイルは保存されませんでした。
+dlg_folder	選擇要打包的資料夾	选择要打包的文件夹	Choose a Folder to Package	パッケージにするフォルダーの選択
+dlg_config	選擇設定檔	选择配置文件	Choose a Configuration File	設定ファイルの選択
+dlg_icon	選擇圖示	选择图标	Choose an Icon	アイコンの選択
+dlg_save	儲存安裝檔	保存安装包	Save Installer	インストーラーの保存
+type_config	打包設定檔 (*.dew.json)	打包配置文件 (*.dew.json)	Dew configuration files (*.dew.json)	Dew 設定ファイル (*.dew.json)
+type_json	所有 JSON (*.json)	所有 JSON (*.json)	All JSON files (*.json)	すべての JSON (*.json)
+type_png	PNG 圖片	PNG 图片	PNG images	PNG 画像
+type_exe	應用程式	应用程序	Applications	アプリケーション
+fatal_window	無法開啟視窗。	无法打开窗口。	The window couldn’t be opened.	ウィンドウを開けませんでした。
