@@ -36,20 +36,6 @@ impl ConflictError {
     }
 }
 
-/// 可讀 ID 的錯誤在畫面上顯示的話。命令列的文字見 `IdError` 的 `Display`。
-pub fn id_error_text(e: &IdError, lang: Lang) -> String {
-    let count = |text: ui::i18n::Text, n: usize| text.fill(lang, &[("count", &n.to_string())]);
-    match e {
-        IdError::Empty => texts::ID_ERR_EMPTY.get(lang).to_string(),
-        IdError::TooShort => count(texts::ID_ERR_SHORT, builder::ID_MIN_LEN),
-        IdError::TooLong => count(texts::ID_ERR_LONG, builder::ID_MAX_LEN),
-        IdError::BadChar(c) => texts::ID_ERR_CHAR.fill(lang, &[("c", &c.to_string())]),
-        IdError::NoDot => texts::ID_ERR_NO_DOT.get(lang).to_string(),
-        IdError::BadEdge => texts::ID_ERR_EDGE.get(lang).to_string(),
-        IdError::DoubleDot => texts::ID_ERR_DOUBLE_DOT.get(lang).to_string(),
-    }
-}
-
 /// 可讀 ID 欄位：使用者沒動過之前，改名稱或發行者就跟著重算；動過就不再動。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdField {

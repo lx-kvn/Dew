@@ -10,6 +10,7 @@ dependencies = [
  "payload",
  "serde",
  "serde_json",
+ "ui",
  "windows",
 ]
 

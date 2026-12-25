@@ -285,11 +285,12 @@ fn load(target: Dropped, lang: Lang) -> Loaded {
     let result = match target {
         Dropped::Folder(p) => builder::scan(&p)
             .map(|s| (s, None))
-            .map_err(|e| make::friendly(&e, lang)),
+            .map_err(|e| builder::build_message(&e, lang)),
         Dropped::Config(p) => builder::BuildConfig::load(&p)
-            .map_err(|e| make::friendly_config(&e, lang))
+            .map_err(|e| builder::config_message(&e, lang))
             .and_then(|cfg| {
-                let scan = builder::scan(&cfg.source).map_err(|e| make::friendly(&e, lang))?;
+                let scan =
+                    builder::scan(&cfg.source).map_err(|e| builder::build_message(&e, lang))?;
                 Ok((scan, Some((p, cfg))))
             }),
         Dropped::Other => Err(texts::DROP_REJECTED.get(lang).to_string()),
@@ -942,7 +943,7 @@ fn request_preview(hwnd: HWND) {
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
         let result = builder::icon_png(&req.source, &req.main, &req.icon, req.round)
-            .map_err(|e| make::friendly(&e, lang));
+            .map_err(|e| builder::build_message(&e, lang));
         if let Ok(mut slot) = ICON_INBOX.lock() {
             // 只收比手上的新（或一樣新）的
             if slot.as_ref().is_none_or(|(g, _)| *g <= req.gen_id) {

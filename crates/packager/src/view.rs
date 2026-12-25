@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use builder::{BuildConfig, IconSource, Scan};
+use builder::{BuildConfig, IconSource, Scan, id_message};
 use payload::InstallScope;
 use ui::color::{DARK, LIGHT, Theme};
 use ui::geom::{inside, rect, wide};
@@ -20,7 +20,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
 use windows_numerics::Vector2;
 
-use crate::form::{Form, id_error_text};
+use crate::form::Form;
 use crate::make::Built;
 use crate::settings::{LangChoice, Recent};
 use crate::texts;
@@ -2042,7 +2042,7 @@ impl App {
         }
         match &id_error {
             Some(e) => draw_text(
-                &id_error_text(e, lang),
+                &id_message(e, lang),
                 &fonts.hint,
                 hint_rect(),
                 t.danger_text,
@@ -3684,7 +3684,7 @@ mod tests {
                     IdError::DoubleDot,
                 ]
                 .iter()
-                .map(|e| id_error_text(e, lang)),
+                .map(|e| id_message(e, lang)),
             );
             for s in shown {
                 let h = text::measure(&dw, &s, &fonts.hint, room).1;
