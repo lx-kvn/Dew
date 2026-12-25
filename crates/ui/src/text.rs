@@ -26,9 +26,16 @@ pub enum Align {
     Leading,
 }
 
+/// 字型家族和語言標記。同一個漢字在不同語言的字形不同，由語言標記決定。
+#[derive(Clone, Copy)]
+pub struct Face<'a> {
+    pub family: &'a str,
+    pub locale: &'a str,
+}
+
 pub fn format(
     dw: &IDWriteFactory,
-    family: &str,
+    face: Face,
     size: f32,
     weight: DWRITE_FONT_WEIGHT,
     align: Align,
@@ -38,13 +45,13 @@ pub fn format(
     // SAFETY: 一般 COM 呼叫
     unsafe {
         let f = dw.CreateTextFormat(
-            &HSTRING::from(family),
+            &HSTRING::from(face.family),
             None,
             weight,
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
             size,
-            windows::core::w!("zh-tw"),
+            &HSTRING::from(face.locale),
         )?;
         f.SetTextAlignment(match align {
             Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,

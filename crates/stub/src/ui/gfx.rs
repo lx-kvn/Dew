@@ -8,9 +8,10 @@ use windows::Win32::UI::Shell::*;
 use windows::core::Result;
 
 use ui::color::rgba;
+use ui::i18n::Lang;
 use ui::image::{exe_icon, png, stock_icon, to_d2d};
 use ui::shadow::IconShadows;
-use ui::text::{Align, format, has_family};
+use ui::text::{Align, Face, format, has_family};
 
 use super::AppIcon;
 
@@ -37,13 +38,23 @@ impl Fonts {
         // 內文和按鈕用一般粗細：微軟正黑體沒有中粗，用中粗的話英文變粗、中文沒變，混在一起很怪
         let n = DWRITE_FONT_WEIGHT_NORMAL;
         let sb = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+        let locale = Lang::ZhTw.locale();
+        let face = |family| Face { family, locale };
         Ok(Self {
-            label: format(dw, text, 13.0, n, Align::Center, false, None)?,
-            sub: format(dw, text, 11.0, n, Align::Center, false, None)?,
-            title: format(dw, display, 17.0, sb, Align::Center, false, None)?,
-            msg: format(dw, text, 13.0, n, Align::Center, true, Some((21.0, 16.0)))?,
-            button: format(dw, text, 13.0, n, Align::Center, false, None)?,
-            list: format(dw, text, 12.0, n, Align::Leading, false, None)?,
+            label: format(dw, face(text), 13.0, n, Align::Center, false, None)?,
+            sub: format(dw, face(text), 11.0, n, Align::Center, false, None)?,
+            title: format(dw, face(display), 17.0, sb, Align::Center, false, None)?,
+            msg: format(
+                dw,
+                face(text),
+                13.0,
+                n,
+                Align::Center,
+                true,
+                Some((21.0, 16.0)),
+            )?,
+            button: format(dw, face(text), 13.0, n, Align::Center, false, None)?,
+            list: format(dw, face(text), 12.0, n, Align::Leading, false, None)?,
         })
     }
 }

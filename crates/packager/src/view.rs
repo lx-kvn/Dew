@@ -10,6 +10,7 @@ use builder::{BuildConfig, IconSource, Scan};
 use payload::InstallScope;
 use ui::color::{DARK, LIGHT, Theme};
 use ui::geom::{inside, rect, wide};
+use ui::i18n::Lang;
 use ui::spring::Spring;
 use ui::system::system_reduced_motion;
 use ui::text::{self, Align};
@@ -2151,15 +2152,19 @@ impl Fonts {
         } else {
             "Segoe UI"
         };
+        let face = text::Face {
+            family,
+            locale: Lang::ZhTw.locale(),
+        };
         let make = |size: f32, weight: DWRITE_FONT_WEIGHT, align: Align, wrap: bool| -> Result<_> {
-            let f = text::format(dw, family, size, weight, align, wrap, None)?;
+            let f = text::format(dw, face, size, weight, align, wrap, None)?;
             // SAFETY: 一般 COM 呼叫
             unsafe { f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)? };
             Ok(f)
         };
         let hint = text::format(
             dw,
-            family,
+            face,
             12.0,
             DWRITE_FONT_WEIGHT_NORMAL,
             Align::Leading,
@@ -2177,7 +2182,7 @@ impl Fonts {
             arrow: make(12.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center, false)?,
             msg: text::format(
                 dw,
-                family,
+                face,
                 13.0,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 Align::Center,
