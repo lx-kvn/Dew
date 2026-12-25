@@ -4,10 +4,10 @@
 //!
 //! ```text
 //! 安裝檔，雙擊（沒有參數）：  正式環境，開安裝畫面，裝到預設位置
-//! 安裝檔，開畫面測試：       stub.exe --test-env <暫存根目錄> <HKCU 底下的測試機碼> [--log <檔案>]
+//! 安裝檔，開畫面測試：       stub.exe --test-env <暫存根目錄> <HKCU 底下的測試機碼> [--log <檔案>] [--lang <語言>]
 //! 安裝檔，沒有畫面（測試）： stub.exe --install-to <資料夾> --test-env <暫存根目錄> <測試機碼> [--log <檔案>]
 //! 解除安裝，雙擊（沒有參數）：正式環境
-//! 解除安裝，開畫面測試：     uninstall.exe --test-env <暫存根目錄> <測試機碼> [--log <檔案>]
+//! 解除安裝，開畫面測試：     uninstall.exe --test-env <暫存根目錄> <測試機碼> [--log <檔案>] [--lang <語言>]
 //! 解除安裝，沒有畫面（測試）：uninstall.exe --test-env <暫存根目錄> <測試機碼> [--log <檔案>] --no-ui
 //! ```
 //!
@@ -28,8 +28,13 @@
 //! 除了暫存那份的那兩個參數，有參數就一定要 `--test-env`，測試機碼一定要在
 //! `Software\DewTest\` 底下，安裝資料夾一定要在暫存根目錄底下。結果寫進 `--log`（視窗程式沒有主控台）。
 //!
-//! 發佈用的版本在有系統管理員權限時不接受 `--test-env`、`--log`、`--no-ui`，程式直接以結束碼 2
-//! 結束（任務單 110）。這三個參數可以讓提升權限的程式在呼叫者指定的位置寫入或刪除檔案。
+//! `--lang <zh-TW|zh-CN|en|ja>` 指定畫面和訊息框的語言（任務單 116），只能和 `--test-env` 一起
+//! 使用。沒有指定時使用系統的語言。解除安裝時重新讀取系統的語言，不記錄安裝時的語言。暫存那份
+//! 解除安裝程式會收到原檔的 `--lang`。寫檔程式不顯示任何文字，所以不接受這個參數。
+//!
+//! 發佈用的版本在有系統管理員權限時不接受 `--test-env`、`--log`、`--no-ui`、`--lang`，程式直接
+//! 以結束碼 2 結束（任務單 110、116）。前三個參數可以讓提升權限的程式在呼叫者指定的位置寫入或
+//! 刪除檔案。
 //! 除錯版不受這項限制，因為整合測試使用除錯版，而 GitHub Actions 的執行環境一律有系統管理員權限。
 
 use std::ffi::OsString;
@@ -56,6 +61,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+use ::ui::i18n::Text;
+
 use payload::InstallScope;
 use stub::elevated::{
     self, DriveError, Event, Finished, Sender, ToUi, ToWorker, WireCause, WorkerProcess,
@@ -75,7 +82,7 @@ use stub::secure;
 use stub::self_delete::{self, ARG_FROM, ARG_PARENT};
 use stub::ui::{
     self, AppIcon, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Mode as UiMode, Notifier,
-    Outcome as UiOutcome, ScopeOption, ScopeTarget, Screen, Worker,
+    Outcome as UiOutcome, ScopeOption, ScopeTarget, Screen, Worker, texts,
 };
 use stub::undo::{Outcome, Report};
 use stub::uninstall::{self, UninstallError, UninstallReport};
@@ -96,6 +103,21 @@ struct Args {
     parent: Option<String>,
     /// `--no-ui`：不開畫面（解除安裝的整合測試用）。只有測試環境能用。
     no_ui: bool,
+    /// `--lang`：指定畫面和訊息框的語言。只有測試環境能用。
+    lang: Option<Lang>,
+}
+
+/// `--lang` 接受的值。
+const LANG_ARGS: [(&str, Lang); 4] = [
+    ("zh-TW", Lang::ZhTw),
+    ("zh-CN", Lang::ZhCn),
+    ("en", Lang::En),
+    ("ja", Lang::Ja),
+];
+
+/// 畫面和訊息框使用的語言：有 `--lang` 時使用指定的語言，否則使用系統的語言。
+fn ui_lang(test: Option<&Args>) -> Lang {
+    test.and_then(|a| a.lang).unwrap_or_else(Lang::system)
 }
 
 /// 這次是哪種身分（決定哪些參數可以出現）。
@@ -114,6 +136,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut from = None;
     let mut parent = None;
     let mut no_ui = false;
+    let mut lang = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -135,6 +158,17 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             ARG_PARENT => parent = Some(it.next().ok_or("--parent 後面要接值")?.clone()),
             "--no-ui" => no_ui = true,
+            "--lang" => {
+                if lang.is_some() {
+                    return Err("--lang 只能出現一次".into());
+                }
+                let value = it.next().ok_or("--lang 後面要接語言")?;
+                let (_, chosen) = LANG_ARGS
+                    .iter()
+                    .find(|(name, _)| name == value)
+                    .ok_or_else(|| format!("不認得的語言：{value}"))?;
+                lang = Some(*chosen);
+            }
             other => return Err(format!("不認得的參數：{other}")),
         }
     }
@@ -158,6 +192,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         from,
         parent,
         no_ui,
+        lang,
     })
 }
 
@@ -371,7 +406,7 @@ fn check_shape(args: &Args, kind: Kind) -> Result<(), String> {
 }
 
 /// 只有測試才會用到的參數。正式的流程不會傳這些參數。
-const TEST_ONLY_ARGS: [&str; 3] = ["--test-env", "--log", "--no-ui"];
+const TEST_ONLY_ARGS: [&str; 4] = ["--test-env", "--log", "--no-ui", "--lang"];
 
 /// 要不要因為測試用的參數而拒絕執行。
 ///
@@ -448,7 +483,7 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
             Ok(env) => env,
             Err(e) => {
                 say(&format!("取得系統資料夾失敗：{e}"));
-                show_error("無法取得系統資料夾，無法繼續。");
+                show_error(ui_lang(None), texts::ERR_SYSTEM_FOLDERS, error_code(&e));
                 return 2;
             }
         },
@@ -565,7 +600,7 @@ fn machine_env(test: Option<&Args>, say: &mut dyn FnMut(&str)) -> Option<Env> {
             Ok(machine) => Some(machine),
             Err(e) => {
                 say(&format!("取得系統資料夾失敗：{e}"));
-                show_error("無法取得系統資料夾，無法繼續。");
+                show_error(ui_lang(None), texts::ERR_SYSTEM_FOLDERS, error_code(&e));
                 None
             }
         },
@@ -573,30 +608,53 @@ fn machine_env(test: Option<&Args>, say: &mut dyn FnMut(&str)) -> Option<Env> {
 }
 
 /// 視窗程式沒有主控台，畫面開不了的時候用系統訊息框說一句話。
-fn show_error(text: &str) {
+///
+/// 訊息框不附上錯誤的原文，原文由呼叫的人先以 `say` 寫入記錄。
+fn show_error(lang: Lang, text: Text, code: Option<u32>) {
+    let mut message = text.get(lang).to_string();
+    if let Some(code) = code {
+        message.push_str(&format!("\n\n(0x{code:08X})"));
+    }
     // SAFETY: 兩個字串在呼叫期間都活著；沒有擁有者視窗。
     unsafe {
         MessageBoxW(
             None,
-            &HSTRING::from(text),
+            &HSTRING::from(message.as_str()),
             &HSTRING::from(PRODUCT_NAME),
             MB_OK | MB_ICONERROR,
         );
     }
 }
 
-/// `check` 失敗時給使用者看的話（一句看得懂的，後面接原因）。
-fn check_error_text(e: &InstallError) -> String {
-    let lead = match e {
-        InstallError::NoPayload => "這個安裝檔裡沒有要安裝的內容。請重新下載。",
-        InstallError::Payload(_) => "安裝檔已損毀或不完整。請重新下載。",
-        InstallError::PendingCorrupt(_) | InstallError::PendingMismatch(_) => {
-            "上次安裝留下的紀錄無法讀取。為避免損壞檔案，已停止安裝。"
+/// 沿著錯誤鏈找到第一個有 Windows 錯誤碼的 `io::Error`，轉成 `0x8007xxxx`。原始值是負數時
+/// 本身就是 `HRESULT`，直接使用它的位元。找不到時回傳 `None`。
+fn error_code(e: &(dyn std::error::Error + 'static)) -> Option<u32> {
+    let mut cur = Some(e);
+    while let Some(err) = cur {
+        if let Some(raw) = err
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::raw_os_error)
+        {
+            return Some(if raw < 0 {
+                raw as u32
+            } else {
+                0x8007_0000 | (raw as u32 & 0xFFFF)
+            });
         }
-        InstallError::Roots(_) => "無法使用預設的安裝位置。",
-        _ => "無法開始安裝。",
-    };
-    format!("{lead}\n\n{e}")
+        cur = err.source();
+    }
+    None
+}
+
+/// `check` 失敗時給使用者看的話。
+fn check_error_text(e: &InstallError) -> Text {
+    match e {
+        InstallError::NoPayload => texts::ERR_NO_PAYLOAD,
+        InstallError::Payload(_) => texts::ERR_PAYLOAD,
+        InstallError::PendingCorrupt(_) | InstallError::PendingMismatch(_) => texts::ERR_PENDING,
+        InstallError::Roots(_) => texts::ERR_ROOTS,
+        _ => texts::ERR_START,
+    }
 }
 
 /// 核心的安裝種類對到畫面的種類。第二個值是 `true` 時要顯示「已安裝」頁並擋下來
@@ -634,7 +692,7 @@ fn conflict_prompt(c: &Conflict) -> ConflictPrompt {
 }
 
 /// 一個範圍的畫面資料：認不得的安裝才直接顯示「已安裝」頁。
-fn screen_from_check(check: &Check) -> Screen {
+fn screen_from_check(check: &Check, lang: Lang) -> Screen {
     let m = &check.manifest;
     let version = check
         .installed
@@ -644,7 +702,7 @@ fn screen_from_check(check: &Check) -> Screen {
     let (kind, already_installed) = ui_kind(&check.kind, check.version_order, &version);
     Screen {
         mode: UiMode::Install,
-        lang: Lang::ZhTw, // 116 會改成系統的語言
+        lang,
         name: m.app_name.clone(),
         version,
         install_path: check.install_dir.display().to_string(),
@@ -670,9 +728,9 @@ fn chosen_scope(decision: ScopeDecision) -> InstallScope {
 }
 
 /// 畫面上要顯示的資料，依兩種範圍的檢查結果填入勾選框和不安裝的原因。
-fn screen_for(sc: &ScopeCheck) -> Screen {
+fn screen_for(sc: &ScopeCheck, lang: Lang) -> Screen {
     let chosen = chosen_scope(sc.decision);
-    let mut screen = screen_from_check(sc.check_for(chosen));
+    let mut screen = screen_from_check(sc.check_for(chosen), lang);
     match sc.decision {
         ScopeDecision::Choosable { initial } => {
             debug_assert!(
@@ -729,7 +787,7 @@ fn run_install_ui(
         Ok(c) => c,
         Err(e) => {
             say(&format!("安裝前檢查失敗：{e}"));
-            show_error(&check_error_text(&e));
+            show_error(ui_lang(test), check_error_text(&e), error_code(&e));
             return 1;
         }
     };
@@ -763,7 +821,7 @@ fn run_install_ui(
         main_exe: Arc::new(Mutex::new(None)),
         log: log.clone(),
     };
-    let result = ui::run(screen_for(&sc), worker);
+    let result = ui::run(screen_for(&sc, ui_lang(test)), worker);
     for line in log.lock().map(|l| l.clone()).unwrap_or_default() {
         say(&line);
     }
@@ -778,7 +836,11 @@ fn run_install_ui(
         }
         Err(e) => {
             say(&format!("開不了安裝畫面：{e}"));
-            show_error("無法開啟安裝畫面。");
+            show_error(
+                ui_lang(test),
+                texts::ERR_OPEN_INSTALL,
+                Some(e.code().0 as u32),
+            );
             1
         }
     }
@@ -1633,7 +1695,8 @@ fn run_install(env: &Env, args: &Args, exe: &Path, say: &mut dyn FnMut(&str)) ->
 }
 
 /// 原檔交給暫存那份時，跟在交棒參數後面原樣傳下去的參數。測試環境：
-/// `--test-env <根> <機碼> [--log <檔案>] [--no-ui]`；正式環境什麼都不傳，暫存那份就會用正式環境。
+/// `--test-env <根> <機碼> [--log <檔案>] [--no-ui] [--lang <語言>]`；正式環境什麼都不傳，暫存那份就會
+/// 用正式環境。
 fn pass_down(test: Option<&Args>) -> Vec<OsString> {
     let Some(args) = test else {
         return Vec::new();
@@ -1649,6 +1712,10 @@ fn pass_down(test: Option<&Args>) -> Vec<OsString> {
     }
     if args.no_ui {
         pass.push("--no-ui".into());
+    }
+    if let Some((name, _)) = LANG_ARGS.iter().find(|(_, l)| Some(*l) == args.lang) {
+        pass.push("--lang".into());
+        pass.push(name.into());
     }
     pass
 }
@@ -1687,7 +1754,7 @@ fn run_hand_off(
         Err(e) => {
             say(&format!("交棒失敗：{e}"));
             if ui {
-                show_error(&format!("無法開始解除安裝。\n\n{e}"));
+                show_error(ui_lang(test), texts::ERR_UNINSTALL_START, error_code(&e));
             }
             2
         }
@@ -1725,7 +1792,7 @@ fn run_copy(
     let mut refuse = |why: String| {
         say(&why);
         if ui {
-            show_error(&format!("無法解除安裝，沒有做任何變更。\n\n{why}"));
+            show_error(ui_lang(test), texts::ERR_UNINSTALL_START, None);
         }
         2
     };
@@ -1782,11 +1849,12 @@ fn run_uninstall_ui(
     test: Option<&Args>,
     say: &mut dyn FnMut(&str),
 ) -> u8 {
-    let screen = match uninstall_screen(env, journal, secure::is_elevated()) {
+    let lang = ui_lang(test);
+    let screen = match uninstall_screen(env, journal, secure::is_elevated(), lang) {
         Ok(s) => s,
         Err(e) => {
             say(&format!("讀不懂解除安裝紀錄：{e}"));
-            show_error("解除安裝紀錄無法讀取。為避免損壞檔案，未進行任何變更。");
+            show_error(lang, texts::ERR_UNINSTALL_RECORD, None);
             return 2;
         }
     };
@@ -1818,14 +1886,19 @@ fn run_uninstall_ui(
         }
         Err(e) => {
             say(&format!("開不了解除安裝畫面：{e}"));
-            show_error("無法開啟解除安裝畫面，沒有做任何變更。");
+            show_error(lang, texts::ERR_OPEN_UNINSTALL, Some(e.code().0 as u32));
             2
         }
     }
 }
 
 /// 畫面要顯示的資料，全部從日誌和登錄表讀（只讀，不動手）。日誌讀不懂就不開畫面。
-fn uninstall_screen(env: &Env, journal_path: &Path, elevated: bool) -> Result<Screen, String> {
+fn uninstall_screen(
+    env: &Env,
+    journal_path: &Path,
+    elevated: bool,
+    lang: Lang,
+) -> Result<Screen, String> {
     let runs = journal::read(journal_path).map_err(|e| e.to_string())?;
     // 跟真的拆同一套規則（任務單 054）：名稱、版本、安裝目錄取最後一段。
     let uninstall::Installed { runs, roots } =
@@ -1838,7 +1911,7 @@ fn uninstall_screen(env: &Env, journal_path: &Path, elevated: bool) -> Result<Sc
     let name = reg_string(env.reg_root, &key, "DisplayName")
         .filter(|s| !s.trim().is_empty())
         .or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "這個程式".into());
+        .unwrap_or_else(|| texts::NAME_UNKNOWN.get(lang).to_string());
     // 圖示：先用安裝時存下的那張（打包時放的，跟安裝畫面同一張，任務單 026）；
     // 沒有或不對勁（舊版裝的、打包時沒放圖）就從主程式挖，只認安裝資料夾裡的；再不行用一般圖示。
     let icon = match stored_icon(&roots) {
@@ -1850,7 +1923,7 @@ fn uninstall_screen(env: &Env, journal_path: &Path, elevated: bool) -> Result<Sc
     };
     Ok(Screen {
         mode: UiMode::Uninstall,
-        lang: Lang::ZhTw, // 116 會改成系統的語言
+        lang,
         name,
         version: run.begin.app_version.clone(),
         install_path: dir.display().to_string(),
@@ -3420,7 +3493,7 @@ mod tests {
         let t = TestEnv::new();
         let exe = scoped_installer(&t, InstallScope::User, false, "1.2.3");
         let sc = scopes_of(&t, &exe);
-        let s = screen_for(&sc);
+        let s = screen_for(&sc, Lang::ZhTw);
         let opt = s.scope.unwrap();
         assert!(!opt.machine && opt.enabled);
         assert_eq!(s.install_path, sc.user.install_dir.display().to_string());
@@ -3437,7 +3510,7 @@ mod tests {
         let t = TestEnv::new();
         let exe = scoped_installer(&t, InstallScope::Machine, false, "1.2.3");
         let sc = scopes_of(&t, &exe);
-        let s = screen_for(&sc);
+        let s = screen_for(&sc, Lang::ZhTw);
         let opt = s.scope.unwrap();
         assert!(opt.machine && opt.enabled);
         assert_eq!(s.install_path, sc.machine.install_dir.display().to_string());
@@ -3452,7 +3525,7 @@ mod tests {
     fn 畫面_鎖定時灰色() {
         let t = TestEnv::new();
         let exe = scoped_installer(&t, InstallScope::Machine, true, "1.2.3");
-        let s = screen_for(&scopes_of(&t, &exe));
+        let s = screen_for(&scopes_of(&t, &exe), Lang::ZhTw);
         let opt = s.scope.unwrap();
         assert!(opt.machine && !opt.enabled);
         assert_eq!(opt.other, None);
@@ -3465,7 +3538,7 @@ mod tests {
         install_default(&t.env_all_users, &old);
         let exe = scoped_installer(&t, InstallScope::User, false, "1.2.3");
         let sc = scopes_of(&t, &exe);
-        let s = screen_for(&sc);
+        let s = screen_for(&sc, Lang::ZhTw);
         let opt = s.scope.unwrap();
         assert!(opt.machine && !opt.enabled);
         assert!(matches!(s.kind, InstallKind::Upgrade { .. }));
@@ -3479,7 +3552,7 @@ mod tests {
         let old = scoped_installer(&t, InstallScope::User, false, "1.0.0");
         install_default(&t.env, &old);
         let exe = scoped_installer(&t, InstallScope::Machine, true, "1.2.3");
-        let s = screen_for(&scopes_of(&t, &exe));
+        let s = screen_for(&scopes_of(&t, &exe), Lang::ZhTw);
         assert_eq!(s.blocked, Some(Blocked::LockedToMachine));
         assert_eq!(s.scope, None);
 
@@ -3488,7 +3561,7 @@ mod tests {
         let old = scoped_installer(&t, InstallScope::User, false, "1.0.0");
         install_default(&t.env_all_users, &old);
         let exe = scoped_installer(&t, InstallScope::User, true, "1.2.3");
-        let s = screen_for(&scopes_of(&t, &exe));
+        let s = screen_for(&scopes_of(&t, &exe), Lang::ZhTw);
         assert_eq!(s.blocked, Some(Blocked::LockedToUser));
         assert_eq!(s.scope, None);
 
@@ -3498,7 +3571,7 @@ mod tests {
         install_default(&t.env, &old);
         install_default(&t.env_all_users, &old);
         let exe = scoped_installer(&t, InstallScope::User, false, "1.2.3");
-        let s = screen_for(&scopes_of(&t, &exe));
+        let s = screen_for(&scopes_of(&t, &exe), Lang::ZhTw);
         assert_eq!(s.blocked, Some(Blocked::InstalledInBoth));
         assert_eq!(s.scope, None);
     }
@@ -3702,9 +3775,10 @@ mod tests {
                 other: None,
             });
             for elevated in [false, true] {
-                let s = uninstall_screen(env, &journal, elevated).unwrap();
+                let s = uninstall_screen(env, &journal, elevated, Lang::En).unwrap();
                 assert_eq!(s.scope, expected, "{:?}", env.scope);
                 assert_eq!(s.elevated, elevated, "{:?}", env.scope);
+                assert_eq!(s.lang, Lang::En);
             }
         }
     }
@@ -3738,5 +3812,135 @@ mod tests {
         assert_eq!(machine.exe, dir.join("uninstall.exe"));
         assert_eq!(machine.test, None);
         assert!(worker(&t.env).machine.is_none());
+    }
+
+    // ---------- 116：語言和訊息框 ----------
+
+    const TEST_ENV: [&str; 3] = ["--test-env", r"C:\t", r"Software\DewTest\abc"];
+
+    fn with_test_env(rest: &[&str]) -> Vec<String> {
+        let mut a = v(&TEST_ENV);
+        a.extend(v(rest));
+        a
+    }
+
+    #[test]
+    fn 語言參數_四種值() {
+        for (name, lang) in [
+            ("zh-TW", Lang::ZhTw),
+            ("zh-CN", Lang::ZhCn),
+            ("en", Lang::En),
+            ("ja", Lang::Ja),
+        ] {
+            let a = parse(&with_test_env(&["--lang", name])).unwrap();
+            assert_eq!(a.lang, Some(lang), "{name}");
+            assert_eq!(ui_lang(Some(&a)), lang, "{name}");
+        }
+        let a = parse(&with_test_env(&[])).unwrap();
+        assert_eq!(a.lang, None);
+        assert_eq!(ui_lang(Some(&a)), Lang::system());
+        assert_eq!(ui_lang(None), Lang::system());
+    }
+
+    #[test]
+    fn 語言參數_不正確時拒絕() {
+        let cases: [&[&str]; 5] = [
+            &["--lang", "fr"],
+            &["--lang", "zh-tw"],
+            &["--lang", ""],
+            &["--lang"],
+            &["--lang", "en", "--lang", "en"],
+        ];
+        for case in cases {
+            assert!(launch(&with_test_env(case)).is_err(), "{case:?}");
+        }
+        // 沒有 --test-env
+        assert!(launch(&v(&["--lang", "en"])).is_err());
+        assert!(launch(&v(&[ARG_FROM, r"C:\u\j", ARG_PARENT, "4", "--lang", "en"])).is_err());
+    }
+
+    #[test]
+    fn 語言參數_傳給暫存那份() {
+        for name in ["zh-TW", "zh-CN", "en", "ja"] {
+            let mut original = TEST_ENV.to_vec();
+            original.extend(["--lang", name]);
+            let Launch::TestUi(a) = copy_launch(&original) else {
+                panic!("應該是 TestUi");
+            };
+            let expected = parse(&v(&original)).unwrap().lang;
+            assert!(expected.is_some());
+            assert_eq!(a.lang, expected, "{name}");
+        }
+        let Launch::TestUi(a) = copy_launch(&TEST_ENV) else {
+            panic!("應該是 TestUi");
+        };
+        assert_eq!(a.lang, None);
+    }
+
+    #[test]
+    fn 語言參數_寫檔程式不接受() {
+        let mut install = worker_ok();
+        install.extend(v(&["--lang", "en"]));
+        assert!(launch(&install).is_err());
+        let uninstall = v(&["--worker", PIPE, "1234", "--uninstall", "--lang", "en"]);
+        assert!(launch(&uninstall).is_err());
+        // 畫面行程有 --lang 時，組出來的寫檔程式參數不含它
+        let a = parse(&with_test_env(&["--lang", "en"])).unwrap();
+        let test = worker_test(Some(&a));
+        let args = uninstall_worker_args("pipe", 1, test.as_ref());
+        assert!(!args.iter().any(|a| a == "--lang"));
+    }
+
+    #[test]
+    fn 有權限時不接受語言參數() {
+        for case in [&["--lang"][..], &["--lang", "en"]] {
+            assert!(refuses_test_args(&v(case), false, || Ok(true)), "{case:?}");
+        }
+    }
+
+    #[test]
+    fn 錯誤碼_找到最裡面的系統錯誤() {
+        let denied = rolled_back(step_err(io::Error::from_raw_os_error(5)));
+        assert_eq!(error_code(&denied), Some(0x8007_0005));
+        // 原始值是負數時直接使用它的位元
+        let hresult = io::Error::from_raw_os_error(0x8007_0020_u32 as i32);
+        assert_eq!(error_code(&step_err(hresult)), Some(0x8007_0020));
+        let text_only = rolled_back(step_err(io::Error::other("沒有系統錯誤")));
+        assert_eq!(error_code(&text_only), None);
+        assert_eq!(error_code(&InstallError::NoPayload), None);
+    }
+
+    #[test]
+    fn 檢查失敗的說明_每一種() {
+        let reject = stub::roots::Reject {
+            rule: stub::roots::Rule::NotDrivePath,
+            target: "x".into(),
+        };
+        let cases = [
+            (InstallError::NoPayload, texts::ERR_NO_PAYLOAD),
+            (
+                InstallError::Payload(payload::PayloadError::NotExe),
+                texts::ERR_PAYLOAD,
+            ),
+            (
+                InstallError::PendingCorrupt(stub::pending::PendingError::Corrupt("x".into())),
+                texts::ERR_PENDING,
+            ),
+            (
+                InstallError::PendingMismatch("x".into()),
+                texts::ERR_PENDING,
+            ),
+            (InstallError::Roots(reject), texts::ERR_ROOTS),
+            (InstallError::Cancelled, texts::ERR_START),
+        ];
+        for (error, text) in cases {
+            for lang in Lang::ALL {
+                assert_eq!(
+                    check_error_text(&error).get(lang),
+                    text.get(lang),
+                    "{error}"
+                );
+            }
+        }
     }
 }

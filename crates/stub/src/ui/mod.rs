@@ -9,7 +9,7 @@
 
 mod gfx;
 mod shots;
-mod texts;
+pub mod texts;
 mod view;
 mod window;
 

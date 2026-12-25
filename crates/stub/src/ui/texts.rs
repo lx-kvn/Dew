@@ -1,4 +1,5 @@
-//! 安裝和解除安裝畫面的翻譯表，內容和 `experiments/15-i18n-shots/strings.tsv` 相同。
+//! 安裝畫面、解除安裝畫面和系統訊息框的翻譯表。畫面的項目以
+//! `experiments/15-i18n-shots/strings.tsv` 為起點。任務單 115 和 116 另外新增的項目不在該檔案中。
 
 ui::texts! {
     // 通用按鈕
@@ -99,6 +100,19 @@ ui::texts! {
     // 視窗標題
     WINDOW_INSTALL { tw: "安裝「{n}」", cn: "安装“{n}”", en: "Install “{n}”", ja: "「{n}」のインストール" },
     WINDOW_UNINSTALL { tw: "解除安裝「{n}」", cn: "卸载“{n}”", en: "Uninstall “{n}”", ja: "「{n}」のアンインストール" },
+
+    // 系統訊息框（main.rs）
+    ERR_SYSTEM_FOLDERS { tw: "無法取得系統資料夾。", cn: "无法获取系统文件夹。", en: "The system folders couldn’t be found.", ja: "システム フォルダーを取得できませんでした。" },
+    ERR_NO_PAYLOAD { tw: "此安裝檔不含要安裝的內容。請重新下載。", cn: "此安装包不包含要安装的内容。请重新下载。", en: "This installer contains nothing to install. Download it again.", ja: "このインストーラーにはインストールする内容が含まれていません。もう一度ダウンロードしてください。" },
+    ERR_PAYLOAD { tw: "安裝檔已損毀或不完整。請重新下載。", cn: "安装包已损坏或不完整。请重新下载。", en: "This installer is damaged or incomplete. Download it again.", ja: "このインストーラーは破損しているか、不完全です。もう一度ダウンロードしてください。" },
+    ERR_PENDING { tw: "無法讀取上次安裝的紀錄。為避免損壞檔案，已停止安裝。", cn: "无法读取上次安装的记录。为避免损坏文件，安装已停止。", en: "The record of the previous installation couldn’t be read. Installation was stopped to avoid damaging files.", ja: "前回のインストールの記録を読み込めませんでした。ファイルの破損を防ぐため、インストールを中止しました。" },
+    ERR_ROOTS { tw: "無法使用預設的安裝位置。", cn: "无法使用默认的安装位置。", en: "The default install location can’t be used.", ja: "既定のインストール先を使用できません。" },
+    ERR_START { tw: "無法開始安裝。", cn: "无法开始安装。", en: "Installation couldn’t be started.", ja: "インストールを開始できませんでした。" },
+    ERR_OPEN_INSTALL { tw: "無法開啟安裝畫面。", cn: "无法打开安装窗口。", en: "The installation window couldn’t be opened.", ja: "インストール画面を開けませんでした。" },
+    ERR_UNINSTALL_START { tw: "無法開始解除安裝。未變更任何項目。", cn: "无法开始卸载。未更改任何项目。", en: "Uninstallation couldn’t be started. Nothing was changed.", ja: "アンインストールを開始できませんでした。何も変更されていません。" },
+    ERR_UNINSTALL_RECORD { tw: "無法讀取解除安裝紀錄。為避免損壞檔案，未變更任何項目。", cn: "无法读取卸载记录。为避免损坏文件，未更改任何项目。", en: "The uninstallation record couldn’t be read. To avoid damaging files, nothing was changed.", ja: "アンインストールの記録を読み込めませんでした。ファイルの破損を防ぐため、何も変更していません。" },
+    ERR_OPEN_UNINSTALL { tw: "無法開啟解除安裝畫面。未變更任何項目。", cn: "无法打开卸载窗口。未更改任何项目。", en: "The uninstallation window couldn’t be opened. Nothing was changed.", ja: "アンインストール画面を開けませんでした。何も変更されていません。" },
+    NAME_UNKNOWN { tw: "此程式", cn: "此程序", en: "This program", ja: "このプログラム" },
 }
 
 #[cfg(test)]
