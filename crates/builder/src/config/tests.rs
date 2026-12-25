@@ -33,6 +33,7 @@ fn sample(root: &Path) -> BuildConfig {
         folder_name: "Haze".into(),
         conflict_folder_name: None,
         main_exe: "Haze.exe".into(),
+        path_exe: None,
         icon: IconSource::Png(root.join("assets").join("icon.png")),
         round_icon: true,
         scope_default: InstallScope::User,
@@ -477,6 +478,7 @@ fn 舊的設定檔讀成目前使用者而且不鎖定() {
     let c = BuildConfig::load(&file).unwrap();
     assert_eq!(c.scope_default, InstallScope::User);
     assert!(!c.scope_locked);
+    assert_eq!(c.path_exe, None);
 }
 
 #[test]
@@ -492,4 +494,94 @@ fn 設定檔的範圍寫錯是讀取錯誤() {
     .unwrap();
     let e = BuildConfig::load(&file).unwrap_err();
     assert!(matches!(e, ConfigError::Parse { .. }), "{e}");
+}
+
+#[test]
+fn path_exe_存了再讀回來_沒填不寫() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    let mut c = sample(&root);
+    c.save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("path_exe"), "{text}");
+
+    c.path_exe = Some("tools/cli.EXE".into());
+    c.save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("\"main_exe\": \"Haze.exe\",\n  \"path_exe\": \"tools/cli.EXE\","),
+        "{text}"
+    );
+    assert_eq!(BuildConfig::load(&file).unwrap(), c);
+    assert_eq!(
+        c.to_plan("1.0").unwrap().path_exe.as_deref(),
+        Some("tools/cli.EXE")
+    );
+}
+
+#[test]
+fn path_exe_不合格時讀檔_存檔和_to_plan_都失敗() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    // 每一項是安裝資料夾名稱、撞名時的名稱、`path_exe`。
+    for (folder, conflict, path_exe) in [
+        ("Haze", None, ""),
+        ("Haze", None, "tools/readme.txt"),
+        ("Haze", None, "a;b/cli.exe"),
+        ("Haze", None, "100%/cli.exe"),
+        ("Haze", None, "a\"b/cli.exe"),
+        ("100%", None, "cli.exe"),
+        ("a;b", None, "cli.exe"),
+        ("Haze", Some("100%"), "cli.exe"),
+        ("Haze", Some("a;b"), "cli.exe"),
+    ] {
+        let what = format!("{folder} {conflict:?} {path_exe:?}");
+        let mut c = sample(&root);
+        c.folder_name = folder.into();
+        c.conflict_folder_name = conflict.map(str::to_string);
+        c.path_exe = Some(path_exe.into());
+
+        let _ = fs::remove_file(&file);
+        let e = c.save(&file).unwrap_err();
+        assert!(
+            matches!(&e, ConfigError::BadPathExe(p) if p == path_exe),
+            "{what}：{e}"
+        );
+        assert!(!file.exists() && !temp_path(&file).exists(), "{what}");
+        fs::write(&file, "舊內容").unwrap();
+        c.save(&file).unwrap_err();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "舊內容", "{what}");
+
+        let e = c.to_plan("1.0").unwrap_err();
+        assert!(matches!(e, ConfigError::BadPathExe(_)), "{what}：{e}");
+
+        let json = serde_json::json!({
+            "format": 1,
+            "readable_id": "com.lai.haze",
+            "name": "Haze",
+            "folder_name": folder,
+            "conflict_folder_name": conflict,
+            "main_exe": "Haze.exe",
+            "path_exe": path_exe,
+            "icon": { "kind": "none" },
+            "source": "s",
+        });
+        fs::write(&file, json.to_string()).unwrap();
+        let e = BuildConfig::load(&file).unwrap_err();
+        assert!(matches!(e, ConfigError::BadPathExe(_)), "{what}：{e}");
+    }
+}
+
+#[test]
+fn 沒有_path_exe_時資料夾名稱可以含有分號和百分號() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    let mut c = sample(&root);
+    c.folder_name = "100%;".into();
+    c.save(&file).unwrap();
+    assert_eq!(BuildConfig::load(&file).unwrap(), c);
+    c.to_plan("1.0").unwrap();
 }

@@ -64,6 +64,8 @@ pub struct Plan {
     pub conflict_folder_name: Option<String>,
     /// 用 `/` 分隔、相對 `source`。
     pub main_exe: String,
+    /// 要加進 PATH 的執行檔，格式和 `main_exe` 相同。`None` 代表不加進 PATH（ADR-0017）。
+    pub path_exe: Option<String>,
     pub icon: IconSource,
     /// 圖示要不要切成 Apple 範本的 G3 圓角（任務單 035）。沒有圖示時不管它。
     pub round_icon: bool,
@@ -123,6 +125,14 @@ pub fn build(
         })
         .collect();
 
+    if let Some(path_exe) = &plan.path_exe
+        && !files.iter().any(|(rel, _)| rel == path_exe)
+    {
+        return Err(BuildError::PathExeNotFound {
+            path: path_exe.clone(),
+        });
+    }
+
     // 第一遍：讀每個檔案算大小和 CRC。
     let mut sizes = Vec::with_capacity(files.len());
     for (rel, p) in &files {
@@ -171,6 +181,7 @@ pub fn build(
         folder_name: plan.folder_name.clone(),
         conflict_folder_name: plan.conflict_folder_name.clone(),
         main_exe: plan.main_exe.clone(),
+        path_exe: plan.path_exe.clone(),
         files: entries,
         icon_png,
         scope_default: plan.scope_default,

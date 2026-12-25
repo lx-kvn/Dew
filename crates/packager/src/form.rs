@@ -74,6 +74,8 @@ pub struct Form {
     pub main: String,
     /// `main` 真的是來源資料夾裡的檔案
     pub main_ok: bool,
+    /// 要加進 PATH 的執行檔。畫面上沒有這個欄位，只保留設定檔的值（ADR-0017）。
+    path_exe: Option<String>,
     pub icon: IconSource,
     pub round_icon: bool,
     /// 預設的安裝範圍（ADR-0015）。
@@ -121,6 +123,7 @@ impl Form {
             id,
             main,
             main_ok,
+            path_exe: config.and_then(|c| c.path_exe.clone()),
             icon: config.map_or(IconSource::FromMainExe, |c| c.icon.clone()),
             round_icon: config.is_some_and(|c| c.round_icon),
             scope_default: config.map_or(InstallScope::User, |c| c.scope_default),
@@ -249,6 +252,7 @@ impl Form {
             folder_name,
             conflict_folder_name: conflict,
             main_exe: self.main.clone(),
+            path_exe: self.path_exe.clone(),
             icon: self.icon.clone(),
             round_icon: self.round_icon,
             scope_default: self.scope_default,
@@ -336,6 +340,7 @@ mod tests {
             folder_name: "HazeDir".into(),
             conflict_folder_name: None,
             main_exe: "Haze.exe".into(),
+            path_exe: None,
             icon: IconSource::None,
             round_icon: true,
             scope_default: InstallScope::User,
@@ -401,6 +406,23 @@ mod tests {
         f.version = "1.0".into();
         let (out, _) = f.build_config().unwrap();
         assert_eq!(out.copyright, "© 2024 Lai");
+    }
+
+    #[test]
+    fn 設定檔的_path_exe_原樣寫回() {
+        // 第二個值不在掃描結果裡，也要保留。
+        for path_exe in ["Haze.exe", "tools/gone.exe"] {
+            let mut cfg = config("com.lai.haze");
+            cfg.path_exe = Some(path_exe.into());
+            let mut f = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+            f.version = "1.0".into();
+            let (out, _) = f.build_config().unwrap();
+            assert_eq!(out.path_exe.as_deref(), Some(path_exe));
+        }
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        f.version = "1.0".into();
+        f.id.user_edit("com.lai.haze");
+        assert_eq!(f.build_config().unwrap().0.path_exe, None);
     }
 
     #[test]

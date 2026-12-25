@@ -151,6 +151,12 @@ ui::texts! {
         en: "Main program",
         ja: "メインプログラム",
     }
+    K_PATH_EXE {
+        tw: "加入 PATH 的執行檔",
+        cn: "添加到 PATH 的可执行文件",
+        en: "Executable added to PATH",
+        ja: "PATH に追加する実行ファイル",
+    }
     K_SCOPE {
         tw: "安裝範圍",
         cn: "安装范围",
@@ -336,6 +342,12 @@ ui::texts! {
         cn: "主程序在源文件夹中的相对路径",
         en: "Path to the main program, relative to the source folder",
         ja: "メインプログラムのパス（ソースフォルダーからの相対パス）",
+    }
+    H_PATH_EXE {
+        tw: "將此執行檔所在的資料夾加入 PATH。以相對於來源資料夾的路徑指定",
+        cn: "将此可执行文件所在的文件夹添加到 PATH。使用相对于源文件夹的路径指定",
+        en: "Add the folder containing this executable to PATH. Specify a path relative to the source folder",
+        ja: "この実行ファイルがあるフォルダーを PATH に追加。ソースフォルダーからの相対パスで指定",
     }
     H_ICON {
         tw: "PNG 格式的圖示。未指定時使用主程式圖示",

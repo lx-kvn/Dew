@@ -10,6 +10,8 @@ pub enum BuildError {
     ReadSource { path: String, source: io::Error },
     /// 來源資料夾裡有資料夾或檔案連結（符號連結或交接點），不打包。`path` 是相對來源資料夾、以 `/` 分隔的路徑。
     Link { path: String },
+    /// 要加進 PATH 的執行檔不在來源資料夾裡。`path` 是 `path_exe` 的值。
+    PathExeNotFound { path: String },
     /// 讀圖示 PNG 失敗。
     ReadIcon { path: String, source: io::Error },
     /// 從主程式挖圖示失敗。
@@ -41,6 +43,9 @@ impl fmt::Display for BuildError {
                 f,
                 "讀 {path} 失敗：是資料夾或檔案連結（symlink／junction），不支援"
             ),
+            Self::PathExeNotFound { path } => {
+                write!(f, "來源資料夾中找不到要加入 PATH 的執行檔 {path}。")
+            }
             Self::ReadIcon { path, source } => write!(f, "讀圖示 {path} 失敗：{source}"),
             Self::ExtractIcon(e) => write!(f, "從主程式挖圖示失敗：{e}"),
             Self::RoundIcon(e) => write!(f, "套圓角失敗，圖示可能不是正常的 PNG：{e}"),

@@ -160,6 +160,7 @@ mod tests {
                 folder_name: "Test".into(),
                 conflict_folder_name: None,
                 main_exe: "a.exe".into(),
+                path_exe: None,
                 files: vec![FileEntry {
                     path: "a.exe".into(),
                     size: 1,

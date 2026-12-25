@@ -52,6 +52,7 @@ fn plan(src: &Path) -> Plan {
         folder_name: "DewTest".into(),
         conflict_folder_name: None,
         main_exe: "app.exe".into(),
+        path_exe: None,
         icon: IconSource::None,
         round_icon: false,
         scope_default: InstallScope::User,
@@ -170,6 +171,36 @@ fn 清單不合格就什麼都不建() {
     p.main_exe = "nope.exe".into();
     let err = build(&p, &stub(), &out, &mut no_progress()).unwrap_err();
     assert!(matches!(err, BuildError::Manifest(_)), "{err}");
+    assert!(!out.exists());
+    assert!(!out.with_file_name("setup.exe.dew-tmp").exists());
+}
+
+#[test]
+fn path_exe_寫進負載() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    fs::create_dir_all(src.join("tools")).unwrap();
+    fs::write(src.join("tools/cli.exe"), b"cli").unwrap();
+    let out = t.0.join("setup.exe");
+    let mut p = plan(&src);
+    p.path_exe = Some("tools/cli.exe".into());
+    build(&p, &stub(), &out, &mut no_progress()).unwrap();
+    let opened = payload::open(&out).unwrap().expect("要有負載");
+    assert_eq!(opened.manifest().path_exe.as_deref(), Some("tools/cli.exe"));
+}
+
+#[test]
+fn path_exe_不存在就什麼都不建() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let out = t.0.join("setup.exe");
+    let mut p = plan(&src);
+    p.path_exe = Some("tools/cli.exe".into());
+    let err = build(&p, &stub(), &out, &mut no_progress()).unwrap_err();
+    assert!(
+        matches!(&err, BuildError::PathExeNotFound { path } if path == "tools/cli.exe"),
+        "{err}"
+    );
     assert!(!out.exists());
     assert!(!out.with_file_name("setup.exe.dew-tmp").exists());
 }

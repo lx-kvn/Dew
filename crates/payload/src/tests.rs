@@ -42,6 +42,7 @@ fn manifest_for(files: &[(&str, &[u8])]) -> Manifest {
         folder_name: "TestApp".into(),
         conflict_folder_name: None,
         main_exe: files.first().map(|f| f.0).unwrap_or("app.exe").into(),
+        path_exe: None,
         files: files
             .iter()
             .map(|(p, d)| FileEntry {
@@ -1175,4 +1176,89 @@ fn 帶範圍的負載寫得出也讀得回() {
     assert_eq!(p.manifest(), &m);
     drop(p);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---------- 加進 PATH 的執行檔（任務單 130） ----------
+
+#[test]
+fn path_exe_寫得出也讀得回() {
+    let files = [
+        ("app.exe", b"".as_slice()),
+        ("tools/cli.EXE", b"x".as_slice()),
+    ];
+    for path_exe in ["app.exe", "tools/cli.EXE"] {
+        let mut m = manifest_for(&files);
+        m.path_exe = Some(path_exe.into());
+        for opts in [xz_fast(), plain()] {
+            let bytes = build_manifest(&m, &files, &opts);
+            let (got, _) = read_all(&bytes).unwrap().unwrap();
+            assert_eq!(got, m);
+        }
+    }
+}
+
+#[test]
+fn path_exe_省略時是_none_而且_json_不含這個欄位() {
+    let m = manifest_for(&[("app.exe", b"")]);
+    let json = serde_json::to_string(&m).unwrap();
+    assert!(!json.contains("path_exe"), "{json}");
+    let parsed: Manifest = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed.path_exe, None);
+}
+
+#[test]
+fn path_exe_不合格就拒絕() {
+    let files = [
+        ("app.exe", b"".as_slice()),
+        ("readme.txt", b"".as_slice()),
+        ("a;b/cli.exe", b"".as_slice()),
+        ("100%/cli.exe", b"".as_slice()),
+        ("a;b/c/cli.exe", b"".as_slice()),
+    ];
+    let with = |path_exe: &str| {
+        let mut m = manifest_for(&files);
+        m.path_exe = Some(path_exe.into());
+        m
+    };
+    let mut percent = with("app.exe");
+    percent.folder_name = "100%".into();
+    let mut semicolon = with("app.exe");
+    semicolon.conflict_folder_name = Some("a;b".into());
+    for (what, m) in [
+        ("不在 files 裡", with("nope.exe")),
+        ("空字串", with("")),
+        ("不是 .exe", with("readme.txt")),
+        ("子資料夾含 ;", with("a;b/cli.exe")),
+        ("子資料夾含 %", with("100%/cli.exe")),
+        ("上層子資料夾含 ;", with("a;b/c/cli.exe")),
+        ("folder_name 含 %", percent),
+        ("conflict_folder_name 含 ;", semicolon),
+    ] {
+        let r = m.validate();
+        assert!(
+            matches!(r, Err(PayloadError::ManifestInvalid(_))),
+            "{what}：{r:?}"
+        );
+    }
+}
+
+#[test]
+fn path_exe_只檢查資料夾部分的字元() {
+    let mut m = manifest_for(&[("app.exe", b""), ("tools/100%;.exe", b"")]);
+    m.path_exe = Some("tools/100%;.exe".into());
+    m.validate().unwrap();
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.folder_name = "100%;".into();
+    m.validate().unwrap();
+}
+
+#[test]
+fn 可以加進_path_的資料夾() {
+    for ok in ["", "tools", "a b/c"] {
+        assert!(path_dir_is_safe(ok), "{ok:?}");
+    }
+    for bad in ["a;b", "100%", "a\"b"] {
+        assert!(!path_dir_is_safe(bad), "{bad:?}");
+    }
 }

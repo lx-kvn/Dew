@@ -15,7 +15,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
-use payload::InstallScope;
+use payload::{InstallScope, path_dir_is_safe};
 use serde::{Deserialize, Serialize};
 
 use crate::name::check_folder_name;
@@ -43,6 +43,8 @@ pub enum ConfigError {
     BadFolderName(String),
     /// 撞名時的名稱不合格。
     BadConflictFolderName(String),
+    /// 要加進 PATH 的執行檔不合格。內容是 `path_exe` 的值。
+    BadPathExe(String),
     /// 路徑轉絕對路徑失敗。
     BadPath { path: String, source: io::Error },
 }
@@ -61,6 +63,10 @@ impl fmt::Display for ConfigError {
             Self::BadId(e) => write!(f, "設定檔裡的{e}"),
             Self::BadFolderName(why) => write!(f, "安裝資料夾名稱不合格：{why}"),
             Self::BadConflictFolderName(why) => write!(f, "撞名時的名稱不合格：{why}"),
+            Self::BadPathExe(p) => write!(
+                f,
+                "無法將 {p} 所在的資料夾加入 PATH，檔案必須是 .exe，而且資料夾名稱不能包含「;」、「%」和引號。"
+            ),
             Self::BadPath { path, source } => write!(f, "路徑 {path} 無法使用：{source}"),
         }
     }
@@ -83,6 +89,8 @@ pub struct BuildConfig {
     pub conflict_folder_name: Option<String>,
     /// 用 `/` 分隔、相對來源資料夾。
     pub main_exe: String,
+    /// 要加進 PATH 的執行檔，格式和 `main_exe` 相同。`None` 代表不加進 PATH（ADR-0017）。
+    pub path_exe: Option<String>,
     pub icon: IconSource,
     /// 圖示要不要套 G3 圓角（任務單 035）。
     pub round_icon: bool,
@@ -121,6 +129,8 @@ struct FileRepr {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     conflict_folder_name: Option<String>,
     main_exe: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path_exe: Option<String>,
     icon: IconRepr,
     #[serde(default)]
     round_icon: bool,
@@ -175,6 +185,7 @@ impl BuildConfig {
             folder_name: repr.folder_name,
             conflict_folder_name: repr.conflict_folder_name,
             main_exe: repr.main_exe,
+            path_exe: repr.path_exe,
             icon,
             round_icon: repr.round_icon,
             scope_default: repr.scope_default,
@@ -182,6 +193,7 @@ impl BuildConfig {
             source: resolve(&dir, &repr.source)?,
         };
         config.check_folder_names()?;
+        config.check_path_exe()?;
         Ok(config)
     }
 
@@ -202,9 +214,28 @@ impl BuildConfig {
         Ok(())
     }
 
+    /// 檢查要加進 PATH 的執行檔：副檔名和會出現在 PATH 裡的資料夾名稱。不檢查檔案是否存在。
+    fn check_path_exe(&self) -> Result<(), ConfigError> {
+        let Some(path_exe) = &self.path_exe else {
+            return Ok(());
+        };
+        let dir = path_exe.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let safe = path_dir_is_safe(dir)
+            && path_dir_is_safe(&self.folder_name)
+            && self
+                .conflict_folder_name
+                .as_deref()
+                .is_none_or(path_dir_is_safe);
+        if !path_exe.to_ascii_lowercase().ends_with(".exe") || !safe {
+            return Err(ConfigError::BadPathExe(path_exe.clone()));
+        }
+        Ok(())
+    }
+
     /// 存檔：縮排兩格，先寫暫存檔再改名。可讀 ID 不合格會拒絕。
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         self.check_folder_names()?;
+        self.check_path_exe()?;
         let dir = config_dir(path)?;
         let icon = match &self.icon {
             IconSource::None => IconRepr::None,
@@ -222,6 +253,7 @@ impl BuildConfig {
             folder_name: self.folder_name.clone(),
             conflict_folder_name: self.conflict_folder_name.clone(),
             main_exe: self.main_exe.clone(),
+            path_exe: self.path_exe.clone(),
             icon,
             round_icon: self.round_icon,
             scope_default: self.scope_default,
@@ -252,6 +284,7 @@ impl BuildConfig {
     /// 轉成打包用的 `Plan`。App ID 從可讀 ID 算；版本號直接放進去，格式由 `build` 檢查。
     pub fn to_plan(&self, version: &str) -> Result<Plan, ConfigError> {
         self.check_folder_names()?;
+        self.check_path_exe()?;
         let readable = normalize_readable_id(&self.readable_id).map_err(ConfigError::BadId)?;
         Ok(Plan {
             source: self.source.clone(),
@@ -263,6 +296,7 @@ impl BuildConfig {
             folder_name: self.folder_name.clone(),
             conflict_folder_name: self.conflict_folder_name.clone(),
             main_exe: self.main_exe.clone(),
+            path_exe: self.path_exe.clone(),
             icon: self.icon.clone(),
             round_icon: self.round_icon,
             scope_default: self.scope_default,

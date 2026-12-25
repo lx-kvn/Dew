@@ -85,6 +85,12 @@ ui::texts! {
         en: "“{p}” in the source folder is a symbolic link or junction and can’t be packaged. Use the actual file or folder instead.",
         ja: "ソースフォルダー内の「{p}」はシンボリックリンクまたはジャンクションのため、パッケージに含めることができません。実際のファイルまたはフォルダーを使用してください。",
     }
+    ERR_PATH_EXE {
+        tw: "來源資料夾中找不到要加入 PATH 的執行檔「{p}」。",
+        cn: "源文件夹中找不到要添加到 PATH 的可执行文件“{p}”。",
+        en: "The executable to add to PATH, “{p}”, wasn’t found in the source folder.",
+        ja: "PATH に追加する実行ファイル「{p}」がソースフォルダー内に見つかりません。",
+    }
     ERR_READ_ICON {
         tw: "無法讀取圖示「{p}」。",
         cn: "无法读取图标“{p}”。",
@@ -186,6 +192,12 @@ ui::texts! {
         cn: "配置文件中的备用文件夹名称不正确。",
         en: "The alternative folder name in the configuration file isn’t valid.",
         ja: "設定ファイル内の代わりのフォルダー名が正しくありません。",
+    }
+    CFG_PATH_EXE {
+        tw: "無法將「{p}」所在的資料夾加入 PATH。請選擇 .exe 檔案，並確認資料夾名稱不包含「;」和「%」。",
+        cn: "无法将“{p}”所在的文件夹添加到 PATH。请选择 .exe 文件，并确认文件夹名称不包含“;”和“%”。",
+        en: "The folder containing “{p}” can’t be added to PATH. Choose an .exe file, and make sure the folder names don’t contain “;” or “%”.",
+        ja: "「{p}」があるフォルダーを PATH に追加できません。.exe ファイルを選択し、フォルダー名に「;」や「%」が含まれていないことを確認してください。",
     }
     CFG_PATH {
         tw: "無法使用路徑「{p}」。",

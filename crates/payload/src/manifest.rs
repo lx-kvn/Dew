@@ -44,6 +44,9 @@ pub struct Manifest {
     pub conflict_folder_name: Option<String>,
     /// 主程式的相對路徑，必須出現在 `files` 裡。
     pub main_exe: String,
+    /// 要加進 PATH 的執行檔的相對路徑，必須出現在 `files` 裡。省略時不加進 PATH（ADR-0017）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_exe: Option<String>,
     /// 依資料區的順序排列。
     pub files: Vec<FileEntry>,
     /// 程式圖示：一張 PNG 檔的內容，JSON 裡用 base64 寫。可以省略，省略時畫面用一般的程式圖示
@@ -243,6 +246,24 @@ impl Manifest {
         if !self.main_exe.to_ascii_lowercase().ends_with(".exe") {
             return invalid("main_exe 要是 .exe");
         }
+        if let Some(path_exe) = &self.path_exe {
+            if !self.files.iter().any(|f| &f.path == path_exe) {
+                return invalid("path_exe 不在 files 裡");
+            }
+            if !path_exe.to_ascii_lowercase().ends_with(".exe") {
+                return invalid("path_exe 要是 .exe");
+            }
+            let dir = path_exe.rsplit_once('/').map_or("", |(dir, _)| dir);
+            let folders = [Some(dir), Some(self.folder_name.as_str())]
+                .into_iter()
+                .chain([self.conflict_folder_name.as_deref()])
+                .flatten();
+            for folder in folders {
+                if !path_dir_is_safe(folder) {
+                    return invalid("path_exe 所在的資料夾名稱不能含有 ; % \"");
+                }
+            }
+        }
         if self.total_size().is_none() {
             return invalid("檔案總大小溢位");
         }
@@ -277,6 +298,11 @@ fn check_text(s: &str, field: &str, max: usize, may_be_empty: bool) -> Result<()
         return Ok(());
     };
     Err(PayloadError::ManifestInvalid(format!("{field} {why}")))
+}
+
+/// 資料夾路徑含有這些字元時，無法安全地加進 PATH（ADR-0017）。
+pub fn path_dir_is_safe(dir: &str) -> bool {
+    !dir.contains([';', '%', '"'])
 }
 
 /// 安裝資料夾名稱或路徑元件不合格的原因。

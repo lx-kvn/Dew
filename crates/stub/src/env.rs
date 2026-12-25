@@ -283,6 +283,7 @@ pub mod testing {
             folder_name: "TestApp".into(),
             conflict_folder_name: None,
             main_exe: files.first().map(|f| f.0).unwrap_or("app.exe").into(),
+            path_exe: None,
             files: files
                 .iter()
                 .map(|(p, d)| payload::FileEntry {

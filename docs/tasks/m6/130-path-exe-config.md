@@ -1,6 +1,6 @@
 # 130：負載、設定檔和命令列新增 `path_exe`
 
-- 狀態：進行中
+- 狀態：完成（commit 訊息開頭為「feat(builder): 設定加進 PATH 的執行檔」）
 - 危險區：否。不修改 `pe.rs` 和 `read.rs`，也不寫入登錄表
 - 建議模型：Sonnet
 - 審查：Opus

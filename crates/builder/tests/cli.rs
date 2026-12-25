@@ -576,7 +576,7 @@ fn 說明的選項對齊() {
     for (lang, _) in LANGS {
         let out = help_of(lang);
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("    -")).collect();
-        assert_eq!(rows.len(), 17, "{lang}：{out}");
+        assert_eq!(rows.len(), 18, "{lang}：{out}");
         for row in rows {
             // 前 36 個字元是縮排和選項，都是 ASCII，所以位元組數就是欄數。
             let (option, description) = row.split_at_checked(36).expect(row);
@@ -710,4 +710,84 @@ fn 指定的空殼讀不到時說明是_stub() {
     let stderr = text(&o.stderr);
     assert!(stderr.contains("--stub"), "{stderr}");
     assert!(stderr.contains("nope.exe"), "{stderr}");
+}
+
+#[test]
+fn init_path_exe_寫進設定檔和負載() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    fs::create_dir_all(src.join("tools")).unwrap();
+    fs::write(src.join("tools/cli.exe"), b"fake cli").unwrap();
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[
+        &"init",
+        &src,
+        &"-o",
+        &cfg,
+        &"--id",
+        &"com.dewtest.myapp",
+        &"--main",
+        &"myapp.exe",
+        &"--path-exe",
+        &"tools\\cli.exe",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stdout).contains("加入 PATH 的執行檔：tools/cli.exe"),
+        "{}",
+        text(&o.stdout)
+    );
+    let loaded = builder::BuildConfig::load(&cfg).unwrap();
+    assert_eq!(loaded.path_exe.as_deref(), Some("tools/cli.exe"));
+
+    let out = t.0.join("setup.exe");
+    let o = cli(&[
+        &"build",
+        &cfg,
+        &"--version",
+        &"1.0",
+        &"-o",
+        &out,
+        &"--stub",
+        &stub(),
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let p = payload::open(&out).unwrap().expect("要有負載");
+    assert_eq!(p.manifest().path_exe.as_deref(), Some("tools/cli.exe"));
+}
+
+#[test]
+fn init_path_exe_找不到就失敗而且不寫設定檔() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[
+        &"init",
+        &src,
+        &"-o",
+        &cfg,
+        &"--id",
+        &"com.dewtest.myapp",
+        &"--path-exe",
+        &"tools\\cli.exe",
+    ]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stderr).contains("找不到要加入 PATH 的執行檔「tools/cli.exe」"),
+        "{}",
+        text(&o.stderr)
+    );
+    assert!(!cfg.exists());
+}
+
+#[test]
+fn init_沒有給_path_exe_設定檔不含這個欄位() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(!text(&o.stdout).contains("PATH"), "{}", text(&o.stdout));
+    let body = fs::read_to_string(&cfg).unwrap();
+    assert!(!body.contains("path_exe"), "{body}");
 }

@@ -116,6 +116,7 @@ mod tests {
             folder_name: "DewTestApp".into(),
             conflict_folder_name: None,
             main_exe: "App.exe".into(),
+            path_exe: None,
             icon: IconSource::None,
             round_icon: false,
             scope_default: payload::InstallScope::User,

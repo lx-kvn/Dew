@@ -37,6 +37,7 @@ pub fn help(lang: Lang) -> String {
             ("--name <NAME>", texts::H_NAME),
             ("--publisher <NAME>", texts::H_PUBLISHER),
             ("--main <PATH>", texts::H_MAIN),
+            ("--path-exe <PATH>", texts::H_PATH_EXE),
             ("--icon <PNG>", texts::H_ICON),
             ("--round-icon", texts::H_ROUND),
             ("--folder <NAME>", texts::H_FOLDER),

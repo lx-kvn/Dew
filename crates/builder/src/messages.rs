@@ -21,6 +21,7 @@ pub fn build_message(e: &BuildError, lang: Lang) -> String {
             with_reason(with_path(texts::ERR_READ_SOURCE, path), source, lang)
         }
         E::Link { path } => with_path(texts::ERR_LINK, path),
+        E::PathExeNotFound { path } => with_path(texts::ERR_PATH_EXE, path),
         E::ReadIcon { path, source } => with_reason(
             with_path(texts::ERR_READ_ICON, last_part(path)),
             source,
@@ -56,6 +57,8 @@ pub fn config_message(e: &ConfigError, lang: Lang) -> String {
         C::BadId(_) => plain(texts::CFG_ID),
         C::BadFolderName(_) => plain(texts::CFG_FOLDER),
         C::BadConflictFolderName(_) => plain(texts::CFG_CONFLICT),
+        // 這裡顯示完整的相對路徑，打包的人才知道是哪一個資料夾。
+        C::BadPathExe(p) => texts::CFG_PATH_EXE.fill(lang, &[("p", p)]),
         C::BadPath { path, source } => with_reason(with_path(texts::CFG_PATH, path), source, lang),
     }
 }
@@ -87,7 +90,7 @@ pub fn build_details(e: &BuildError, lang: Lang) -> Option<String> {
         | E::WriteOutput { path, source } => Some(format!("{path}: {source}")),
         E::OutputInsideSource { out, .. } => Some(out.clone()),
         E::Payload(payload::PayloadError::Io(e)) => Some(e.to_string()),
-        E::Link { .. } | E::TooLarge => None,
+        E::Link { .. } | E::PathExeNotFound { .. } | E::TooLarge => None,
         E::ExtractIcon(why) | E::RoundIcon(why) | E::StampResources(why) => chinese(why.clone()),
         E::Manifest(e) | E::Payload(e) => chinese(e.to_string()),
     }
@@ -105,7 +108,7 @@ pub fn config_details(e: &ConfigError, lang: Lang) -> Option<String> {
             let path = Path::new(path).display();
             format!("{path}: {why}")
         }),
-        C::NewerFormat(_) | C::BadFormat(_) => None,
+        C::NewerFormat(_) | C::BadFormat(_) | C::BadPathExe(_) => None,
         C::BadId(e) => chinese(e.to_string()),
         C::BadFolderName(why) | C::BadConflictFolderName(why) => chinese(why.clone()),
     }
@@ -229,6 +232,12 @@ mod tests {
                 },
                 format!("無法讀取「stub.exe」。請確認此檔案和「{PRODUCT_NAME}.exe」在同一個資料夾中。"),
             ),
+            (
+                E::PathExeNotFound {
+                    path: "tools/cli.exe".into(),
+                },
+                "來源資料夾中找不到要加入 PATH 的執行檔「tools/cli.exe」。".to_string(),
+            ),
             (E::TooLarge, "來源資料夾中的檔案總大小過大。".to_string()),
             (E::Manifest(P::NotExe), "打包設定不正確。".to_string()),
             (
@@ -289,6 +298,11 @@ mod tests {
             (
                 C::BadConflictFolderName("太長".into()),
                 "設定檔中的備用資料夾名稱不正確。".to_string(),
+            ),
+            (
+                C::BadPathExe("tools/cli.exe".into()),
+                "無法將「tools/cli.exe」所在的資料夾加入 PATH。請選擇 .exe 檔案，並確認資料夾名稱不包含「;」和「%」。"
+                    .to_string(),
             ),
             (
                 C::BadPath {
@@ -391,6 +405,12 @@ mod tests {
             same(E::Payload(P::Io(denied())), Some(os.clone())),
             same(E::Link { path: "l".into() }, None),
             same(E::TooLarge, None),
+            same(
+                E::PathExeNotFound {
+                    path: "tools/cli.exe".into(),
+                },
+                None,
+            ),
             chinese(E::ExtractIcon("甲".into()), "甲"),
             chinese(E::RoundIcon("乙".into()), "乙"),
             chinese(E::StampResources("丙".into()), "丙"),
@@ -451,6 +471,7 @@ mod tests {
             ),
             same(C::NewerFormat(2), None),
             same(C::BadFormat(0), None),
+            same(C::BadPathExe("tools/cli.exe".into()), None),
             chinese(C::BadId(IdError::Empty), IdError::Empty.to_string()),
             chinese(C::BadFolderName("太長".into()), "太長".into()),
             chinese(C::BadConflictFolderName("重複".into()), "重複".into()),

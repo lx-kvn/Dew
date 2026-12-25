@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! dew init  <SOURCE> -o <CONFIG> [--id <ID>] [--name <NAME>] [--publisher <NAME>]
-//!           [--main <PATH>] [--icon <PNG>] [--round-icon] [--folder <NAME>]
+//!           [--main <PATH>] [--path-exe <PATH>] [--icon <PNG>] [--round-icon] [--folder <NAME>]
 //!           [--conflict-folder-name <NAME>] [--scope <user|machine>] [--lock-scope]
 //! dew build <CONFIG> [--source <SOURCE>] [--version <VERSION>] [-o <EXE>] [--stub <EXE>]
 //! ```
@@ -166,6 +166,7 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
     let name_arg = take_opt(&mut a, &["--name"], lang)?;
     let publisher_arg = take_opt(&mut a, &["--publisher"], lang)?;
     let main_arg = take_opt(&mut a, &["--main"], lang)?;
+    let path_exe_arg = take_opt(&mut a, &["--path-exe"], lang)?;
     let icon_arg = take_opt(&mut a, &["--icon"], lang)?;
     let folder_arg = take_opt(&mut a, &["--folder"], lang)?;
     let conflict_folder_arg = take_opt(&mut a, &["--conflict-folder-name"], lang)?;
@@ -197,6 +198,13 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
             None => return Err(failure(texts::NO_EXE, lang, &[])),
         },
     };
+    let path_exe = path_exe_arg.map(|p| p.replace('\\', "/"));
+    if let Some(p) = &path_exe
+        && !scan.files.iter().any(|f| &f.path == p)
+    {
+        let e = BuildError::PathExeNotFound { path: p.clone() };
+        return Err(build_failure(&e, lang));
+    }
     let name = name_arg.unwrap_or_else(|| scan.guess_name(&main));
     let publisher = publisher_arg.unwrap_or_default();
 
@@ -235,6 +243,7 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
         folder_name,
         conflict_folder_name: conflict_folder_arg,
         main_exe: main,
+        path_exe,
         icon,
         round_icon,
         scope_default,
@@ -267,6 +276,9 @@ fn print_saved(config: &BuildConfig, config_path: &Path, lang: Lang) {
         field(texts::K_CONFLICT, name);
     }
     field(texts::K_MAIN, &config.main_exe);
+    if let Some(path_exe) = &config.path_exe {
+        field(texts::K_PATH_EXE, path_exe);
+    }
     let scope = match (config.scope_default, config.scope_locked) {
         (InstallScope::User, false) => texts::V_USER,
         (InstallScope::User, true) => texts::V_USER_LOCKED,
