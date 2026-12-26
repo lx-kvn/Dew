@@ -24,6 +24,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.93
         with:
           components: rustfmt, clippy
+      # 只保存相依套件的編譯結果，本專案的程式每次都重新編譯。
+      # 只有 main 可以寫入快取，其他分支和 pull request 只能讀取。
+      # 發布流程不使用快取，原因寫在任務單 148。
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ". -> target"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --check
       - run: pwsh -File scripts/licenses.ps1 -Check
       - run: cargo clippy --all-targets --locked -- -D warnings
