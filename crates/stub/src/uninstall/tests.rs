@@ -953,3 +953,86 @@ fn 桌面捷徑算本體() {
     };
     assert_eq!((count(&body), count(&entry)), (1, 0));
 }
+
+/// 重寫安裝檔之後安裝，確認「開始」功能表的捷徑指向主程式。
+#[track_caller]
+fn put_desktop(s: &mut Setup, version: &str, enabled: bool) {
+    s.version = version.into();
+    s.desktop_shortcut = enabled;
+    s.rebuild();
+    let report = s.plain().unwrap();
+    assert!(report.shortcut.starts_with(&s.env().start_menu_dir));
+    assert_eq!(
+        crate::ops::shortcut::link_target(&report.shortcut).unwrap(),
+        s.dir.join("app.exe")
+    );
+}
+
+/// 把安裝檔寫回 `Setup::new` 的內容，再確認環境和安裝前一樣。快照包含安裝檔本身。
+#[track_caller]
+fn assert_gone_restored(s: &mut Setup, before: &Look) {
+    s.version = "1.2.3".into();
+    s.desktop_shortcut = false;
+    s.app_name = None;
+    s.rebuild();
+    assert_gone(s, before);
+}
+
+/// 還沒安裝的 `Setup`，桌面資料夾已經建立。
+fn with_desktop() -> (Setup, PathBuf) {
+    let s = Setup::new();
+    let desktop = s.env().desktop_dir.clone().unwrap();
+    fs::create_dir_all(&desktop).unwrap();
+    (s, desktop)
+}
+
+#[test]
+fn 安裝時建立的桌面捷徑_解除安裝後不在() {
+    let (mut s, desktop) = with_desktop();
+    let before = look(&s);
+    put_desktop(&mut s, "1.0.0", true);
+    assert!(desktop.join("測試程式.lnk").is_file());
+    go(&s).unwrap();
+    assert!(!desktop.join("測試程式.lnk").exists());
+    assert_gone_restored(&mut s, &before);
+}
+
+#[test]
+fn 安裝前就有的同名檔案_解除安裝後仍然在() {
+    let (mut s, desktop) = with_desktop();
+    fs::write(desktop.join("測試程式.lnk"), b"mine").unwrap();
+    let before = look(&s);
+    put_desktop(&mut s, "1.0.0", true);
+    go(&s).unwrap();
+    assert_eq!(fs::read(desktop.join("測試程式.lnk")).unwrap(), b"mine");
+    assert_gone_restored(&mut s, &before);
+}
+
+#[test]
+fn 沒有桌面時安裝的程式_解除安裝成功() {
+    for none in [false, true] {
+        let mut s = Setup::new();
+        if none {
+            s.t.env.desktop_dir = None;
+        }
+        let before = look(&s);
+        put_desktop(&mut s, "1.0.0", true);
+        go(&s).unwrap();
+        assert_gone_restored(&mut s, &before);
+    }
+}
+
+#[test]
+fn 連續更新三次之後解除安裝_桌面沒有檔案() {
+    let (mut s, desktop) = with_desktop();
+    let before = look(&s);
+    put_desktop(&mut s, "1.0.0", true);
+    put_desktop(&mut s, "1.1.0", false);
+    put_desktop(&mut s, "1.2.0", true);
+    s.app_name = Some("Haze".into());
+    put_desktop(&mut s, "1.3.0", true);
+    assert!(desktop.join("Haze.lnk").is_file());
+    go(&s).unwrap();
+    assert_eq!(fs::read_dir(&desktop).unwrap().count(), 0);
+    assert_gone_restored(&mut s, &before);
+}

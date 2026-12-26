@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use payload::Manifest;
 
-use super::{Ctx, InstallError, relative_path, step};
+use super::{Ctx, InstallError, Prior, relative_path, step};
 use crate::journal;
 use crate::ops::files;
 use crate::ops::path_env::{self, Added};
@@ -30,6 +30,14 @@ fn wanted(install_dir: &Path, manifest: &Manifest, log: &mut dyn FnMut(&str)) ->
     Some(dir)
 }
 
+/// 這次是否以相同版本重新安裝。重新安裝等同修復，使用者移除過的項目會再次加入。
+/// 全新安裝時是 `false`。桌面捷徑使用同一個判斷。
+pub(super) fn is_reinstall(prior: Option<&Prior>, manifest: &Manifest) -> bool {
+    prior.and_then(|p| p.runs.last()).is_some_and(|r| {
+        version::compare(&manifest.app_version, &r.begin.app_version) == VersionOrder::Same
+    })
+}
+
 /// 依照新舊版的設定修改 PATH。先記日誌再修改。
 ///
 /// 不論是否修改了 PATH，結束前都經過停靠點 `after_path`。
@@ -46,10 +54,7 @@ fn change(ctx: &mut Ctx, rec: &mut Recorder, manifest: &Manifest) -> Result<(), 
     let prior = ctx.prior;
     let owned = prior.and_then(|p| journal::owned_path_entry(&p.runs));
     let wanted = wanted(ctx.install_dir, manifest, &mut *ctx.log);
-    // 重新安裝等同修復，使用者移除過的項目會再次加入。
-    let reinstall = prior.and_then(|p| p.runs.last()).is_some_and(|r| {
-        version::compare(&manifest.app_version, &r.begin.app_version) == VersionOrder::Same
-    });
+    let reinstall = is_reinstall(prior, manifest);
     let (root, key) = ctx.roots.path_location();
     let fail = |e: io::Error| step("修改 PATH")(e);
 

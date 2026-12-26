@@ -259,10 +259,11 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 |---|---|---|---|---|---|
 | [149](m7/149-desktop-shortcut-config.md) | 負載、設定檔和命令列新增 `desktop_shortcut` | 否 | DeepSeek | Opus | 完成 |
 | [150](m7/150-desktop-shortcut-journal.md) | 桌面的位置、兩種日誌項目、允許的根和還原 | 是 | Sonnet | Opus 逐行審查 | 完成 |
-| [151](m7/151-desktop-shortcut-install.md) | 安裝和更新時處理桌面捷徑 | 是 | Sonnet | Opus 逐行審查 | 進行中 |
-| [152](m7/152-packager-desktop-switch.md) | 打包工具的「建立桌面捷徑」開關 | 否 | DeepSeek | Opus，畫面由使用者確認 | 待做 |
+| [151](m7/151-desktop-shortcut-install.md) | 安裝和更新時處理桌面捷徑 | 是 | Sonnet | Opus 逐行審查 | 完成 |
+| [152](m7/152-packager-desktop-switch.md) | 打包工具的「建立桌面捷徑」開關 | 否 | DeepSeek | Opus，畫面由使用者確認 | 進行中 |
+| [153](m7/153-desktop-shortcut-test.md) | 虛擬機測試、畫面確認和 README | 否 | Opus | 畫面由使用者確認 | 待做 |
 
-依賴關係是 149 → 150 → 151。149 → 152。153（測試和 README）還沒有撰寫。
+依賴關係是 149 → 150 → 151。149 → 152。153 依賴 151 和 152。
 
 ### M7 第二項：無訊息安裝（0.2.0）
 
