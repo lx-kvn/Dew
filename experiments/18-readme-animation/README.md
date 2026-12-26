@@ -55,4 +55,4 @@ python -X utf8 post.py zh-light.raw lossless.webp light 50 1100 1 webp 100
 
 ## 沒有驗證的部分
 
-- 還沒有在 GitHub 的頁面和手機的瀏覽器確認 WebP 會自動播放。
+- 使用者已在 2026-12-26 確認 GitHub 頁面上的動畫正常。還沒有在手機的瀏覽器確認。
