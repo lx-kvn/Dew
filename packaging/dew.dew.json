@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "readable_id": "io.github.lx-kvn.dew",
+  "name": "Dew",
+  "publisher": "lx-kvn",
+  "folder_name": "Dew",
+  "main_exe": "Dew.exe",
+  "path_exe": "bin/dew.exe",
+  "icon": {
+    "kind": "png",
+    "path": "../docs/images/dew-icon.png"
+  },
+  "round_icon": true,
+  "source": "../dist"
+}
