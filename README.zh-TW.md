@@ -71,7 +71,7 @@ Dew 可以將 Windows 應用程式打包成單一安裝檔。安裝時，只要�
 
 1. 從 [Releases](https://github.com/lx-kvn/Dew/releases) 下載 ZIP 檔並解壓縮。
 2. 開啟 `Dew.exe`，將 App 所在的資料夾拖曳到視窗中。
-3. 確認資料，然後按一下「製作安裝檔」。
+3. 填寫可讀 ID，例如 `com.example.myapp`。確認其他資料，然後按一下「製作安裝檔」。
 
 Dew 需要 64 位元的 Windows。目前已經在 Windows 11 測試，還沒有在 Windows 10 測試。
 

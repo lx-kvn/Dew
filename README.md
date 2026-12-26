@@ -71,7 +71,7 @@ Dew packages a Windows app into a single setup file. To install the app, people 
 
 1. Download the ZIP file from [Releases](https://github.com/lx-kvn/Dew/releases) and extract it.
 2. Open `Dew.exe`, then drag in the folder that contains your app.
-3. Check the details and select **Create Installer**.
+3. Enter an app ID such as `com.example.myapp`, check the other details, and select **Create Installer**.
 
 Dew needs 64-bit Windows. It has been tested on Windows 11. It has not been tested on Windows 10.
 
