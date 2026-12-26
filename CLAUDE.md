@@ -112,6 +112,7 @@ cargo test --locked
   cargo test --locked -p stub -- --test-threads=1
   ```
 
+- 新增、移除或更新相依套件之後，執行 `pwsh -File scripts/licenses.ps1`，重新產生 `THIRD-PARTY-LICENSES.txt`。CI 會用 `-Check` 確認內容一致。
 - 只跑一個測試時，寫出套件和測試名稱的一部分，例如 `cargo test --locked -p stub -- grace_tests::開啟按鈕`。測試名稱多半是中文。
 - 安裝畫面的截圖用 `cargo run --release --example ui_shots -p stub -- <輸出資料夾>` 產生，淺色和深色各一張。輸出資料夾放在 `../實驗/` 底下。
 - 不要為了讓檢查過關而加 `#[allow(...)]`；真的需要的話，旁邊寫為什麼。

@@ -1,6 +1,6 @@
 # 142：第三方套件的授權聲明
 
-- 狀態：待做
+- 狀態：完成（和這張單的狀態更新是同一個 commit）
 - 危險區：否
 - 建議模型：Sonnet
 - 審查：Opus
@@ -20,7 +20,7 @@
    - 每個套件讀取 `LICENSE-MIT`，比對檔名時不分大小寫。沒有這個檔案時，腳本以錯誤結束並寫出套件名稱。
    - 條款全文完全相同的套件合併成一節，節首依名稱排序列出「名稱 版本」。各節依第一個套件的名稱排序。
    - `liblzma-sys` 另外加上一節 `XZ Utils (liblzma)`，內容是套件中 `xz/COPYING.0BSD` 的全文。
-   - 最後加上一節 `Rust standard library`，內容是 Rust 工具鏈 `share/doc/rust/licenses/MIT.txt` 的全文，並加上一行 `Copyright (c) The Rust Project Contributors`。工具鏈的位置從 `rustc --print sysroot` 取得。
+   - 最後加上一節 `Rust standard library`，內容是 Rust 工具鏈 `share/doc/rust/licenses/MIT.txt` 的全文。這個檔案是範本，所以要把其中的 `Copyright (c) <year> <copyright holders>` 換成 `Copyright (c) The Rust Project Contributors`。範本裡這一行不是剛好出現一次時，腳本以錯誤結束。標準函式庫內含的其他套件不逐一列出。工具鏈的位置從 `rustc --print sysroot` 取得。
    - 檔案開頭以英文說明，Dew 和以 Dew 製作的安裝檔含有下列軟體。
    - 輸出使用 UTF-8（沒有 BOM）和 LF 換行。連續執行兩次的結果必須完全相同。
    - 指定 `-Check` 時不寫入檔案。產生的內容和現有檔案不同時，以錯誤結束。比較前先把 CRLF 換成 LF。

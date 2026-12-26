@@ -713,3 +713,79 @@ fn 打包時範圍寫進清單() {
     assert_eq!(opened.manifest().scope_default, InstallScope::Machine);
     assert!(opened.manifest().scope_locked);
 }
+
+// ---- 授權聲明的資源（任務單 142）----
+
+use windows::Win32::System::LibraryLoader::{
+    BeginUpdateResourceW, EndUpdateResourceW, LoadResource, LockResource, SizeofResource,
+    UpdateResourceW,
+};
+
+/// 讀 exe 裡的 `RT_RCDATA` 編號 1；沒有就回 `None`。
+fn rcdata(exe: &Path) -> Option<Vec<u8>> {
+    let path = HSTRING::from(exe.as_os_str());
+    // SAFETY: 只當資料檔載入。資源的指標和長度都由系統回報，內容在 FreeLibrary 之前複製出來。
+    unsafe {
+        let module = LoadLibraryExW(
+            &path,
+            None,
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+        )
+        .unwrap();
+        // 10 = RT_RCDATA，1 是資源編號（整數資源的寫法）。
+        let found = FindResourceW(
+            Some(module),
+            PCWSTR(std::ptr::without_provenance(1)),
+            PCWSTR(std::ptr::without_provenance(10)),
+        );
+        let data = (!found.is_invalid()).then(|| {
+            let size = SizeofResource(Some(module), found) as usize;
+            let loaded = LoadResource(Some(module), found).unwrap();
+            let p = LockResource(loaded).cast::<u8>();
+            std::slice::from_raw_parts(p, size).to_vec()
+        });
+        let _ = FreeLibrary(module);
+        data
+    }
+}
+
+#[test]
+fn 寫入圖示和版本時保留其他資源() {
+    let t = TempDir::new();
+    let exe = t.0.join("stub.exe");
+    fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+    let text = "第三方授權聲明\n".repeat(500).into_bytes();
+
+    let path = HSTRING::from(exe.as_os_str());
+    // SAFETY: path 和 text 都活到呼叫結束。型別和編號是整數資源的寫法。
+    unsafe {
+        let h = BeginUpdateResourceW(&path, false).unwrap();
+        UpdateResourceW(
+            h,
+            PCWSTR(std::ptr::without_provenance(10)),
+            PCWSTR(std::ptr::without_provenance(1)),
+            0,
+            Some(text.as_ptr().cast()),
+            text.len() as u32,
+        )
+        .unwrap();
+        EndUpdateResourceW(h, false).unwrap();
+    }
+    assert_eq!(rcdata(&exe).as_deref(), Some(text.as_slice()));
+
+    let info = res::ExeInfo {
+        description: "DewTest".into(),
+        product_name: "DewTest".into(),
+        version: "1.0".into(),
+        publisher: "Test".into(),
+        copyright: String::new(),
+    };
+    res::stamp(&exe, &info, Some(&png_with_alpha(64, 64))).unwrap();
+
+    assert!(has_group_icon(&exe), "圖示有寫進去");
+    assert_eq!(
+        version_string(&exe, "ProductName").as_deref(),
+        Some("DewTest")
+    );
+    assert_eq!(rcdata(&exe), Some(text));
+}
