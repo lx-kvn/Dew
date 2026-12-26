@@ -1,4 +1,4 @@
-//! 把 `assets/dew.ico` 放進 `Dew.exe` 的資源。
+//! 把 `assets/dew.ico` 和版本資訊放進 `Dew.exe` 的資源。
 //!
 //! MSVC 的 `link.exe` 直接吃 `.res` 檔，格式很簡單，所以自己寫，不用多一個相依套件，
 //! 也不用找 `rc.exe`。換圖示只要換掉 `dew.ico`。
@@ -7,15 +7,21 @@ use std::path::PathBuf;
 
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_VERSION: u16 = 16;
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/dew.ico");
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
     let ico = std::fs::read("assets/dew.ico").expect("讀不到 assets/dew.ico");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("沒有 OUT_DIR")).join("dew.res");
-    std::fs::write(&out, res(&ico)).expect("寫不出 dew.res");
+    let version = std::env::var("CARGO_PKG_VERSION").expect("沒有 CARGO_PKG_VERSION");
+    let mut data = res(&ico);
+    entry(&mut data, RT_VERSION, 1, &version_info(&version));
+    std::fs::write(&out, data).expect("寫不出 dew.res");
     println!("cargo:rustc-link-arg-bins={}", out.display());
 }
 
@@ -54,5 +60,98 @@ fn entry(out: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
     out.extend(data);
     while !out.len().is_multiple_of(4) {
         out.push(0);
+    }
+}
+
+/// `RT_VERSION` 的內容。版面和 `crates/builder/src/res.rs` 相同，兩個建置腳本和程式庫不共用程式碼。
+fn version_info(version: &str) -> Vec<u8> {
+    // 數字版本只取主版本、次版本和修訂號，第四段固定是 0。
+    let core = version.split(['-', '+']).next().unwrap_or_default();
+    let mut n = core
+        .split('.')
+        .map(|x| x.parse::<u16>().expect("版本號的每一段要是 0 到 65535"));
+    let mut next = || u32::from(n.next().expect("版本號要有三段"));
+    let ms = (next() << 16) | next();
+    let ls = next() << 16;
+    // VS_FIXEDFILEINFO 依序是簽名、結構版本、檔案版本、產品版本、旗標遮罩、旗標、
+    // VOS_NT_WINDOWS32、VFT_APP，其餘是 0。
+    let fixed: Vec<u8> = [
+        0xFEEF04BDu32,
+        0x0001_0000,
+        ms,
+        ls,
+        ms,
+        ls,
+        0x3F,
+        0,
+        0x0004_0004,
+        1,
+        0,
+        0,
+        0,
+    ]
+    .iter()
+    .flat_map(|x| x.to_le_bytes())
+    .collect();
+
+    let strings = [
+        string("FileDescription", "Dew"),
+        string("FileVersion", version),
+        string("LegalCopyright", "Copyright (c) 2026 lx-kvn"),
+        string("OriginalFilename", "Dew.exe"),
+        string("ProductName", "Dew"),
+        string("ProductVersion", version),
+    ];
+    // 000004B0 代表語言中立和 Unicode。
+    let table = block("000004B0", &[], 0, true, &strings);
+    let sfi = block("StringFileInfo", &[], 0, true, &[table]);
+    let translation: Vec<u8> = [0u16, 0x04B0]
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
+    let var = block("Translation", &translation, 4, false, &[]);
+    let vfi = block("VarFileInfo", &[], 0, true, &[var]);
+    block(
+        "VS_VERSION_INFO",
+        &fixed,
+        fixed.len() as u16,
+        false,
+        &[sfi, vfi],
+    )
+}
+
+/// 版本資訊裡的一個區塊，依序是長度、值的長度、型別、名稱、值和子區塊。
+fn block(key: &str, value: &[u8], value_len: u16, text: bool, children: &[Vec<u8>]) -> Vec<u8> {
+    let mut v = vec![0u8; 6];
+    v.extend(utf16z(key));
+    pad4(&mut v);
+    v.extend(value);
+    for c in children {
+        pad4(&mut v);
+        v.extend(c);
+    }
+    let len = v.len() as u16;
+    v[0..2].copy_from_slice(&len.to_le_bytes());
+    v[2..4].copy_from_slice(&value_len.to_le_bytes());
+    v[4..6].copy_from_slice(&u16::from(text).to_le_bytes());
+    v
+}
+
+/// 一個字串區塊。值的長度以 UTF-16 字元計算，包含結尾的 0。
+fn string(key: &str, value: &str) -> Vec<u8> {
+    let w = utf16z(value);
+    block(key, &w, (w.len() / 2) as u16, true, &[])
+}
+
+fn utf16z(s: &str) -> Vec<u8> {
+    s.encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+fn pad4(v: &mut Vec<u8>) {
+    while !v.len().is_multiple_of(4) {
+        v.push(0);
     }
 }

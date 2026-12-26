@@ -1,6 +1,8 @@
 [package]
 name = "packager"
-version = "0.0.0"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -37,3 +39,8 @@ features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+# `tests/version.rs` 讀取版本資源。
+[dev-dependencies.windows]
+version = "0.62"
+features = ["Win32_Storage_FileSystem"]
