@@ -97,6 +97,8 @@ pub struct Form {
     path_exe: Option<String>,
     /// `path_exe` 是空的，或是掃描結果中的執行檔。
     path_ok: bool,
+    /// 安裝時要不要建立桌面捷徑（ADR-0020）。這張單還不顯示在畫面上。
+    desktop_shortcut: bool,
     pub icon: IconSource,
     pub round_icon: bool,
     /// 預設的安裝範圍（ADR-0015）。
@@ -148,6 +150,7 @@ impl Form {
             main_ok,
             path_exe,
             path_ok,
+            desktop_shortcut: config.is_some_and(|c| c.desktop_shortcut),
             icon: config.map_or(IconSource::FromMainExe, |c| c.icon.clone()),
             round_icon: config.is_some_and(|c| c.round_icon),
             scope_default: config.map_or(InstallScope::User, |c| c.scope_default),
@@ -303,6 +306,7 @@ impl Form {
             conflict_folder_name: conflict,
             main_exe: self.main.clone(),
             path_exe: self.path_exe.clone(),
+            desktop_shortcut: self.desktop_shortcut,
             icon: self.icon.clone(),
             round_icon: self.round_icon,
             scope_default: self.scope_default,
@@ -391,6 +395,7 @@ mod tests {
             conflict_folder_name: None,
             main_exe: "Haze.exe".into(),
             path_exe: None,
+            desktop_shortcut: false,
             icon: IconSource::None,
             round_icon: true,
             scope_default: InstallScope::User,
@@ -843,6 +848,20 @@ mod tests {
         let mut f = ready_form();
         f.set_conflict(&"a".repeat(256));
         assert_eq!(f.conflict_error(), Some(ConflictError::TooLong));
+    }
+
+    #[test]
+    fn 讀設定檔再存回保留桌面捷徑的設定() {
+        let mut cfg = config("com.lai.haze");
+        cfg.desktop_shortcut = true;
+        let mut f = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+        f.version = "1.0".into();
+        assert!(f.build_config().unwrap().0.desktop_shortcut);
+
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        f.version = "1.0".into();
+        f.id.user_edit("com.lai.haze");
+        assert!(!f.build_config().unwrap().0.desktop_shortcut);
     }
 
     #[test]

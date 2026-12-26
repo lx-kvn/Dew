@@ -257,11 +257,12 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 
 | 單 | 做什麼 | 危險區 | 建議模型 | 審查 | 狀態 |
 |---|---|---|---|---|---|
-| [149](m7/149-desktop-shortcut-config.md) | 負載、設定檔和命令列新增 `desktop_shortcut` | 否 | DeepSeek | Opus | 待做 |
-| [150](m7/150-desktop-shortcut-journal.md) | 桌面的位置、兩種日誌項目、允許的根和還原 | 是 | Sonnet | Opus 逐行審查 | 待做 |
+| [149](m7/149-desktop-shortcut-config.md) | 負載、設定檔和命令列新增 `desktop_shortcut` | 否 | DeepSeek | Opus | 完成 |
+| [150](m7/150-desktop-shortcut-journal.md) | 桌面的位置、兩種日誌項目、允許的根和還原 | 是 | Sonnet | Opus 逐行審查 | 進行中 |
 | [151](m7/151-desktop-shortcut-install.md) | 安裝和更新時處理桌面捷徑 | 是 | Sonnet | Opus 逐行審查 | 待做 |
+| [152](m7/152-packager-desktop-switch.md) | 打包工具的「建立桌面捷徑」開關 | 否 | DeepSeek | Opus，畫面由使用者確認 | 待做 |
 
-依賴關係是 149 → 150 → 151。152（打包工具的開關）和 153（測試和 README）還沒有撰寫。
+依賴關係是 149 → 150 → 151。149 → 152。153（測試和 README）還沒有撰寫。
 
 ## 全部單子共用的規定
 

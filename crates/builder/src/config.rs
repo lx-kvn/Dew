@@ -91,6 +91,8 @@ pub struct BuildConfig {
     pub main_exe: String,
     /// 要加進 PATH 的執行檔，格式和 `main_exe` 相同。`None` 代表不加進 PATH（ADR-0017）。
     pub path_exe: Option<String>,
+    /// 安裝時要不要建立桌面捷徑（ADR-0020）。
+    pub desktop_shortcut: bool,
     pub icon: IconSource,
     /// 圖示要不要套 G3 圓角（任務單 035）。
     pub round_icon: bool,
@@ -131,6 +133,8 @@ struct FileRepr {
     main_exe: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     path_exe: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    desktop_shortcut: bool,
     icon: IconRepr,
     #[serde(default)]
     round_icon: bool,
@@ -186,6 +190,7 @@ impl BuildConfig {
             conflict_folder_name: repr.conflict_folder_name,
             main_exe: repr.main_exe,
             path_exe: repr.path_exe,
+            desktop_shortcut: repr.desktop_shortcut,
             icon,
             round_icon: repr.round_icon,
             scope_default: repr.scope_default,
@@ -254,6 +259,7 @@ impl BuildConfig {
             conflict_folder_name: self.conflict_folder_name.clone(),
             main_exe: self.main_exe.clone(),
             path_exe: self.path_exe.clone(),
+            desktop_shortcut: self.desktop_shortcut,
             icon,
             round_icon: self.round_icon,
             scope_default: self.scope_default,
@@ -297,6 +303,7 @@ impl BuildConfig {
             conflict_folder_name: self.conflict_folder_name.clone(),
             main_exe: self.main_exe.clone(),
             path_exe: self.path_exe.clone(),
+            desktop_shortcut: self.desktop_shortcut,
             icon: self.icon.clone(),
             round_icon: self.round_icon,
             scope_default: self.scope_default,

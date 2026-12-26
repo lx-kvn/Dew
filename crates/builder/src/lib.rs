@@ -66,6 +66,8 @@ pub struct Plan {
     pub main_exe: String,
     /// 要加進 PATH 的執行檔，格式和 `main_exe` 相同。`None` 代表不加進 PATH（ADR-0017）。
     pub path_exe: Option<String>,
+    /// 安裝時要不要建立桌面捷徑（ADR-0020）。
+    pub desktop_shortcut: bool,
     pub icon: IconSource,
     /// 圖示要不要切成 Apple 範本的 G3 圓角（任務單 035）。沒有圖示時不管它。
     pub round_icon: bool,
@@ -182,6 +184,7 @@ pub fn build(
         conflict_folder_name: plan.conflict_folder_name.clone(),
         main_exe: plan.main_exe.clone(),
         path_exe: plan.path_exe.clone(),
+        desktop_shortcut: plan.desktop_shortcut,
         files: entries,
         icon_png,
         scope_default: plan.scope_default,

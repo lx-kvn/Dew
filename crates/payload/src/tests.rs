@@ -43,6 +43,7 @@ fn manifest_for(files: &[(&str, &[u8])]) -> Manifest {
         conflict_folder_name: None,
         main_exe: files.first().map(|f| f.0).unwrap_or("app.exe").into(),
         path_exe: None,
+        desktop_shortcut: false,
         files: files
             .iter()
             .map(|(p, d)| FileEntry {
@@ -1261,4 +1262,36 @@ fn 可以加進_path_的資料夾() {
     for bad in ["a;b", "100%", "a\"b"] {
         assert!(!path_dir_is_safe(bad), "{bad:?}");
     }
+}
+
+// ---------- 桌面捷徑（任務單 149） ----------
+
+#[test]
+fn desktop_shortcut_寫得出也讀得回() {
+    let files = sample_files();
+    let mut m = manifest_for(&files);
+    m.desktop_shortcut = true;
+    for opts in [xz_fast(), plain()] {
+        let bytes = build_manifest(&m, &files, &opts);
+        let (got, _) = read_all(&bytes).unwrap().unwrap();
+        assert_eq!(got, m);
+    }
+}
+
+#[test]
+fn desktop_shortcut_省略時是_false_而且_json_不含這個欄位() {
+    let m = manifest_for(&[("app.exe", b"")]);
+    assert!(!m.desktop_shortcut);
+    let json = serde_json::to_string(&m).unwrap();
+    assert!(!json.contains("desktop_shortcut"), "{json}");
+    let parsed: Manifest = serde_json::from_str(&json).unwrap();
+    assert!(!parsed.desktop_shortcut);
+}
+
+#[test]
+fn desktop_shortcut_不是布林值就讀取失敗() {
+    let mut v = serde_json::to_value(manifest_for(&[("app.exe", b"")])).unwrap();
+    v["desktop_shortcut"] = serde_json::json!("yes");
+    let r = serde_json::from_value::<Manifest>(v);
+    assert!(r.is_err(), "{r:?}");
 }

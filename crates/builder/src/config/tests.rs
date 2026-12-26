@@ -34,6 +34,7 @@ fn sample(root: &Path) -> BuildConfig {
         conflict_folder_name: None,
         main_exe: "Haze.exe".into(),
         path_exe: None,
+        desktop_shortcut: false,
         icon: IconSource::Png(root.join("assets").join("icon.png")),
         round_icon: true,
         scope_default: InstallScope::User,
@@ -584,4 +585,42 @@ fn 沒有_path_exe_時資料夾名稱可以含有分號和百分號() {
     c.save(&file).unwrap();
     assert_eq!(BuildConfig::load(&file).unwrap(), c);
     c.to_plan("1.0").unwrap();
+}
+
+#[test]
+fn desktop_shortcut_存檔再讀回不變() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    let mut c = sample(&root);
+    c.desktop_shortcut = true;
+    c.save(&file).unwrap();
+    let loaded = BuildConfig::load(&file).unwrap();
+    assert!(loaded.desktop_shortcut);
+    assert_eq!(loaded, c);
+    assert!(c.to_plan("1.0").unwrap().desktop_shortcut);
+}
+
+#[test]
+fn 舊的設定檔讀成不建立桌面捷徑() {
+    let t = TempDir::new();
+    let file = t.0.join("Haze.dew.json");
+    fs::write(
+        &file,
+        "{\"format\":1,\"readable_id\":\"com.lai.haze\",\"name\":\"Haze\",\
+         \"folder_name\":\"Haze\",\"main_exe\":\"Haze.exe\",\
+         \"icon\":{\"kind\":\"none\"},\"source\":\"dist/haze-0.2.0\"}",
+    )
+    .unwrap();
+    assert!(!BuildConfig::load(&file).unwrap().desktop_shortcut);
+}
+
+#[test]
+fn 沒有_desktop_shortcut_時設定檔不含這個欄位() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    sample(&root).save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("desktop_shortcut"), "{text}");
 }

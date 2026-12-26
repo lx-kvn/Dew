@@ -296,6 +296,7 @@ pub mod testing {
             conflict_folder_name: None,
             main_exe: files.first().map(|f| f.0).unwrap_or("app.exe").into(),
             path_exe: None,
+            desktop_shortcut: false,
             files: files
                 .iter()
                 .map(|(p, d)| payload::FileEntry {

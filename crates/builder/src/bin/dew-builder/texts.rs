@@ -157,6 +157,12 @@ ui::texts! {
         en: "Executable added to PATH",
         ja: "PATH に追加する実行ファイル",
     }
+    K_DESKTOP {
+        tw: "桌面捷徑",
+        cn: "桌面快捷方式",
+        en: "Desktop shortcut",
+        ja: "デスクトップのショートカット",
+    }
     K_SCOPE {
         tw: "安裝範圍",
         cn: "安装范围",
@@ -348,6 +354,12 @@ ui::texts! {
         cn: "将此可执行文件所在的文件夹添加到 PATH。使用相对于源文件夹的路径指定",
         en: "Add the folder containing this executable to PATH. Specify a path relative to the source folder",
         ja: "この実行ファイルがあるフォルダーを PATH に追加。ソースフォルダーからの相対パスで指定",
+    }
+    H_DESKTOP {
+        tw: "安裝時建立桌面捷徑",
+        cn: "安装时创建桌面快捷方式",
+        en: "Create a desktop shortcut during installation",
+        ja: "インストール時にデスクトップのショートカットを作成",
     }
     H_ICON {
         tw: "PNG 格式的圖示。未指定時使用主程式圖示",

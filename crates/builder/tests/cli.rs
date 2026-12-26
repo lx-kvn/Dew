@@ -251,6 +251,7 @@ fn help_印用法並成功() {
     let out = text(&o.stdout);
     assert!(out.contains("dew init"), "{out}");
     assert!(!out.contains("dew-builder"), "{out}");
+    assert!(out.contains("--desktop-shortcut"), "{out}");
 }
 
 // 這個測試假設編譯時沒有設定 `DEW_STUB`，也就是命令列沒有內嵌空殼。
@@ -576,7 +577,7 @@ fn 說明的選項對齊() {
     for (lang, _) in LANGS {
         let out = help_of(lang);
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("    -")).collect();
-        assert_eq!(rows.len(), 18, "{lang}：{out}");
+        assert_eq!(rows.len(), 19, "{lang}：{out}");
         for row in rows {
             // 前 36 個字元是縮排和選項，都是 ASCII，所以位元組數就是欄數。
             let (option, description) = row.split_at_checked(36).expect(row);
@@ -790,4 +791,54 @@ fn init_沒有給_path_exe_設定檔不含這個欄位() {
     assert!(!text(&o.stdout).contains("PATH"), "{}", text(&o.stdout));
     let body = fs::read_to_string(&cfg).unwrap();
     assert!(!body.contains("path_exe"), "{body}");
+}
+
+#[test]
+fn init_desktop_shortcut_寫進設定檔和負載() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[
+        &"init",
+        &src,
+        &"-o",
+        &cfg,
+        &"--id",
+        &"com.dewtest.myapp",
+        &"--desktop-shortcut",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let out = text(&o.stdout);
+    assert!(out.contains("桌面捷徑：開啟"), "{out}");
+    let body = fs::read_to_string(&cfg).unwrap();
+    assert!(body.contains("\"desktop_shortcut\": true"), "{body}");
+    let loaded = builder::BuildConfig::load(&cfg).unwrap();
+    assert!(loaded.desktop_shortcut);
+
+    let out_path = t.0.join("setup.exe");
+    let o = cli(&[
+        &"build",
+        &cfg,
+        &"--version",
+        &"1.0",
+        &"-o",
+        &out_path,
+        &"--stub",
+        &stub(),
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let p = payload::open(&out_path).unwrap().expect("要有負載");
+    assert!(p.manifest().desktop_shortcut);
+}
+
+#[test]
+fn init_沒有給_desktop_shortcut_設定檔和輸出都不含它() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(!text(&o.stdout).contains("桌面捷徑"), "{}", text(&o.stdout));
+    let body = fs::read_to_string(&cfg).unwrap();
+    assert!(!body.contains("desktop_shortcut"), "{body}");
 }

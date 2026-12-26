@@ -1,6 +1,6 @@
 # 150：桌面的位置、兩種日誌項目、允許的根和還原
 
-- 狀態：待做
+- 狀態：進行中
 - 危險區：是。`journal/`、`roots.rs`、`undo.rs`、`uninstall.rs` 和 `ops/`
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查

@@ -1,6 +1,6 @@
 # 149：負載、設定檔和命令列新增 `desktop_shortcut`
 
-- 狀態：待做
+- 狀態：完成（`feat(builder): 設定檔和命令列新增 `desktop_shortcut``）
 - 危險區：否。不修改 `pe.rs` 和 `read.rs`，也不建立捷徑
 - 建議模型：DeepSeek
 - 審查：Opus

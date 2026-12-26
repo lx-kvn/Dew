@@ -3,8 +3,9 @@
 //!
 //! ```text
 //! dew init  <SOURCE> -o <CONFIG> [--id <ID>] [--name <NAME>] [--publisher <NAME>]
-//!           [--main <PATH>] [--path-exe <PATH>] [--icon <PNG>] [--round-icon] [--folder <NAME>]
-//!           [--conflict-folder-name <NAME>] [--scope <user|machine>] [--lock-scope]
+//!           [--main <PATH>] [--path-exe <PATH>] [--desktop-shortcut] [--icon <PNG>] [--round-icon]
+//!           [--folder <NAME>] [--conflict-folder-name <NAME>] [--scope <user|machine>]
+//!           [--lock-scope]
 //! dew build <CONFIG> [--source <SOURCE>] [--version <VERSION>] [-o <EXE>] [--stub <EXE>]
 //! ```
 //!
@@ -167,6 +168,7 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
     let publisher_arg = take_opt(&mut a, &["--publisher"], lang)?;
     let main_arg = take_opt(&mut a, &["--main"], lang)?;
     let path_exe_arg = take_opt(&mut a, &["--path-exe"], lang)?;
+    let desktop_shortcut = take_flag(&mut a, "--desktop-shortcut");
     let icon_arg = take_opt(&mut a, &["--icon"], lang)?;
     let folder_arg = take_opt(&mut a, &["--folder"], lang)?;
     let conflict_folder_arg = take_opt(&mut a, &["--conflict-folder-name"], lang)?;
@@ -244,6 +246,7 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
         conflict_folder_name: conflict_folder_arg,
         main_exe: main,
         path_exe,
+        desktop_shortcut,
         icon,
         round_icon,
         scope_default,
@@ -278,6 +281,9 @@ fn print_saved(config: &BuildConfig, config_path: &Path, lang: Lang) {
     field(texts::K_MAIN, &config.main_exe);
     if let Some(path_exe) = &config.path_exe {
         field(texts::K_PATH_EXE, path_exe);
+    }
+    if config.desktop_shortcut {
+        field(texts::K_DESKTOP, texts::V_ON.get(lang));
     }
     let scope = match (config.scope_default, config.scope_locked) {
         (InstallScope::User, false) => texts::V_USER,

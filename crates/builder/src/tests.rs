@@ -53,6 +53,7 @@ fn plan(src: &Path) -> Plan {
         conflict_folder_name: None,
         main_exe: "app.exe".into(),
         path_exe: None,
+        desktop_shortcut: false,
         icon: IconSource::None,
         round_icon: false,
         scope_default: InstallScope::User,
@@ -187,6 +188,18 @@ fn path_exe_寫進負載() {
     build(&p, &stub(), &out, &mut no_progress()).unwrap();
     let opened = payload::open(&out).unwrap().expect("要有負載");
     assert_eq!(opened.manifest().path_exe.as_deref(), Some("tools/cli.exe"));
+}
+
+#[test]
+fn desktop_shortcut_寫進負載() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let out = t.0.join("setup.exe");
+    let mut p = plan(&src);
+    p.desktop_shortcut = true;
+    build(&p, &stub(), &out, &mut no_progress()).unwrap();
+    let opened = payload::open(&out).unwrap().expect("要有負載");
+    assert!(opened.manifest().desktop_shortcut);
 }
 
 #[test]

@@ -117,6 +117,7 @@ mod tests {
             conflict_folder_name: None,
             main_exe: "App.exe".into(),
             path_exe: None,
+            desktop_shortcut: false,
             icon: IconSource::None,
             round_icon: false,
             scope_default: payload::InstallScope::User,

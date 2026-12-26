@@ -47,6 +47,9 @@ pub struct Manifest {
     /// 要加進 PATH 的執行檔的相對路徑，必須出現在 `files` 裡。省略時不加進 PATH（ADR-0017）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_exe: Option<String>,
+    /// 安裝時要不要建立桌面捷徑。省略時不建立（ADR-0020）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub desktop_shortcut: bool,
     /// 依資料區的順序排列。
     pub files: Vec<FileEntry>,
     /// 程式圖示：一張 PNG 檔的內容，JSON 裡用 base64 寫。可以省略，省略時畫面用一般的程式圖示

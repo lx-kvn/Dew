@@ -161,6 +161,7 @@ mod tests {
                 conflict_folder_name: None,
                 main_exe: "a.exe".into(),
                 path_exe: None,
+                desktop_shortcut: false,
                 files: vec![FileEntry {
                     path: "a.exe".into(),
                     size: 1,
