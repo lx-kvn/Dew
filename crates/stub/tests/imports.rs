@@ -19,6 +19,8 @@ const ALLOWED_DIRECT: &[&str] = &[
     "d2d1.dll",
     "dwmapi.dll",
     "dwrite.dll",
+    // Windows 的 KnownDLLs，一律從 System32 載入。
+    "imm32.dll",
     "kernel32.dll",
     "ntdll.dll",
     "ole32.dll",

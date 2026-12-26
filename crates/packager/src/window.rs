@@ -41,7 +41,7 @@ use ui::color::{DARK, LIGHT};
 use ui::i18n::Lang;
 use ui::image;
 use ui::product::PRODUCT_NAME;
-use ui::system::{ms_since_process_start, system_dark};
+use ui::system::{disable_ime, ms_since_process_start, system_dark};
 
 /// 背景掃描做完，結果放在 [`INBOX`]。
 const WM_LOADED: u32 = WM_APP + 1;
@@ -1557,6 +1557,7 @@ fn run_inner(
             Some(instance.into()),
             None,
         )?;
+        disable_ime(hwnd);
         let real_dpi = GetDpiForWindow(hwnd);
         set_dark_titlebar(hwnd, dark);
         // 第一格畫好前先藏著

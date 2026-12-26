@@ -26,7 +26,7 @@ use super::view::{Action, App, H, ICON, InUseSlot, W};
 use super::{Mode, Outcome, Screen, Worker};
 use crate::busy::BusyApp;
 use crate::product::PRODUCT_NAME;
-use ui::system::{ms_since_process_start, system_dark, system_reduced_motion};
+use ui::system::{disable_ime, ms_since_process_start, system_dark, system_reduced_motion};
 
 const WM_PROGRESS: u32 = WM_APP + 1;
 const WM_DONE: u32 = WM_APP + 2;
@@ -614,6 +614,7 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
             Some(instance.into()),
             None,
         )?;
+        disable_ime(hwnd);
         let real_dpi = GetDpiForWindow(hwnd) as f32;
         // 圓角、深色邊框、第一格畫好前先藏著
         let round = DWMWCP_ROUND;
