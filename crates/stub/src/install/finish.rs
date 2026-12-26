@@ -1,6 +1,8 @@
 //! 升級的收尾（任務單 059，ADR-0013 第 3 點「完成之後」）。
 //!
 //! 升級 commit 之後，被取代或移除的舊檔還留在備份暫存資料夾 `<安裝目錄>\.dew-<run>\` 裡。
+//! 安裝目錄和解除安裝資料夾在不同的磁碟區時，解除安裝資料夾和開始功能表的舊檔則留在
+//! 解除安裝資料夾裡（ADR-0019 第 6 節），這些備份一律刪除。
 //! 收尾依序做三件事：
 //! 1. 處理每個備份：沒改過的刪掉，使用者改過的改名搬回原本的資料夾。
 //! 2. 刪除日誌裡 `create_dir` 記過、現在已經是空的資料夾，由深到淺。
@@ -179,7 +181,7 @@ fn backup_one(w: &mut Work, job: &Job) {
         Err(e) => return w.left(backup, e),
         Ok(m) => m,
     };
-    if let Err(r) = job.roots.check_backup(backup, &job.run.id) {
+    if let Err(r) = job.roots.check_backup(backup, job.path, &job.run.id) {
         return w.left(backup, r);
     }
     if !meta.is_file() {

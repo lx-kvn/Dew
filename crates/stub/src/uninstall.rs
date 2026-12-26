@@ -17,6 +17,9 @@
 //! 由安裝檔處理：解除安裝資料夾裡有已 commit 的日誌、機碼不在 → 先呼叫這裡收完再裝。
 //! 改成兩段之後這條規則還是對的：機碼只會在本體拆完之後才消失。
 //!
+//! 更新時放在解除安裝資料夾裡的備份（ADR-0019 第 6 節）如果收尾沒有刪除，解除安裝資料夾
+//! 就無法移除，所以在刪日誌之前依照日誌逐一刪除（[`remove_side_backups`]）。
+//!
 //! 好幾段日誌（任務單 054、ADR-0013）：升級、重裝、降版會在同一份日誌後面接新的段。
 //! 已經回滾完的段（`abort`）跳過，剩下的每一段都要已經 commit，而且是同一個程式
 //! 裝在同一個地方，不然當日誌壞掉、什麼都不動（[`installed`]）。拆的時候倒著退全部的段；
@@ -31,11 +34,13 @@ use crate::busy::{BusyApp, joined_names};
 use crate::env::Env;
 use crate::install::UNINSTALL_EXE;
 use crate::journal::{self, JournalError, Op, Run};
+use crate::ops::remove::delete_file;
 use crate::pending;
 use crate::roots::{AllowedRoots, Reject, Rule};
 use crate::self_delete;
 use crate::undo::{
-    Mode, Outcome, Report, Why, remove_install_dir_if_ours, remove_uninstall_dir_if_empty, undo,
+    Item, Mode, Outcome, Report, Why, remove_install_dir_if_ours, remove_uninstall_dir_if_empty,
+    undo,
 };
 
 pub(crate) mod in_use;
@@ -303,6 +308,7 @@ fn uninstall_with(
         report
             .items
             .extend(undo(&entry, Mode::Uninstall, &roots).items);
+        report.items.extend(remove_side_backups(&runs, &roots));
     }
     if let (Some(moved), Some(r)) = (&moved, running.as_mut()) {
         if !report.is_clean() {
@@ -382,6 +388,33 @@ fn uninstall_with(
         kept_files,
         kept_dirs,
     })
+}
+
+/// 刪除日誌列出、放在解除安裝資料夾裡的備份。`runs` 是已經 commit 的段（[`installed`] 的結果）。
+/// 只刪日誌裡記的路徑，而且該項目要通過允許的根檢查。備份不存在時略過；沒有通過檢查的項目
+/// 在還原時已經回報，這裡不再處理。
+fn remove_side_backups(runs: &[Run], roots: &AllowedRoots) -> Vec<Item> {
+    let mut items = Vec::new();
+    for run in runs {
+        for op in &run.ops {
+            let Some((_, backup)) = op.moved_aside() else {
+                continue;
+            };
+            if roots.check_in_uninstall_dir(backup).is_err() || roots.check_op(op, &run.id).is_err()
+            {
+                continue;
+            }
+            match delete_file(backup, None) {
+                Outcome::Skipped(Why::NotFound) => {}
+                outcome => items.push(Item {
+                    run: run.id.clone(),
+                    op: op.clone(),
+                    outcome,
+                }),
+            }
+        }
+    }
+    items
 }
 
 /// 把每一段的項目分成「本體」和「入口」，各自照日誌順序（段的順序也不變）。

@@ -388,3 +388,13 @@ fn rename_new_目標不存在就改名() {
     assert!(!a.exists());
     assert_eq!(fs::read_to_string(&c).unwrap(), "A");
 }
+
+#[test]
+fn 兩種備份位置的檔名() {
+    let mut inside = Backups::new(PathBuf::from(r"C:\x\Foo\.dew-r1"));
+    assert_eq!(inside.take(), PathBuf::from(r"C:\x\Foo\.dew-r1\0"));
+    assert_eq!(inside.take(), PathBuf::from(r"C:\x\Foo\.dew-r1\1"));
+    let mut side = Backups::in_uninstall_dir(PathBuf::from(r"C:\x\Cache\app"), "r1");
+    assert_eq!(side.take(), PathBuf::from(r"C:\x\Cache\app\.dew-r1-0"));
+    assert_eq!(side.take(), PathBuf::from(r"C:\x\Cache\app\.dew-r1-1"));
+}

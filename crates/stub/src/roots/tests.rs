@@ -1068,3 +1068,116 @@ fn 桌面捷徑的項目和路徑() {
     let shortcut = Op::CreateShortcut { path: on_desktop };
     assert_eq!(rule_of(r.check_op(&shortcut, RUN)), Rule::OutsideRoots);
 }
+
+// ---- 任務單 154：解除安裝資料夾裡的備份位置 ----
+
+#[test]
+fn 備份檔名() {
+    assert_eq!(side_backup_name("r1", 0), ".dew-r1-0");
+    assert_eq!(side_backup_name("r1", 12), ".dew-r1-12");
+}
+
+#[test]
+fn 解除安裝資料夾裡的備份_可以使用的原本路徑和名稱() {
+    let r = roots();
+    let foo = format!(r"{LOCAL}\Programs\Foo");
+    let ud = format!(r"{LOCAL}\Data\Installer Cache\{APP}");
+    let start = format!(r"{LOCAL}\StartMenu\Programs");
+    let check = |path: &str, backup: &str| {
+        r.check_backup(Path::new(backup), Path::new(path), RUN)
+            .map_err(|e| e.rule)
+    };
+    let exe = format!(r"{ud}\uninstall.exe");
+    let lnk = format!(r"{start}\a.lnk");
+    let side = format!(r"{ud}\.dew-r1-0");
+
+    // path 在解除安裝資料夾，或捷徑資料夾直接一層的 .lnk：兩種位置都可以。
+    for path in [&exe, &format!(r"{ud}\icon.png"), &lnk] {
+        assert_eq!(check(path, &format!(r"{foo}\.dew-r1\0")), Ok(()), "{path}");
+        assert_eq!(check(path, &side), Ok(()), "{path}");
+    }
+    assert_eq!(
+        check(&exe, &format!(r"{ud}\.DEW-R1-12345678901234567890")),
+        Ok(())
+    );
+    let replace = Op::ReplaceFile {
+        path: PathBuf::from(&exe),
+        backup: PathBuf::from(&side),
+        size: 0,
+        crc32: 0,
+    };
+    r.check_op(&replace, RUN).unwrap();
+    r.check_op(&remove_op(&lnk, &side), RUN).unwrap();
+    // run 必須是這個項目所在的段。
+    assert_eq!(rule_of(r.check_op(&replace, "r2")), Rule::NotBackup);
+
+    // path 在安裝目錄：只有備份暫存資料夾。
+    let a = format!(r"{foo}\a.exe");
+    assert_eq!(check(&a, &format!(r"{foo}\.dew-r1\0")), Ok(()));
+    assert_eq!(check(&a, &side), Err(Rule::NotBackup));
+    assert_eq!(
+        rule_of(r.check_op(&remove_op(&a, &side), RUN)),
+        Rule::NotBackup
+    );
+
+    // 名稱不對。
+    for name in [
+        ".dew-r2-0",
+        ".dew-r10-0",
+        ".dew-r1-",
+        ".dew-r1",
+        ".dew-r1-a",
+        ".dew-r1-1a",
+        ".dew-r1-123456789012345678901",
+        "dew-r1-0",
+        "uninstall.exe",
+        "journal.jsonl",
+    ] {
+        assert_eq!(
+            check(&exe, &format!(r"{ud}\{name}")),
+            Err(Rule::NotBackup),
+            "{name}"
+        );
+    }
+    // `\` 使備份落在下一層。
+    for backup in [r"\.dew-r1-\0", r"\.dew-r1-0\1", r"\sub\.dew-r1-0"] {
+        assert_eq!(
+            check(&exe, &format!("{ud}{backup}")),
+            Err(Rule::OutsideRoots),
+            "{backup}"
+        );
+    }
+
+    // 不能當 path 的東西。
+    for path in [
+        format!(r"{ud}\{}", journal::FILE_NAME),
+        format!(r"{ud}\{}", journal::FILE_NAME.to_uppercase()),
+        format!(r"{ud}\{}", pending::FILE_NAME),
+        format!(r"{ud}\.dew-r1-0"),
+        format!(r"{ud}\.DEW-r1-1"),
+        format!(r"{ud}\sub\a"),
+        format!(r"{start}\a.txt"),
+        format!(r"{start}\sub\a.lnk"),
+        format!(r"{start}\.dew-r1-0.lnk"),
+        format!(r"{LOCAL}\a.exe"),
+    ] {
+        assert_eq!(check(&path, &side), Err(Rule::NotBackup), "{path}");
+    }
+}
+
+#[test]
+fn 解除安裝資料夾裡的備份_重新導向點擋下來() {
+    let t = TestEnv::new();
+    let dir = t.env.programs_dir.join("Foo");
+    let ud = uninstall_dir(&t.env, APP);
+    let outside = t.root.join("outside");
+    fs::create_dir_all(ud.parent().unwrap()).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    junction(&ud, &outside);
+    let r = AllowedRoots::for_run(&t.env, &dir, APP).unwrap();
+    assert_eq!(
+        rule_of(r.check_backup(&ud.join(".dew-r1-0"), &ud.join("uninstall.exe"), RUN)),
+        Rule::ReparsePoint
+    );
+    fs::remove_dir(&ud).unwrap();
+}

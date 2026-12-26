@@ -3659,3 +3659,221 @@ fn 安裝要檢查的檔案_不寫入任何東西() {
     check();
     assert!(s.marker());
 }
+
+// ---------- 154：安裝資料夾和解除安裝資料夾在不同的磁碟區 ----------
+
+/// 測試自己建立的資料夾，結束時（包含測試失敗時）刪除。
+struct ScratchDir(PathBuf);
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn 重現_安裝資料夾在另一個磁碟區_更新成功() {
+    let mut s = Setup::new();
+    // 另一個位置取自目前測試執行檔所在的資料夾。
+    let exe = std::env::current_exe().unwrap();
+    let base = exe.parent().unwrap();
+    let drive = |p: &Path| {
+        p.components()
+            .next()
+            .map(|c| c.as_os_str().to_ascii_lowercase())
+    };
+    if drive(base) == drive(&s.t.root) {
+        eprintln!(
+            "略過：測試執行檔（{}）和暫存資料夾（{}）在同一個磁碟區",
+            base.display(),
+            s.t.root.display()
+        );
+        return;
+    }
+    let name = s.t.root.file_name().unwrap().to_string_lossy();
+    let scratch = ScratchDir(base.join(format!("dew-154-{name}-{}", std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    s.dir = scratch.0.join("Foo");
+
+    s.version = "1.0".into();
+    s.rebuild();
+    s.plain().unwrap();
+    s.files = v2_files();
+    s.version = "2.0".into();
+    s.rebuild();
+    s.plain().unwrap_or_else(|e| panic!("更新失敗：{e}"));
+    assert_current(&s, 2);
+    assert!(backup_dirs(&s).is_empty());
+    assert!(side_backups(&s).is_empty());
+
+    uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
+    assert!(!s.udir().exists());
+    assert!(!s.dir.exists());
+}
+
+/// 解除安裝資料夾裡名稱以 `.dew-` 開頭的東西。
+fn side_backups(s: &Setup) -> Vec<PathBuf> {
+    fs::read_dir(s.udir())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(crate::product::BACKUP_PREFIX)
+        })
+        .collect()
+}
+
+/// 解除安裝資料夾裡的舊檔更新時會用到的停靠點。
+const SIDE_POINTS: [&str; 6] = [
+    "before_replace_uninstall_exe",
+    "after_backup_uninstall_exe",
+    "before_replace_icon",
+    "after_backup_icon",
+    "before_remove_shortcut",
+    "after_remove_shortcut",
+];
+
+/// 當成安裝目錄和解除安裝資料夾在不同的磁碟區；`point` 是要失敗或當機的停靠點。
+fn side_hooks(point: Option<&'static str>, crash: bool) -> Hooks {
+    Hooks {
+        force_side_backup: true,
+        fail_point: point,
+        crash,
+        ..Hooks::default()
+    }
+}
+
+/// 更新已經 commit、收尾之前當機，備份還留在解除安裝資料夾裡。
+pub(crate) fn upgraded_with_side_backups_left() -> Setup {
+    let s = ready_to_upgrade();
+    assert!(s.go(&side_hooks(Some("after_commit"), true)).is_err());
+    assert_eq!(side_backups(&s).len(), 3);
+    s
+}
+
+#[test]
+fn 跨磁碟區_更新成功_三種檔案備份在解除安裝資料夾() {
+    let s = ready_to_upgrade();
+    let report = s.go(&side_hooks(None, false)).unwrap();
+    assert_current(&s, 2);
+    assert_finished_clean(&s, &report);
+    assert!(side_backups(&s).is_empty());
+
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    let run = &runs[1];
+    let lnk = s.t.env.start_menu_dir.join("測試程式.lnk");
+    let outside = [
+        s.udir().join(UNINSTALL_EXE),
+        s.udir().join(ICON_PNG),
+        lnk.clone(),
+    ];
+    let mut in_udir = 0;
+    for op in &run.ops {
+        let Some((path, backup)) = op.moved_aside() else {
+            continue;
+        };
+        if outside.iter().any(|p| p == path) {
+            assert_eq!(backup.parent().unwrap(), s.udir(), "{path:?}");
+            let name = backup.file_name().unwrap().to_string_lossy();
+            assert!(name.starts_with(&format!(".dew-{}-", run.id)), "{name}");
+            in_udir += 1;
+        } else {
+            assert_eq!(
+                backup.parent().unwrap(),
+                s.dir.join(backup_dir_name(&run.id)),
+                "{path:?}"
+            );
+        }
+    }
+    assert_eq!(in_udir, 3);
+    assert!(lnk.is_file());
+
+    uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
+    assert!(!s.udir().exists());
+    assert!(!s.dir.exists());
+    assert!(!lnk.exists());
+}
+
+#[test]
+fn 跨磁碟區_每個停靠點失敗_回到更新之前() {
+    for name in SIDE_POINTS {
+        let s = ready_to_upgrade();
+        let before = norm(look(&s));
+        let old_journal = journal_bytes(&s);
+        match s.go(&side_hooks(Some(name), false)) {
+            Err(InstallError::RolledBack { report, .. }) => assert!(report.is_clean(), "{name}"),
+            other => panic!("{name}：{other:?}"),
+        }
+        assert_eq!(norm(look(&s)), before, "{name}");
+        assert!(side_backups(&s).is_empty(), "{name}");
+        assert_aborted(&s, &old_journal, name);
+    }
+}
+
+#[test]
+fn 跨磁碟區_每個停靠點當機_下次執行可以還原() {
+    for name in SIDE_POINTS {
+        let s = ready_to_upgrade();
+        let before = norm(look(&s));
+        assert!(s.go(&side_hooks(Some(name), true)).is_err(), "{name}");
+        assert!(s.marker(), "{name}");
+        // 舊的解除安裝程式在原位置或備份位置。
+        let old = fs::read(s.udir().join(UNINSTALL_EXE)).is_ok()
+            || side_backups(&s).iter().any(|p| p.is_file());
+        assert!(old, "{name}");
+        cleanup_previous(s.env(), APP_ID, &mut |_| {}).unwrap();
+        assert_eq!(norm(look(&s)), before, "{name}");
+        assert!(side_backups(&s).is_empty(), "{name}");
+        assert!(!s.marker(), "{name}");
+    }
+}
+
+#[test]
+fn 跨磁碟區_commit_之後當機_下次完成收尾() {
+    let s = upgraded_with_side_backups_left();
+    assert!(s.marker());
+    cleanup_previous(s.env(), APP_ID, &mut |_| {}).unwrap();
+    assert!(side_backups(&s).is_empty());
+    assert!(backup_dirs(&s).is_empty());
+    assert_current(&s, 2);
+}
+
+#[test]
+fn 跨磁碟區_收尾刪不掉備份_之後解除安裝仍然移除整個解除安裝資料夾() {
+    let s = upgraded_with_side_backups_left();
+    let victim = side_backups(&s).remove(0);
+    let handle = open_file(&victim, 1);
+    cleanup_previous(s.env(), APP_ID, &mut |_| {}).unwrap();
+    assert_eq!(side_backups(&s), vec![victim.clone()]);
+
+    // 仍然開著時解除安裝：列入報告，日誌留著。
+    match uninstall::uninstall(&s.t.env, &journal_path(&s)) {
+        Err(UninstallError::Incomplete(r)) => assert_eq!(r.report.problems().count(), 1),
+        other => panic!("{other:?}"),
+    }
+    assert!(journal_path(&s).is_file());
+    assert!(victim.is_file());
+
+    drop(handle);
+    uninstall::uninstall(&s.t.env, &journal_path(&s)).unwrap();
+    assert!(!s.udir().exists());
+}
+
+#[test]
+fn 同一個磁碟區_備份位置在安裝目錄的備份資料夾() {
+    let s = ready_to_upgrade();
+    s.plain().unwrap();
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    let want = s.dir.join(backup_dir_name(&runs[1].id));
+    let backups: Vec<&Path> = runs[1]
+        .ops
+        .iter()
+        .filter_map(|op| op.moved_aside().map(|(_, b)| b))
+        .collect();
+    assert!(backups.len() >= 6, "{backups:?}");
+    for b in backups {
+        assert_eq!(b.parent().unwrap(), want);
+    }
+}

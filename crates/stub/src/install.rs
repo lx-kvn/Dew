@@ -22,6 +22,8 @@
 //!
 //! 升級、重新安裝、降版（任務單 058，ADR-0013）：日誌已經是完整的一次安裝、而且裝在 `Check` 給的
 //! 安裝目錄時，不擋下來，改接在同一份日誌後面開新的一段，只寫有變的檔案（見 [`run_upgrade`]）。
+//! 安裝目錄和解除安裝資料夾在不同的磁碟區時，解除安裝資料夾和開始功能表裡的舊檔改備份在
+//! 解除安裝資料夾（任務單 154，ADR-0019 第 6 節）。
 //! 失敗或取消只還原這一段，寫一行 `abort`，日誌留著。commit 之後做收尾（任務單 059，見 [`finish`]）：
 //! 刪掉用不到的備份和空資料夾，使用者改過的舊檔改名留在原資料夾。
 //!
@@ -31,15 +33,17 @@
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use payload::{Manifest, Payload, PayloadError};
+use windows::Win32::Storage::FileSystem::GetVolumePathNameW;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, RegCloseKey, RegCreateKeyExW,
 };
-use windows::core::HSTRING;
+use windows::core::{HSTRING, PCWSTR};
 
 use crate::busy::{BusyApp, joined_names};
 use crate::env::Env;
@@ -49,7 +53,7 @@ use crate::ops::recorder::{RecordError, Recorder};
 use crate::ops::registry::{self, RegistryWriter};
 use crate::ops::shortcut::{create_shortcut, shortcut_path};
 use crate::pending::{self, Marker, PendingError};
-use crate::roots::{AllowedRoots, Reject, backup_dir_name, uninstall_dir};
+use crate::roots::{AllowedRoots, Reject, backup_dir_name, eq_ci, uninstall_dir};
 use crate::secure;
 use crate::undo::Report;
 // 測試用：`install/tests.rs` 透過 `super::*` 取用。
@@ -278,6 +282,9 @@ struct Hooks {
     /// 跳過「有沒有程式開著」的檢查：模擬檢查完到真的動手之間才被開起來。
     #[cfg(test)]
     skip_in_use_check: bool,
+    /// 當成安裝目錄和解除安裝資料夾在不同的磁碟區，只有一個磁碟區的電腦也能測試。
+    #[cfg(test)]
+    force_side_backup: bool,
     /// 走過的停靠點名稱，依走到的順序。測試用它確認停靠點的清單沒有漏。
     #[cfg(test)]
     seen: std::sync::Mutex<Vec<&'static str>>,
@@ -1073,11 +1080,39 @@ fn marker_for(ctx: &Ctx, run: Option<String>) -> Marker {
     }
 }
 
-/// 升級這一輪才有的東西：舊版的日誌、備份暫存資料夾，以及舊版記過的檔案。
+/// 升級這一輪才有的東西：舊版的日誌、備份位置，以及舊版記過的檔案。
 struct UpgradeRun<'p> {
     prior: &'p Prior,
+    /// 備份暫存資料夾裡的位置。
     backups: Backups,
+    /// 安裝目錄和解除安裝資料夾在不同的磁碟區時才有（ADR-0019 第 6 節）。
+    side: Option<Backups>,
     recorded: Recorded,
+}
+
+impl UpgradeRun<'_> {
+    /// 安裝目錄以外的檔案（uninstall.exe、icon.png、開始功能表捷徑）要使用的備份位置。
+    /// 這些檔案在系統磁碟機，而改名不能跨磁碟區。
+    fn outside_backups(&mut self) -> &mut Backups {
+        self.side.as_mut().unwrap_or(&mut self.backups)
+    }
+}
+
+/// 磁碟區的根目錄，例如 `C:\`，或掛接磁碟區的資料夾。
+fn volume_root(path: &Path) -> io::Result<Vec<u16>> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: wide 以 0 結尾；buf 是自己的緩衝區，長度一併傳入。
+    unsafe { GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut buf) }
+        .map_err(|e| io::Error::other(e.message()))?;
+    let len = buf.iter().position(|&u| u == 0).unwrap_or(buf.len());
+    buf.truncate(len);
+    Ok(buf)
+}
+
+/// 兩個已經存在的資料夾是不是在同一個磁碟區。
+fn same_volume(a: &Path, b: &Path) -> io::Result<bool> {
+    Ok(eq_ci(&volume_root(a)?, &volume_root(b)?))
 }
 
 /// 一輪安裝的全部步驟，全新安裝和升級（含重新安裝、降版）共用。
@@ -1092,6 +1127,8 @@ struct UpgradeRun<'p> {
 /// - 升級的檔案不存在就新建，內容一樣就跳過，其他的先記 `replace_file`、舊檔改名搬進備份、再寫新檔。
 ///   舊版有、新版沒有、而且使用者沒改過的檔案，記 `remove_file` 並搬進備份。
 /// - 升級時 `uninstall.exe`、`icon.png` 一律換成新的。
+/// - 安裝資料夾和解除安裝資料夾在不同的磁碟區時，`uninstall.exe`、`icon.png` 和舊捷徑
+///   改備份在解除安裝資料夾（ADR-0019 第 6 節）。
 /// - 升級時舊版建立的開始功能表捷徑先記 `remove_file` 並搬進備份，再建立新的。
 ///   新的位置已經有別的檔案時不動它。全新安裝遇到同名檔案則失敗。
 ///
@@ -1268,13 +1305,21 @@ fn open_run(ctx: &mut Ctx, prog: &Made) -> Result<JournalWriter, InstallError> {
     Ok(w)
 }
 
-/// 升級才有：記 `create_dir`，建備份暫存資料夾。
+/// 升級才有：決定備份位置，記 `create_dir`，建備份暫存資料夾。
 fn open_backups<'p>(
     ctx: &mut Ctx,
     rec: &mut Recorder,
     prior: &'p Prior,
     run_id: &str,
 ) -> Result<UpgradeRun<'p>, InstallError> {
+    // 這時兩個資料夾都已經存在，而且還沒有取代任何檔案。
+    #[cfg(test)]
+    let forced = ctx.hooks.force_side_backup;
+    #[cfg(not(test))]
+    let forced = false;
+    let udir = ctx.uninstall_dir();
+    let cross = forced || !same_volume(ctx.install_dir, &udir).map_err(step("查詢磁碟區"))?;
+    let side = cross.then(|| Backups::in_uninstall_dir(udir, run_id));
     let backup_dir = ctx.install_dir.join(backup_dir_name(run_id));
     let op = Op::CreateDir {
         path: backup_dir.clone(),
@@ -1286,6 +1331,7 @@ fn open_backups<'p>(
     Ok(UpgradeRun {
         prior,
         backups: Backups::new(backup_dir),
+        side,
         recorded: Recorded::from_runs(&prior.runs),
     })
 }
@@ -1391,7 +1437,7 @@ fn write_uninstall_exe_for(
                     what: "寫 uninstall.exe",
                     points: ("before_replace_uninstall_exe", "after_backup_uninstall_exe"),
                 },
-                &mut up.backups,
+                up.outside_backups(),
                 &mut |name| ctx.stop_point(name),
             )?;
         }
@@ -1422,7 +1468,7 @@ fn write_icon(
                     what: "寫圖示",
                     points: ("before_replace_icon", "after_backup_icon"),
                 },
-                &mut up.backups,
+                up.outside_backups(),
                 &mut |name| ctx.stop_point(name),
             )?,
         }
@@ -1449,7 +1495,8 @@ fn place_shortcut(
         ctx.say("已建立開始功能表捷徑");
         return Ok(shortcut);
     };
-    for old in prior_shortcuts(&up.prior.runs) {
+    let prior = up.prior;
+    for old in prior_shortcuts(&prior.runs) {
         match fs::symlink_metadata(&old) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(step("檢查開始功能表捷徑")(e)),
@@ -1460,7 +1507,7 @@ fn place_shortcut(
                 ));
             }
             Ok(_) => {
-                let backup = up.backups.take();
+                let backup = up.outside_backups().take();
                 let op = Op::RemoveFile {
                     path: old.clone(),
                     backup: backup.clone(),

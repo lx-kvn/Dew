@@ -1036,3 +1036,26 @@ fn 連續更新三次之後解除安裝_桌面沒有檔案() {
     assert_eq!(fs::read_dir(&desktop).unwrap().count(), 0);
     assert_gone_restored(&mut s, &before);
 }
+
+// ---------- 154：解除安裝資料夾裡的備份 ----------
+
+#[test]
+fn 解除安裝資料夾裡沒收掉的備份_一起刪掉() {
+    let s = crate::install::tests::upgraded_with_side_backups_left();
+    go(&s).unwrap();
+    assert!(!s.udir().exists());
+}
+
+#[test]
+fn 日誌沒有列出的_dew_檔案_不刪() {
+    let s = crate::install::tests::upgraded_with_side_backups_left();
+    let runs = journal::read(&journal_of(&s)).unwrap();
+    let other = s
+        .udir()
+        .join(crate::roots::side_backup_name(&runs[1].id, 99));
+    fs::write(&other, "日誌沒有列出").unwrap();
+    // 資料夾因此不是空的，收尾回報失敗。
+    assert!(matches!(go(&s), Err(UninstallError::Cleanup(_))));
+    assert_eq!(fs::read_to_string(&other).unwrap(), "日誌沒有列出");
+    assert_eq!(fs::read_dir(s.udir()).unwrap().count(), 1);
+}

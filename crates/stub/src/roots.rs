@@ -30,7 +30,8 @@ use windows::Win32::UI::Shell::{
 use windows::core::{GUID, PCWSTR};
 
 use crate::env::{Env, Scope, known_folder};
-use crate::journal::{Op, RegRoot, desktop_name_ok};
+use crate::journal::{self, Op, RegRoot, desktop_name_ok};
+use crate::pending;
 use crate::product::BACKUP_PREFIX;
 
 /// 被擋下來的原因：哪一條規則、擋的是什麼。
@@ -139,6 +140,14 @@ pub struct AllowedRoots {
 pub fn backup_dir_name(run: &str) -> String {
     format!("{BACKUP_PREFIX}{run}")
 }
+
+/// 解除安裝資料夾裡第 `n` 個備份的檔名：`.dew-<run>-<n>`（ADR-0019 第 6 節）。
+pub fn side_backup_name(run: &str, n: u64) -> String {
+    format!("{}-{n}", backup_dir_name(run))
+}
+
+/// 備份檔名裡的編號最多幾個數字（`u64` 最大值的位數）。
+const MAX_BACKUP_DIGITS: usize = 20;
 
 /// 解除安裝資料夾：`<data_dir>\<App ID>`（ADR-0009、ADR-0016），放 uninstall.exe、日誌和未完成標記。
 /// 這裡不檢查 App ID；要動裡面的東西前一律先過 `AllowedRoots`。
@@ -665,12 +674,17 @@ impl AllowedRoots {
         }
     }
 
-    /// 備份 `backup` 是不是在 `run` 這一段自己的備份位置：`<安裝目錄>\.dew-<run>\` **底下**
-    /// （不能是這個資料夾本身），一路上沒有重新導向點。比對不分大小寫（ADR-0013 第 3 點）。
+    /// 備份 `backup` 是不是在 `run` 這一段自己的備份位置，`path` 是備份對應的原本路徑。
+    /// 一路上沒有重新導向點，比對不分大小寫。
     ///
-    /// 備份靠同一顆磁碟的改名搬過去，`path` 在解除安裝資料夾而且跟安裝目錄不同顆磁碟的話，
-    /// 搬的時候就會失敗（`Failed`），不會亂動；要不要記成 `replace_file` 是 058 的事。
-    pub fn check_backup(&self, backup: &Path, run: &str) -> Result<(), Reject> {
+    /// 所有的 `path` 都可以使用 `<安裝目錄>\.dew-<run>\` **底下**的位置（不能是這個資料夾本身，
+    /// ADR-0013 第 3 點）。備份靠同一個磁碟區的改名搬過去，所以安裝目錄和解除安裝資料夾
+    /// 在不同的磁碟區時，解除安裝資料夾和開始功能表裡的檔案改用解除安裝資料夾裡的位置，
+    /// 見 [`Self::check_side_backup`]（ADR-0019 第 6 節）。
+    pub fn check_backup(&self, backup: &Path, path: &Path, run: &str) -> Result<(), Reject> {
+        if self.looks_in_uninstall_dir(backup) {
+            return self.check_side_backup(backup, path, run);
+        }
         let c = self.check_under(backup, &[&self.install_dir])?;
         let n = self.install_dir.len();
         let dir_name: Vec<u16> = backup_dir_name(run).encode_utf16().collect();
@@ -679,6 +693,58 @@ impl AllowedRoots {
                 rule: Rule::NotBackup,
                 target: backup.display().to_string(),
             });
+        }
+        Ok(())
+    }
+
+    /// 解除安裝資料夾裡的備份位置。下列條件要全部成立。
+    ///
+    /// - `backup` 是解除安裝資料夾直接一層的檔案，名稱是 `side_backup_name(run, n)` 的格式，
+    ///   `n` 是 1 到 [`MAX_BACKUP_DIGITS`] 個 ASCII 數字。
+    /// - `path` 是解除安裝資料夾直接一層的檔案，或捷徑資料夾直接一層的 `.lnk`。
+    /// - `path` 的名稱不是日誌或未完成標記，也不以 [`BACKUP_PREFIX`] 開頭。最後一項同時
+    ///   排除 `path` 就是備份本身的情況。
+    fn check_side_backup(&self, backup: &Path, path: &Path, run: &str) -> Result<(), Reject> {
+        let reject = |rule| Reject {
+            rule,
+            target: backup.display().to_string(),
+        };
+        self.check_in_uninstall_dir(backup)?;
+        let b = normalize(backup).map_err(reject)?;
+        let prefix: Vec<u16> = format!("{}-", backup_dir_name(run))
+            .encode_utf16()
+            .collect();
+        let numbered = b
+            .last()
+            .and_then(|name| name.split_at_checked(prefix.len()))
+            .is_some_and(|(head, digits)| {
+                eq_ci(head, &prefix)
+                    && (1..=MAX_BACKUP_DIGITS).contains(&digits.len())
+                    && digits
+                        .iter()
+                        .all(|&u| (u16::from(b'0')..=u16::from(b'9')).contains(&u))
+            });
+        if !numbered {
+            return Err(reject(Rule::NotBackup));
+        }
+
+        let p = normalize(path).map_err(|rule| Reject {
+            rule,
+            target: path.display().to_string(),
+        })?;
+        let Some(name) = p.last().map(|n| String::from_utf16_lossy(n).to_lowercase()) else {
+            return Err(reject(Rule::NotBackup));
+        };
+        let in_uninstall_dir =
+            p.len() == self.uninstall_dir.len() + 1 && starts_with(&p, &self.uninstall_dir);
+        let shortcut = p.len() == self.shortcut_dir.len() + 1
+            && starts_with(&p, &self.shortcut_dir)
+            && name.ends_with(".lnk");
+        let protected = name.eq_ignore_ascii_case(journal::FILE_NAME)
+            || name.eq_ignore_ascii_case(pending::FILE_NAME)
+            || name.starts_with(&BACKUP_PREFIX.to_lowercase());
+        if !(in_uninstall_dir || shortcut) || protected {
+            return Err(reject(Rule::NotBackup));
         }
         Ok(())
     }
@@ -809,7 +875,8 @@ impl AllowedRoots {
     /// - 登錄表：`check_key`。
     /// - `replace_file`：`path` 照 `create_file` 的規則。`remove_file` 的 `path` 在安裝目錄底下，
     ///   或是捷徑資料夾底下直接一層的 `.lnk`（升級時搬走舊捷徑）。
-    ///   `backup` 只能在**這一段**（`run`，也就是這行所在的那段）自己的備份位置，見 [`Self::check_backup`]。
+    ///   `backup` 只能在**這一段**（`run`，也就是這行所在的那段）自己的備份位置，
+    ///   可以使用的位置取決於 `path`，見 [`Self::check_backup`]。
     /// - `add_path_entry`、`remove_path_entry`：`dir` 是安裝目錄或在它底下。
     /// - `create_desktop_shortcut`、`remove_desktop_shortcut`：`name` 是桌面捷徑的檔名，
     ///   `target` 在安裝目錄底下。沒有可以使用的桌面時也放行，因為還原時不會做任何事。
@@ -819,13 +886,13 @@ impl AllowedRoots {
             Op::CreateDir { path } => self.check_in_install_dir(path),
             Op::ReplaceFile { path, backup, .. } => {
                 self.check_file(path)?;
-                self.check_backup(backup, run)
+                self.check_backup(backup, path, run)
             }
             Op::RemoveFile { path, backup } => {
                 if let Err(e) = self.check_in_install_dir(path) {
                     self.check_shortcut(path).map_err(|_| e)?;
                 }
-                self.check_backup(backup, run)
+                self.check_backup(backup, path, run)
             }
             Op::CreateShortcut { path } => self.check_shortcut(path),
             Op::RegCreateKey { root, key } | Op::RegSetValue { root, key, .. } => {

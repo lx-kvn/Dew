@@ -1,6 +1,6 @@
 # 154：App 安裝在其他磁碟機時也能更新
 
-- 狀態：待做
+- 狀態：完成（commit `fix(stub): 修正 App 安裝在其他磁碟機時無法更新`）
 - 危險區：是。`roots.rs`、`install.rs`、`install/finish.rs`、`uninstall.rs`
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查

@@ -16,6 +16,7 @@ use windows::core::HSTRING;
 use crate::journal::{Op, Run};
 use crate::ops::recorder::{RecordError, Recorder};
 use crate::ops::remove::to_io;
+use crate::roots::side_backup_name;
 
 #[cfg(test)]
 mod tests;
@@ -244,24 +245,44 @@ pub(crate) fn path_key(p: &Path) -> String {
         .to_string()
 }
 
-/// 備份位置 `<安裝目錄>\.dew-<run>\` 底下依序取名：`0`、`1`、`2`……
-/// 用數字當檔名，就不會遇到檔名太長或撞名。
+/// 依序取備份的檔名。用數字當檔名，就不會遇到檔名太長或撞名。
+/// 備份位置有兩種：`<安裝目錄>\.dew-<run>\` 底下的 `0`、`1`、`2`……，以及解除安裝資料夾
+/// 直接一層的 `.dew-<run>-0`、`.dew-<run>-1`……（ADR-0019 第 6 節）。
 #[derive(Debug)]
 pub struct Backups {
     dir: PathBuf,
     next: u64,
+    /// 解除安裝資料夾裡的備份才有：檔名要帶的 run 識別碼。
+    side_run: Option<String>,
 }
 
 impl Backups {
+    /// `dir` 是備份暫存資料夾。
     pub fn new(dir: PathBuf) -> Backups {
-        Backups { dir, next: 0 }
+        Backups {
+            dir,
+            next: 0,
+            side_run: None,
+        }
+    }
+
+    /// `dir` 是解除安裝資料夾。備份直接放在這一層，不建立資料夾。
+    pub fn in_uninstall_dir(dir: PathBuf, run: &str) -> Backups {
+        Backups {
+            dir,
+            next: 0,
+            side_run: Some(run.to_string()),
+        }
     }
 
     /// 下一個備份路徑（還沒建出來）。
     pub fn take(&mut self) -> PathBuf {
-        let p = self.dir.join(self.next.to_string());
+        let name = match &self.side_run {
+            Some(run) => side_backup_name(run, self.next),
+            None => self.next.to_string(),
+        };
         self.next += 1;
-        p
+        self.dir.join(name)
     }
 }
 

@@ -261,7 +261,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [150](m7/150-desktop-shortcut-journal.md) | 桌面的位置、兩種日誌項目、允許的根和還原 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [151](m7/151-desktop-shortcut-install.md) | 安裝和更新時處理桌面捷徑 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [152](m7/152-packager-desktop-switch.md) | 打包工具的「建立桌面捷徑」開關 | 否 | DeepSeek | Opus，畫面由使用者確認 | 完成 |
-| [153](m7/153-desktop-shortcut-test.md) | 虛擬機測試、畫面確認和 README | 否 | Opus | 畫面由使用者確認 | 待做 |
+| [153](m7/153-desktop-shortcut-test.md) | 虛擬機測試、畫面確認和 README | 否 | Opus | 畫面由使用者確認 | 進行中 |
 
 依賴關係是 149 → 150 → 151。149 → 152。153 依賴 151 和 152。
 
@@ -271,7 +271,8 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 
 | 編號 | 內容 | 危險區 | 建議模型 | 審查 | 狀態 |
 |---|---|---|---|---|---|
-| [154](m7/154-cross-volume-update.md) | App 安裝在其他磁碟機時也能更新 | 是 | Sonnet | Opus 逐行審查 | 待做 |
+| [154](m7/154-cross-volume-update.md) | App 安裝在其他磁碟機時也能更新 | 是 | Sonnet | Opus 逐行審查 | 完成 |
+| [155](m7/155-silent-args-codes-log.md) | 無訊息模式的參數、結束代碼和記錄檔 | 是 | Sonnet | Opus 逐行審查 | 進行中 |
 
 ## 全部單子共用的規定
 
