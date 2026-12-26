@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
-    FOLDERID_CommonPrograms, FOLDERID_LocalAppData, FOLDERID_ProgramFiles,
-    FOLDERID_ProgramFilesCommon, FOLDERID_Programs, FOLDERID_UserProgramFiles, KF_FLAG_DONT_VERIFY,
-    SHGetKnownFolderPath,
+    FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_ProgramFiles,
+    FOLDERID_ProgramFilesCommon, FOLDERID_Programs, FOLDERID_PublicDesktop,
+    FOLDERID_UserProgramFiles, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
 };
 use windows::core::GUID;
 
@@ -33,6 +33,8 @@ pub struct Env {
     pub programs_dir: PathBuf,
     /// 開始功能表的「程式集」資料夾，例如 %APPDATA%\Microsoft\Windows\Start Menu\Programs
     pub start_menu_dir: PathBuf,
+    /// 桌面。查不到位置時是 `None`，這時不處理桌面捷徑（ADR-0020）。
+    pub desktop_dir: Option<PathBuf>,
     /// 放未完成標記等本專案自己資料的地方，例如 %LOCALAPPDATA%\Installer Cache
     pub data_dir: PathBuf,
     /// 解除安裝資訊的上層機碼，是 `reg_root` 底下的相對路徑，
@@ -80,6 +82,7 @@ impl Env {
             reg_root: RegRoot::Hkcu,
             programs_dir: known_folder(&FOLDERID_UserProgramFiles)?,
             start_menu_dir: known_folder(&FOLDERID_Programs)?,
+            desktop_dir: known_folder(&FOLDERID_Desktop).ok(),
             data_dir: known_folder(&FOLDERID_LocalAppData)?.join(DATA_DIR_NAME),
             uninstall_key_parent: r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
                 .to_string(),
@@ -97,6 +100,7 @@ impl Env {
             reg_root: RegRoot::Hklm,
             programs_dir: known_folder(&FOLDERID_ProgramFiles)?,
             start_menu_dir: known_folder(&FOLDERID_CommonPrograms)?,
+            desktop_dir: known_folder(&FOLDERID_PublicDesktop).ok(),
             data_dir: known_folder(&FOLDERID_ProgramFilesCommon)?.join(DATA_DIR_NAME),
             uninstall_key_parent: r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
                 .to_string(),
@@ -113,6 +117,7 @@ impl Env {
             reg_root: RegRoot::Hkcu,
             programs_dir: root.join("Programs"),
             start_menu_dir: root.join("StartMenu").join("Programs"),
+            desktop_dir: Some(root.join("Desktop")),
             data_dir: root.join("Data").join(DATA_DIR_NAME),
             uninstall_key_parent: format!(r"{reg_root}\Uninstall"),
             path_key: format!(r"{reg_root}\Environment"),
@@ -131,6 +136,7 @@ impl Env {
             reg_root: RegRoot::Hkcu,
             programs_dir: m.join("Programs"),
             start_menu_dir: m.join("StartMenu").join("Programs"),
+            desktop_dir: Some(m.join("Desktop")),
             data_dir: m.join("Data").join(DATA_DIR_NAME),
             uninstall_key_parent: format!(r"{reg_root}\Machine\Uninstall"),
             path_key: format!(r"{reg_root}\Machine\Environment"),
@@ -403,6 +409,7 @@ mod tests {
         assert!(env.programs_dir.is_absolute());
         assert!(env.programs_dir.parent().is_some_and(|p| p.is_dir()));
         assert!(env.start_menu_dir.is_absolute() && env.start_menu_dir.is_dir());
+        assert!(env.desktop_dir.as_ref().is_some_and(|d| d.is_absolute()));
         // data_dir 是 LocalAppData\Installer Cache，不一定已經建立，所以檢查它的上層。
         assert!(env.data_dir.is_absolute());
         assert_eq!(
@@ -420,6 +427,7 @@ mod tests {
         assert_eq!(env.run_scope(), RunScope::Machine);
         assert!(env.programs_dir.is_absolute() && env.programs_dir.is_dir());
         assert!(env.start_menu_dir.is_absolute() && env.start_menu_dir.is_dir());
+        assert!(env.desktop_dir.as_ref().is_some_and(|d| d.is_absolute()));
         // data_dir 是 Common Files\Installer Cache，不一定已經建立，所以檢查它的上層。
         assert!(env.data_dir.is_absolute());
         assert_eq!(

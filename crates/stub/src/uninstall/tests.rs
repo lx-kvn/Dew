@@ -9,7 +9,8 @@ use super::*;
 use crate::install::InstallError;
 use crate::install::tests::{Look, Setup, assert_installed, look};
 use crate::journal::{JournalWriter, RegRoot, RunBegin, RunScope};
-use crate::ops::registry;
+use crate::ops::recorder::Recorder;
+use crate::ops::{desktop, registry};
 
 fn journal_of(s: &Setup) -> PathBuf {
     s.udir().join(journal::FILE_NAME)
@@ -207,9 +208,11 @@ fn 入口在本體全部拆完之後才拆() {
             | Op::ReplaceFile { path, .. }
             | Op::RemoveFile { path, .. } => roots.check_in_uninstall_dir(path).is_ok(),
             Op::RegCreateKey { .. } | Op::RegSetValue { .. } => true,
-            Op::CreateShortcut { .. } | Op::AddPathEntry { .. } | Op::RemovePathEntry { .. } => {
-                false
-            }
+            Op::CreateShortcut { .. }
+            | Op::AddPathEntry { .. }
+            | Op::RemovePathEntry { .. }
+            | Op::CreateDesktopShortcut { .. }
+            | Op::RemoveDesktopShortcut { .. } => false,
         })
         .collect();
     let first = is_entry.iter().position(|&e| e).expect("要有入口");
@@ -864,4 +867,89 @@ fn 解除安裝要檢查的檔案() {
     s.plain().unwrap();
     let files = files_in_use_check(&journal_of(&s));
     assert!(files.contains(&s.dir.join("app.exe")), "{files:?}");
+}
+
+/// 和 [`installed`] 相同，但是裝之前桌面資料夾已經存在。
+fn installed_with_desktop() -> (Setup, Look) {
+    let s = Setup::new();
+    fs::create_dir_all(s.env().desktop_dir.as_ref().unwrap()).unwrap();
+    let before = look(&s);
+    s.plain().unwrap();
+    (s, before)
+}
+
+/// 在裝好的日誌後面接一段，只建立桌面捷徑。
+fn add_desktop_shortcut(s: &Setup) -> PathBuf {
+    let desktop = s.env().desktop_dir.clone().unwrap();
+    let runs = journal::read(&journal_of(s)).unwrap();
+    let begin = runs.last().unwrap().begin.clone();
+    let roots = AllowedRoots::for_run(s.env(), &s.dir, &begin.app_id).unwrap();
+    let mut w = JournalWriter::begin(&journal_of(s), begin).unwrap();
+    let mut rec = Recorder::new(&mut w, &roots);
+    let made =
+        desktop::create(&mut rec, &roots, "Foo.lnk", &s.dir.join("app.exe")).expect("寫日誌");
+    assert!(matches!(made, desktop::Created::Created), "{made:?}");
+    w.commit().unwrap();
+    desktop.join("Foo.lnk")
+}
+
+#[test]
+fn 桌面移動之後_解除安裝仍然刪掉捷徑() {
+    let (s, _) = installed_with_desktop();
+    let moved = s.t.root.join("MovedDesktop");
+    fs::create_dir_all(&moved).unwrap();
+    let link = add_desktop_shortcut(&s);
+    fs::rename(&link, moved.join("Foo.lnk")).unwrap();
+    let mut env = s.env().clone();
+    env.desktop_dir = Some(moved.clone());
+
+    let r = uninstall(&env, &journal_of(&s)).unwrap();
+    assert!(r.report.is_clean());
+    assert!(!moved.join("Foo.lnk").exists());
+    assert!(!s.dir.exists() && !s.udir().exists());
+    assert!(!registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
+}
+
+#[test]
+fn 沒有桌面時_含桌面捷徑的日誌仍然可以解除安裝() {
+    let (s, before) = installed_with_desktop();
+    let link = add_desktop_shortcut(&s);
+    let mut env = s.env().clone();
+    env.desktop_dir = None;
+
+    let r = uninstall(&env, &journal_of(&s)).unwrap();
+    assert!(r.report.is_clean());
+    assert!(link.exists(), "找不到桌面時不更動任何檔案");
+    fs::remove_file(&link).unwrap();
+    assert_gone(&s, &before);
+}
+
+#[test]
+fn 桌面捷徑刪不掉時回報未完成_重跑會接著拆() {
+    let (s, before) = installed_with_desktop();
+    let link = add_desktop_shortcut(&s);
+    let locked = lock(&link);
+    let err = go(&s).unwrap_err();
+    assert!(matches!(err, UninstallError::Incomplete(_)), "{err:?}");
+    assert!(journal_of(&s).exists() && s.udir().exists());
+    drop(locked);
+    go(&s).unwrap();
+    assert!(!link.exists());
+    assert_gone(&s, &before);
+}
+
+#[test]
+fn 桌面捷徑算本體() {
+    let (s, _) = installed_with_desktop();
+    add_desktop_shortcut(&s);
+    let runs = journal::read(&journal_of(&s)).unwrap();
+    let roots = AllowedRoots::for_run(s.env(), &s.dir, crate::install::tests::APP_ID).unwrap();
+    let (body, entry) = split(&runs, &roots);
+    let count = |runs: &[Run]| {
+        runs.iter()
+            .flat_map(|r| &r.ops)
+            .filter(|op| matches!(op, Op::CreateDesktopShortcut { .. }))
+            .count()
+    };
+    assert_eq!((count(&body), count(&entry)), (1, 0));
 }

@@ -113,6 +113,7 @@ ui::texts! {
     // 結果頁清單中的固定名稱
     ITEM_INSTALL_DIR { tw: "安裝資料夾", cn: "安装文件夹", en: "Install folder", ja: "インストール先のフォルダー" },
     ITEM_SHORTCUT { tw: "「開始」功能表的捷徑", cn: "“开始”菜单快捷方式", en: "Start menu shortcut", ja: "スタート メニューのショートカット" },
+    ITEM_DESKTOP { tw: "桌面捷徑", cn: "桌面快捷方式", en: "Desktop shortcut", ja: "デスクトップのショートカット" },
     ITEM_REGISTRY { tw: "登錄中的項目", cn: "注册表中的项目", en: "Registry entries", ja: "レジストリの項目" },
     ITEM_UNKNOWN { tw: "部分已安裝的項目", cn: "部分已安装的项目", en: "Some installed items", ja: "インストールされた項目の一部" },
 

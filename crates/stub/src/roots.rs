@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError};
 use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesW, GetFullPathNameW, GetLongPathNameW,
-    INVALID_FILE_ATTRIBUTES,
+    FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, GetFileAttributesW, GetFullPathNameW,
+    GetLongPathNameW, INVALID_FILE_ATTRIBUTES, WIN32_FIND_DATAW,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, FOLDERID_CommonStartMenu, FOLDERID_Desktop, FOLDERID_Documents,
@@ -30,7 +30,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::{GUID, PCWSTR};
 
 use crate::env::{Env, Scope, known_folder};
-use crate::journal::{Op, RegRoot};
+use crate::journal::{Op, RegRoot, desktop_name_ok};
 use crate::product::BACKUP_PREFIX;
 
 /// 被擋下來的原因：哪一條規則、擋的是什麼。
@@ -130,6 +130,9 @@ pub struct AllowedRoots {
     data_dir: Comps,
     /// 解除安裝資料夾 `<data_dir>\<App ID>`（ADR-0009、ADR-0016）：只允許它直接底下的檔案。
     uninstall_dir: Comps,
+    /// 桌面（ADR-0020）。沒有可以使用的桌面時是 `None`。只有桌面捷徑的兩種項目使用它。
+    /// 用 `Box` 是為了讓這個結構維持小的大小，含有它的列舉才不會讓 clippy 回報各變體大小差距過大。
+    desktop_dir: Option<Box<Comps>>,
 }
 
 /// 這一段（`run`）的備份暫存資料夾名：`.dew-<run>`（ADR-0013 第 3 點）。
@@ -324,6 +327,47 @@ fn check_no_reparse(root_len: usize, target: &[Vec<u16>]) -> Result<(), Rule> {
     Ok(())
 }
 
+/// 重新導向點的種類是不是雲端檔案（ADR-0020 第 6 節）：`IO_REPARSE_TAG_CLOUD`（0x9000001A）
+/// 和 `IO_REPARSE_TAG_CLOUD_1` 到 `_F`（0x9000101A 到 0x9000F01A）。只有桌面捷徑的檢查使用。
+pub(crate) fn is_cloud_tag(tag: u32) -> bool {
+    tag & 0xFFFF_0FFF == 0x9000_001A
+}
+
+/// 讀出 `path` 這一項的重新導向點種類。`path` 是 [`api_path`] 的結果，而且不是磁碟機根目錄。
+fn reparse_tag(path: &[u16]) -> windows::core::Result<u32> {
+    let mut data = WIN32_FIND_DATAW::default();
+    // SAFETY: path 以 0 結尾；data 是自己的輸出變數。名稱不含萬用字元，所以只會找到這一項。
+    let find = unsafe { FindFirstFileW(PCWSTR(path.as_ptr()), &mut data) }?;
+    // SAFETY: 剛開成功的搜尋控制代碼。
+    let _ = unsafe { FindClose(find) };
+    Ok(data.dwReserved0)
+}
+
+/// 桌面捷徑用的規則 6：從桌面資料夾到目標，已經存在的每一層如果是重新導向點，
+/// 種類必須是雲端檔案。其他位置仍然使用 [`check_no_reparse`]。
+fn check_only_cloud_reparse(root_len: usize, target: &[Vec<u16>]) -> Result<(), Rule> {
+    for depth in root_len..=target.len() {
+        let p = api_path(&target[..depth]);
+        // SAFETY: p 以 0 結尾。GetFileAttributesW 不跟隨最後一層的重新導向點。
+        let attr = unsafe { GetFileAttributesW(PCWSTR(p.as_ptr())) };
+        if attr == INVALID_FILE_ATTRIBUTES {
+            // SAFETY: 緊接在失敗的呼叫之後讀錯誤碼。
+            let err = unsafe { GetLastError() };
+            if err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
+                return Ok(());
+            }
+            return Err(Rule::Io(windows::core::Error::from(err).message()));
+        }
+        if attr & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            let tag = reparse_tag(&p).map_err(|e| Rule::Io(e.message()))?;
+            if !is_cloud_tag(tag) {
+                return Err(Rule::ReparsePoint);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `SYSTEM_DIRS` 裡所有人的程式集那一項的名稱。`for_run` 靠它辨認這一項。
 const COMMON_PROGRAMS: &str = "所有人的程式集";
 
@@ -474,6 +518,22 @@ impl AllowedRoots {
             }
         }
 
+        // 桌面（ADR-0020）：不符合規則時視為沒有桌面，不讓 `for_run` 失敗。
+        // 不能是磁碟機根目錄、在 Windows 底下，也不能是安裝目錄、捷徑資料夾、
+        // 本程式自己的資料夾或在它們底下。
+        let desktop = env
+            .desktop_dir
+            .as_deref()
+            .and_then(|p| normalize(p).ok())
+            .filter(|d| {
+                d.len() >= 2
+                    && !windows.as_ref().is_some_and(|w| starts_with(d, w))
+                    && ![&install, &shortcut, &data]
+                        .iter()
+                        .any(|root| starts_with(d, root))
+            })
+            .map(Box::new);
+
         // 登錄表：uninstall_key_parent\<App ID>。
         let mut reg_key = split_key(&env.uninstall_key_parent).ok_or_else(|| Reject {
             rule: Rule::BadKey,
@@ -489,6 +549,7 @@ impl AllowedRoots {
             path_key: env.path_key.clone(),
             data_dir: data,
             uninstall_dir: uninstall,
+            desktop_dir: desktop,
         })
     }
 
@@ -685,6 +746,60 @@ impl AllowedRoots {
         Ok(())
     }
 
+    /// 桌面上名稱為 `name` 的捷徑的完整路徑。沒有可以使用的桌面時是 `Ok(None)`。
+    ///
+    /// 回傳的路徑一定是桌面直接一層的 `.lnk`。桌面資料夾和目標只允許雲端檔案的重新導向點。
+    pub(crate) fn desktop_shortcut_path(&self, name: &str) -> Result<Option<PathBuf>, Reject> {
+        let reject = |rule| Reject {
+            rule,
+            target: name.to_string(),
+        };
+        if !desktop_name_ok(name) {
+            return Err(reject(Rule::NotShortcut));
+        }
+        let Some(desktop) = &self.desktop_dir else {
+            return Ok(None);
+        };
+        let mut joined = std::ffi::OsString::from_wide(&join(desktop));
+        joined.push("\\");
+        joined.push(name);
+        let c = normalize(Path::new(&joined)).map_err(reject)?;
+        // 正規化會把 8.3 短檔名轉成長檔名，長檔名的副檔名可能不是 `.lnk`，所以轉完要再檢查一次。
+        let name_ok = c
+            .last()
+            .is_some_and(|n| desktop_name_ok(&String::from_utf16_lossy(n)));
+        if c.len() != desktop.len() + 1 || !starts_with(&c, desktop) || !name_ok {
+            return Err(reject(Rule::NotShortcut));
+        }
+        check_only_cloud_reparse(desktop.len(), &c).map_err(reject)?;
+        Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(&join(
+            &c,
+        )))))
+    }
+
+    /// 桌面捷徑的兩種項目：`name` 是正確的檔名，`target` 在安裝目錄底下而且不是安裝目錄本身。
+    /// 這裡只比對文字。桌面的重新導向點在動手時由 [`Self::desktop_shortcut_path`] 檢查。
+    fn check_desktop_op(&self, name: &str, target: &Path) -> Result<(), Reject> {
+        if !desktop_name_ok(name) {
+            return Err(Reject {
+                rule: Rule::NotShortcut,
+                target: name.to_string(),
+            });
+        }
+        let reject = |rule| Reject {
+            rule,
+            target: target.display().to_string(),
+        };
+        let c = normalize(target).map_err(reject)?;
+        if !starts_with(&c, &self.install_dir) {
+            return Err(reject(Rule::OutsideRoots));
+        }
+        if c.len() == self.install_dir.len() {
+            return Err(reject(Rule::IsRoot));
+        }
+        Ok(())
+    }
+
     /// 依動作種類檢查，005 每一項還原前都呼叫這個：
     ///
     /// - `create_file`：安裝目錄底下，或解除安裝資料夾**直接底下**（uninstall.exe）。
@@ -696,6 +811,8 @@ impl AllowedRoots {
     ///   或是捷徑資料夾底下直接一層的 `.lnk`（升級時搬走舊捷徑）。
     ///   `backup` 只能在**這一段**（`run`，也就是這行所在的那段）自己的備份位置，見 [`Self::check_backup`]。
     /// - `add_path_entry`、`remove_path_entry`：`dir` 是安裝目錄或在它底下。
+    /// - `create_desktop_shortcut`、`remove_desktop_shortcut`：`name` 是桌面捷徑的檔名，
+    ///   `target` 在安裝目錄底下。沒有可以使用的桌面時也放行，因為還原時不會做任何事。
     pub fn check_op(&self, op: &Op, run: &str) -> Result<(), Reject> {
         match op {
             Op::CreateFile { path, .. } => self.check_file(path),
@@ -717,6 +834,8 @@ impl AllowedRoots {
             Op::AddPathEntry { dir, .. } | Op::RemovePathEntry { dir, .. } => {
                 self.check_path_entry(dir)
             }
+            Op::CreateDesktopShortcut { name, target }
+            | Op::RemoveDesktopShortcut { name, target } => self.check_desktop_op(name, target),
         }
     }
 }

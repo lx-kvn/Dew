@@ -1,6 +1,6 @@
 # 151：安裝和更新時處理桌面捷徑
 
-- 狀態：待做。開始之前，由 Opus 依照任務單 150 完成後的簽章核對一次
+- 狀態：進行中。Opus 已經依照任務單 150 的簽章核對過，不需要修改
 - 危險區：是。`install.rs` 和 `install/`
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查
@@ -75,6 +75,8 @@ pub(super) fn apply(
 | `Removed` | 已移除舊的桌面捷徑 |
 | `NotThere`，而且沒有接著建立 | 使用者已經移除桌面捷徑，沒有再建立 |
 | `Removed::Failed(e)` | 無法移除舊的桌面捷徑，照常繼續：{e} |
+
+`Created::Failed` 之後，日誌仍然有 `create_desktop_shortcut`，所以下次更新時 `owned` 有值。這時依照第 2 節的表格處理，不需要另外判斷捷徑是否真的存在。
 
 `RecordError` 以現有的 `record_step("記桌面捷徑")` 轉換。
 

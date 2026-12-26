@@ -17,6 +17,8 @@ use crate::env::testing::TestEnv;
 use crate::journal::{self, JournalWriter, RegRoot, RegValue, RunScope};
 
 const APP: &str = "com.example.undo";
+/// 直接呼叫 `undo_one` 時使用的段識別碼。
+const RUN_ID: &str = "r1";
 
 struct Setup {
     t: TestEnv,
@@ -65,6 +67,143 @@ impl Setup {
     fn lnk(&self, name: &str) -> PathBuf {
         self.t.env.start_menu_dir.join(name)
     }
+}
+
+// ---- 桌面捷徑（ADR-0020） ----
+
+impl Setup {
+    fn desktop(&self) -> PathBuf {
+        self.t.env.desktop_dir.clone().unwrap()
+    }
+
+    /// 只含一個桌面項目的已完成日誌，還原之後回傳那一項的結果。
+    fn undo_desktop(&self, op: Op, mode: Mode) -> Outcome {
+        let mut w = self.begin();
+        w.record(&[op]).unwrap();
+        w.commit().unwrap();
+        let mut report = undo(&self.runs(), mode, &self.roots);
+        fs::remove_file(&self.journal).unwrap();
+        report.items.remove(0).outcome
+    }
+
+    fn create_op(&self) -> Op {
+        Op::CreateDesktopShortcut {
+            name: "Foo.lnk".into(),
+            target: self.dir.join("app.exe"),
+        }
+    }
+
+    fn remove_op(&self) -> Op {
+        Op::RemoveDesktopShortcut {
+            name: "Foo.lnk".into(),
+            target: self.dir.join("app.exe"),
+        }
+    }
+}
+
+#[test]
+fn 還原建立桌面捷徑的每一種情況() {
+    for mode in [Mode::Rollback, Mode::Uninstall] {
+        let s = Setup::new();
+        let link = s.desktop().join("Foo.lnk");
+        // 桌面資料夾不存在；日誌已經寫入但是檔案還沒有建立。
+        let o = s.undo_desktop(s.create_op(), mode);
+        assert!(matches!(o, Outcome::Skipped(Why::NotFound)), "{o}");
+        fs::create_dir_all(s.desktop()).unwrap();
+        let o = s.undo_desktop(s.create_op(), mode);
+        assert!(matches!(o, Outcome::Skipped(Why::NotFound)), "{o}");
+
+        fs::create_dir(&link).unwrap();
+        let o = s.undo_desktop(s.create_op(), mode);
+        assert!(matches!(o, Outcome::Kept(Why::WrongKind)), "{o}");
+        assert!(link.is_dir());
+        fs::remove_dir(&link).unwrap();
+
+        fs::write(&link, b"x").unwrap();
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&link)
+            .unwrap();
+        let o = s.undo_desktop(s.create_op(), mode);
+        assert!(matches!(o, Outcome::Failed(_)), "{o}");
+        drop(locked);
+
+        let o = s.undo_desktop(s.create_op(), mode);
+        assert!(matches!(o, Outcome::Done), "{o}");
+        assert!(!link.exists());
+
+        // 唯讀的捷徑也刪得掉。
+        fs::write(&link, b"x").unwrap();
+        let mut perm = fs::metadata(&link).unwrap().permissions();
+        perm.set_readonly(true);
+        fs::set_permissions(&link, perm).unwrap();
+        let o = s.undo_desktop(s.create_op(), mode);
+        assert!(matches!(o, Outcome::Done), "{o}");
+        assert!(!link.exists());
+
+        // 捷徑的位置是 junction。
+        let outside = s.t.root.join("Outside");
+        fs::create_dir_all(&outside).unwrap();
+        junction(&link, &outside);
+        let o = s.undo_desktop(s.create_op(), mode);
+        assert!(matches!(o, Outcome::Refused(_)), "{o}");
+        assert!(link.exists() && outside.is_dir());
+    }
+}
+
+#[test]
+fn 還原移除桌面捷徑的每一種情況() {
+    let s = Setup::new();
+    let link = s.desktop().join("Foo.lnk");
+
+    let o = s.undo_desktop(s.remove_op(), Mode::Rollback);
+    assert!(matches!(o, Outcome::Skipped(Why::NotFound)), "{o}");
+    assert!(!s.desktop().exists(), "不建立桌面資料夾");
+
+    fs::create_dir_all(s.desktop()).unwrap();
+    let o = s.undo_desktop(s.remove_op(), Mode::Uninstall);
+    assert!(matches!(o, Outcome::Skipped(Why::NotFound)), "{o}");
+    assert!(!link.exists());
+
+    let o = s.undo_desktop(s.remove_op(), Mode::Rollback);
+    assert!(matches!(o, Outcome::Done), "{o}");
+    assert_eq!(
+        crate::ops::shortcut::link_target(&link).unwrap(),
+        s.dir.join("app.exe")
+    );
+
+    // 日誌已經寫入但是檔案還沒有移除：同名的項目不蓋掉。
+    fs::write(&link, b"mine").unwrap();
+    let o = s.undo_desktop(s.remove_op(), Mode::Rollback);
+    assert!(matches!(o, Outcome::Skipped(Why::NotFound)), "{o}");
+    assert_eq!(fs::read(&link).unwrap(), b"mine");
+
+    // 沒有可以使用的桌面。
+    let mut env = s.t.env.clone();
+    env.desktop_dir = None;
+    let roots = AllowedRoots::for_run(&env, &s.dir, APP).unwrap();
+    for op in [s.create_op(), s.remove_op()] {
+        let o = undo_one(&op, RUN_ID, Mode::Rollback, &roots);
+        assert!(matches!(o, Outcome::Skipped(Why::NotFound)), "{o}");
+    }
+    assert_eq!(fs::read(&link).unwrap(), b"mine");
+}
+
+#[test]
+fn 桌面是_junction_時拒絕還原_指過去的地方沒被動() {
+    let s = Setup::new();
+    let outside = s.t.root.join("Outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("Foo.lnk"), b"victim").unwrap();
+    junction(&s.desktop(), &outside);
+
+    for op in [s.create_op(), s.remove_op()] {
+        let o = s.undo_desktop(op, Mode::Rollback);
+        assert!(matches!(o, Outcome::Refused(_)), "{o}");
+    }
+    assert_eq!(fs::read(outside.join("Foo.lnk")).unwrap(), b"victim");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
 }
 
 // ---- 測試用的「先記再做」 ----

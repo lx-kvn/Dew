@@ -109,11 +109,15 @@ pub enum Op {
     AddPathEntry { dir: PathBuf, created_value: bool },
     /// 從 PATH 移除一個由舊版加入的項目。`index` 是它原本的位置，從 0 開始。
     RemovePathEntry { dir: PathBuf, index: u32 },
+    /// 在桌面建立捷徑。`name` 是包含 `.lnk` 的檔名，資料夾由 `Env` 決定（ADR-0020）。
+    CreateDesktopShortcut { name: String, target: PathBuf },
+    /// 從桌面移除由舊版建立的捷徑。`target` 用來在回滾時重新建立。
+    RemoveDesktopShortcut { name: String, target: PathBuf },
 }
 
 impl Op {
     /// 所有種類在日誌裡的 `op` 名稱，順序與列舉的宣告順序相同。讀日誌時用來判斷一行是不是動作。
-    pub const NAMES: [&'static str; 9] = [
+    pub const NAMES: [&'static str; 11] = [
         "create_dir",
         "create_file",
         "reg_create_key",
@@ -123,6 +127,8 @@ impl Op {
         "remove_file",
         "add_path_entry",
         "remove_path_entry",
+        "create_desktop_shortcut",
+        "remove_desktop_shortcut",
     ];
 
     /// 這一項之後，日誌認為這個檔案路徑上應該是什麼內容。
@@ -130,7 +136,7 @@ impl Op {
     /// - `create_file`、`replace_file`：`Some((path, Some((size, crc32))))`，內容是新寫的檔案。
     /// - `remove_file`：`Some((path, None))`，檔案已經被搬走。
     /// - `create_dir`、`create_shortcut`、`reg_create_key`、`reg_set_value`、`add_path_entry`、
-    ///   `remove_path_entry`：`None`。
+    ///   `remove_path_entry`、`create_desktop_shortcut`、`remove_desktop_shortcut`：`None`。
     ///   捷徑沒有記錄大小和 CRC32，所以不算。
     pub fn file_content(&self) -> Option<(&Path, Option<(u64, u32)>)> {
         match self {
@@ -144,7 +150,9 @@ impl Op {
             | Op::RegSetValue { .. }
             | Op::CreateShortcut { .. }
             | Op::AddPathEntry { .. }
-            | Op::RemovePathEntry { .. } => None,
+            | Op::RemovePathEntry { .. }
+            | Op::CreateDesktopShortcut { .. }
+            | Op::RemoveDesktopShortcut { .. } => None,
         }
     }
 
@@ -157,6 +165,7 @@ impl Op {
     }
 
     /// 這一項把原本的檔案搬到哪裡：`replace_file`、`remove_file` 回傳 `Some((path, backup))`，其他都是 `None`。
+    /// `remove_desktop_shortcut` 沒有備份，所以也是 `None`。
     pub fn moved_aside(&self) -> Option<(&Path, &Path)> {
         match self {
             Op::ReplaceFile { path, backup, .. } | Op::RemoveFile { path, backup } => {
@@ -168,7 +177,9 @@ impl Op {
             | Op::RegSetValue { .. }
             | Op::CreateShortcut { .. }
             | Op::AddPathEntry { .. }
-            | Op::RemovePathEntry { .. } => None,
+            | Op::RemovePathEntry { .. }
+            | Op::CreateDesktopShortcut { .. }
+            | Op::RemoveDesktopShortcut { .. } => None,
         }
     }
 
@@ -184,6 +195,8 @@ impl Op {
             Op::RemoveFile { .. } => "remove_file",
             Op::AddPathEntry { .. } => "add_path_entry",
             Op::RemovePathEntry { .. } => "remove_path_entry",
+            Op::CreateDesktopShortcut { .. } => "create_desktop_shortcut",
+            Op::RemoveDesktopShortcut { .. } => "remove_desktop_shortcut",
         }
     }
 
@@ -211,6 +224,15 @@ impl Op {
             Op::AddPathEntry { dir, .. } | Op::RemovePathEntry { dir, .. } => {
                 if !dir.is_absolute() {
                     return Err("dir 不是絕對路徑");
+                }
+            }
+            Op::CreateDesktopShortcut { name, target }
+            | Op::RemoveDesktopShortcut { name, target } => {
+                if !target.is_absolute() {
+                    return Err("target 不是絕對路徑");
+                }
+                if !desktop_name_ok(name) {
+                    return Err("name 不是桌面捷徑的檔名");
                 }
             }
         }
@@ -243,6 +265,34 @@ pub fn owned_path_entry(runs: &[Run]) -> Option<PathBuf> {
         match op {
             Op::AddPathEntry { dir, .. } => owned = Some(dir.clone()),
             Op::RemovePathEntry { .. } => owned = None,
+            _ => {}
+        }
+    }
+    owned
+}
+
+/// 桌面捷徑的檔名是否正確：只有一個元件，副檔名是 `.lnk`。
+///
+/// 一定要以 `.lnk` 結尾，所以 `.`、`..` 和結尾是空白的名稱不需要另外檢查。
+pub(crate) fn desktop_name_ok(name: &str) -> bool {
+    const EXT: &[u8] = b".lnk";
+    let b = name.as_bytes();
+    b.len() > EXT.len()
+        && b[b.len() - EXT.len()..].eq_ignore_ascii_case(EXT)
+        && !name.chars().any(|c| c < ' ' || r#"\/:*?"<>|"#.contains(c))
+        && name.encode_utf16().count() <= 255
+}
+
+/// 目前由 Dew 建立的桌面捷徑：最後一個還沒有被移除的 `create_desktop_shortcut`。
+/// 依照順序走過沒有回滾的段。呼叫的人只傳入已經完成的段。
+pub fn owned_desktop_shortcut(runs: &[Run]) -> Option<(String, PathBuf)> {
+    let mut owned = None;
+    for op in live_runs(runs).flat_map(|r| &r.ops) {
+        match op {
+            Op::CreateDesktopShortcut { name, target } => {
+                owned = Some((name.clone(), target.clone()));
+            }
+            Op::RemoveDesktopShortcut { .. } => owned = None,
             _ => {}
         }
     }

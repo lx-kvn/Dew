@@ -28,7 +28,7 @@ use windows::Win32::Storage::FileSystem::{
 use crate::journal::{Op, Run, RunBegin};
 pub use crate::ops::remove::{Outcome, Why};
 use crate::ops::remove::{delete_empty_dir, delete_file, final_path, to_io};
-use crate::ops::{path_env, registry};
+use crate::ops::{desktop, path_env, registry};
 use crate::roots::{AllowedRoots, Reject, Rule, opened_matches};
 
 /// 還原的模式。
@@ -126,6 +126,13 @@ fn undo_one(op: &Op, run: &str, mode: Mode, roots: &AllowedRoots) -> Outcome {
                 let (root, key) = roots.path_location();
                 reg(path_env::undo_remove(root, key, dir, *index))
             }
+        },
+        // 桌面的資料夾只取自允許的根，日誌只記錄檔名。
+        Op::CreateDesktopShortcut { name, .. } => desktop::undo_create(roots, name),
+        // 解除安裝：舊版的捷徑在那一段就移除了，不放回去。回滾：重新建立。
+        Op::RemoveDesktopShortcut { name, target } => match mode {
+            Mode::Uninstall => Outcome::Skipped(Why::NotFound),
+            Mode::Rollback => desktop::undo_remove(roots, name, target),
         },
     }
 }

@@ -174,7 +174,7 @@ pub fn create_shortcut(
     Ok(path)
 }
 
-fn save_link(path: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn save_link(path: &Path, target: &Path) -> io::Result<()> {
     let _com = ComGuard::init()?;
     let target_w = wide(target);
     let workdir_w = target.parent().map(wide);

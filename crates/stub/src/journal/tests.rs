@@ -67,6 +67,14 @@ fn every_op(dir: &Path) -> Vec<Op> {
             dir: dir.join("old"),
             index: 3,
         },
+        Op::CreateDesktopShortcut {
+            name: "中文.lnk".into(),
+            target: dir.join("bin").join("中文.exe"),
+        },
+        Op::RemoveDesktopShortcut {
+            name: "Old.lnk".into(),
+            target: dir.join("bin").join("old.exe"),
+        },
     ]
 }
 
@@ -797,7 +805,7 @@ fn 名稱清單_涵蓋每一種() {
             seen.push(op.name());
         }
     }
-    assert_eq!(seen.len(), 9);
+    assert_eq!(seen.len(), 11);
     let mut a = seen.clone();
     let mut b = Op::NAMES.to_vec();
     a.sort_unstable();
@@ -834,7 +842,9 @@ fn 檔案內容_每一種() {
             | Op::RegSetValue { .. }
             | Op::CreateShortcut { .. }
             | Op::AddPathEntry { .. }
-            | Op::RemovePathEntry { .. } => assert_eq!(got, None),
+            | Op::RemovePathEntry { .. }
+            | Op::CreateDesktopShortcut { .. }
+            | Op::RemoveDesktopShortcut { .. } => assert_eq!(got, None),
         }
     }
 }
@@ -857,7 +867,9 @@ fn 寫入的檔案_每一種() {
             | Op::RegSetValue { .. }
             | Op::CreateShortcut { .. }
             | Op::AddPathEntry { .. }
-            | Op::RemovePathEntry { .. } => assert_eq!(got, None),
+            | Op::RemovePathEntry { .. }
+            | Op::CreateDesktopShortcut { .. }
+            | Op::RemoveDesktopShortcut { .. } => assert_eq!(got, None),
         }
     }
 }
@@ -877,7 +889,9 @@ fn 搬走的檔案_每一種() {
             | Op::RegSetValue { .. }
             | Op::CreateShortcut { .. }
             | Op::AddPathEntry { .. }
-            | Op::RemovePathEntry { .. } => assert_eq!(got, None),
+            | Op::RemovePathEntry { .. }
+            | Op::CreateDesktopShortcut { .. }
+            | Op::RemoveDesktopShortcut { .. } => assert_eq!(got, None),
         }
     }
 }
@@ -967,7 +981,11 @@ fn path_項目的_dir_是相對路徑時拒絕() {
 
 #[test]
 fn path_項目的名稱排在最後() {
-    assert_eq!(Op::NAMES[7..], ["add_path_entry", "remove_path_entry"]);
+    assert_eq!(Op::NAMES[7..9], ["add_path_entry", "remove_path_entry"]);
+    assert_eq!(
+        Op::NAMES[9..],
+        ["create_desktop_shortcut", "remove_desktop_shortcut"]
+    );
 }
 
 #[test]
@@ -1006,4 +1024,133 @@ fn owned_path_entry_的五種情況() {
         Some(dir.join("b"))
     );
     assert_eq!(owned_path_entry(&[run(vec![add("a")], true)]), None);
+}
+
+#[test]
+fn 桌面捷徑檔名的每一項規則() {
+    for ok in ["a.lnk", "中文 名稱.LNK", "..x.Lnk", "a.b.lnk"] {
+        assert!(desktop_name_ok(ok), "{ok:?}");
+    }
+    for bad in [
+        "",
+        ".lnk",
+        "a",
+        "a.lnkx",
+        "a.lnk ",
+        "a.lnk.",
+        "..",
+        r"sub\a.lnk",
+        "sub/a.lnk",
+        r"..\x.lnk",
+        "C:a.lnk",
+        "a:b.lnk",
+        "a*.lnk",
+        "a?.lnk",
+        "a\".lnk",
+        "a<.lnk",
+        "a>.lnk",
+        "a|.lnk",
+        "a\0.lnk",
+        "a\u{1f}.lnk",
+    ] {
+        assert!(!desktop_name_ok(bad), "{bad:?}");
+    }
+    // 上限以 UTF-16 單位計算。
+    assert!(desktop_name_ok(&format!("{}.lnk", "a".repeat(251))));
+    assert!(!desktop_name_ok(&format!("{}.lnk", "a".repeat(252))));
+    assert!(!desktop_name_ok(&format!(
+        "{}.lnk",
+        "\u{1F600}".repeat(126)
+    )));
+}
+
+#[test]
+fn 桌面捷徑項目的欄位不合規則時_寫入和讀取都失敗() {
+    let f = fixture();
+    let target = f.dir.join("app.exe");
+    let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    w.record(&[Op::CreateDesktopShortcut {
+        name: "App.lnk".into(),
+        target: target.clone(),
+    }])
+    .unwrap();
+    for op in [
+        Op::CreateDesktopShortcut {
+            name: r"..\x.lnk".into(),
+            target: target.clone(),
+        },
+        Op::RemoveDesktopShortcut {
+            name: "App.lnk".into(),
+            target: PathBuf::from("app.exe"),
+        },
+    ] {
+        assert!(w.record(&[op]).is_err());
+    }
+    w.commit().unwrap();
+
+    let good = fs::read(&f.path).unwrap();
+    for (field, value) in [
+        ("name", r"sub\x.lnk"),
+        ("name", r"..\x.lnk"),
+        ("target", "app.exe"),
+    ] {
+        let mut lines = lines_of(&good);
+        let mut v: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
+        v[field] = value.into();
+        lines[1] = v.to_string();
+        fs::write(&f.path, join(&lines)).unwrap();
+        assert!(read(&f.path).is_err(), "{field} = {value}");
+    }
+}
+
+#[test]
+fn owned_desktop_shortcut_的每一種情況() {
+    let dir = Path::new(r"C:\x");
+    let create = |name: &str| Op::CreateDesktopShortcut {
+        name: name.into(),
+        target: dir.join("a.exe"),
+    };
+    let remove = |name: &str| Op::RemoveDesktopShortcut {
+        name: name.into(),
+        target: dir.join("a.exe"),
+    };
+    let run = |ops: Vec<Op>, aborted: bool| Run {
+        id: "r".into(),
+        begin: begin_info(dir),
+        ops,
+        committed: !aborted,
+        aborted,
+    };
+    let owned = |name: &str| Some((name.to_string(), dir.join("a.exe")));
+
+    assert_eq!(owned_desktop_shortcut(&[run(vec![], false)]), None);
+    assert_eq!(
+        owned_desktop_shortcut(&[run(vec![create("a.lnk")], false)]),
+        owned("a.lnk")
+    );
+    assert_eq!(
+        owned_desktop_shortcut(&[
+            run(vec![create("a.lnk")], false),
+            run(vec![remove("a.lnk")], false),
+        ]),
+        None
+    );
+    assert_eq!(
+        owned_desktop_shortcut(&[
+            run(vec![create("a.lnk")], false),
+            run(vec![remove("a.lnk"), create("b.lnk")], false),
+        ]),
+        owned("b.lnk")
+    );
+    assert_eq!(
+        owned_desktop_shortcut(&[
+            run(vec![create("a.lnk")], false),
+            run(vec![create("b.lnk")], false),
+        ]),
+        owned("b.lnk")
+    );
+    assert_eq!(
+        owned_desktop_shortcut(&[run(vec![create("a.lnk")], true)]),
+        None
+    );
 }

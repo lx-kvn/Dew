@@ -812,6 +812,7 @@ impl App {
                 Item::Path(path) => path.clone(),
                 Item::InstallDir => self.tr(texts::ITEM_INSTALL_DIR).to_string(),
                 Item::StartMenuShortcut => self.tr(texts::ITEM_SHORTCUT).to_string(),
+                Item::DesktopShortcut => self.tr(texts::ITEM_DESKTOP).to_string(),
                 Item::Registry => self.tr(texts::ITEM_REGISTRY).to_string(),
                 Item::Unknown => self.tr(texts::ITEM_UNKNOWN).to_string(),
             })

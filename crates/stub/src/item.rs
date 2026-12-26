@@ -14,6 +14,8 @@ pub enum Item {
     InstallDir,
     /// 開始功能表的捷徑。
     StartMenuShortcut,
+    /// 桌面捷徑。
+    DesktopShortcut,
     /// 登錄表中的項目。
     Registry,
     /// 無法得知是哪一個項目。

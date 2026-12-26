@@ -1975,7 +1975,7 @@ fn cleanup_previous(
 }
 
 /// 手動測試用：確認 `reg_root` 在測試前綴底下，並把測試環境的 Uninstall 上層機碼和
-/// 開始功能表資料夾先建好（正式環境裡它們一定存在，不記日誌）。
+/// 開始功能表資料夾和桌面先建好（正式環境裡它們一定存在，不記日誌）。
 pub fn prepare_test_env(env: &Env, reg_root: &str) -> io::Result<()> {
     let ok = reg_root.starts_with(TEST_REG_PREFIX)
         && reg_root.len() > TEST_REG_PREFIX.len()
@@ -1990,6 +1990,9 @@ pub fn prepare_test_env(env: &Env, reg_root: &str) -> io::Result<()> {
         ));
     }
     fs::create_dir_all(&env.start_menu_dir)?;
+    if let Some(desktop) = &env.desktop_dir {
+        fs::create_dir_all(desktop)?;
+    }
     create_test_key(&env.uninstall_key_parent)?;
     create_test_key(&env.path_key)
 }

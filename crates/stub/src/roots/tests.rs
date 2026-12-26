@@ -964,3 +964,107 @@ fn path_項目的登錄表位置取自_env() {
         (RegRoot::Hkcu, env.path_key.as_str())
     );
 }
+
+#[test]
+fn 雲端檔案的重新導向點種類() {
+    for tag in [0x9000_001A, 0x9000_101A, 0x9000_F01A] {
+        assert!(is_cloud_tag(tag), "{tag:#x}");
+    }
+    for tag in [0xA000_0003, 0xA000_000C, 0] {
+        assert!(!is_cloud_tag(tag), "{tag:#x}");
+    }
+}
+
+#[test]
+fn 不能使用的桌面_for_run_成功而且沒有路徑() {
+    let windows = known_folder(&FOLDERID_Windows).unwrap();
+    let base = fake_env();
+    let cases = [
+        None,
+        Some(PathBuf::from(r"\\server\share\Desktop")),
+        Some(PathBuf::from(r"C:\")),
+        Some(windows.clone()),
+        Some(windows.join("Desktop")),
+        Some(install()),
+        Some(install().join("Desktop")),
+        Some(base.start_menu_dir.clone()),
+        Some(base.start_menu_dir.join("Desktop")),
+        Some(base.data_dir.clone()),
+        Some(base.data_dir.join("Desktop")),
+    ];
+    for desktop in cases {
+        let mut env = fake_env();
+        env.desktop_dir = desktop.clone();
+        let r = AllowedRoots::for_run(&env, &install(), APP).unwrap();
+        assert_eq!(r.desktop_shortcut_path("a.lnk"), Ok(None), "{desktop:?}");
+        // 沒有桌面時，日誌裡的桌面項目仍然放行。
+        r.check_op(
+            &Op::CreateDesktopShortcut {
+                name: "a.lnk".into(),
+                target: install().join("a.exe"),
+            },
+            RUN,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn 桌面捷徑的項目和路徑() {
+    let r = roots();
+    let desktop = fake_env().desktop_dir.unwrap();
+    assert_eq!(
+        r.desktop_shortcut_path("a.lnk"),
+        Ok(Some(desktop.join("a.lnk")))
+    );
+    for name in [r"..\a.lnk", r"sub\a.lnk", "a.exe", ""] {
+        assert_eq!(
+            r.desktop_shortcut_path(name).unwrap_err().rule,
+            Rule::NotShortcut,
+            "{name:?}"
+        );
+    }
+
+    let ops = |name: &str, target: PathBuf| {
+        [
+            Op::CreateDesktopShortcut {
+                name: name.into(),
+                target: target.clone(),
+            },
+            Op::RemoveDesktopShortcut {
+                name: name.into(),
+                target,
+            },
+        ]
+    };
+    for op in ops("a.lnk", install().join(r"bin\a.exe")) {
+        r.check_op(&op, RUN).unwrap();
+    }
+    for (name, target, rule) in [
+        (r"..\a.lnk", install().join("a.exe"), Rule::NotShortcut),
+        ("a.lnk", install(), Rule::IsRoot),
+        ("a.lnk", desktop.join("a.exe"), Rule::OutsideRoots),
+        (
+            "a.lnk",
+            PathBuf::from(format!(r"{LOCAL}\Programs\Foobar\a.exe")),
+            Rule::OutsideRoots,
+        ),
+        ("a.lnk", install().join(r"..\a.exe"), Rule::DotComponent),
+    ] {
+        for op in ops(name, target.clone()) {
+            assert_eq!(rule_of(r.check_op(&op, RUN)), rule, "{name} {target:?}");
+        }
+    }
+
+    // 其他項目的規則不能因此允許桌面。
+    let on_desktop = desktop.join("a.lnk");
+    assert_eq!(rule_of(r.check_path(&on_desktop)), Rule::OutsideRoots);
+    let file = Op::CreateFile {
+        path: on_desktop.clone(),
+        size: 0,
+        crc32: 0,
+    };
+    assert_eq!(rule_of(r.check_op(&file, RUN)), Rule::OutsideRoots);
+    let shortcut = Op::CreateShortcut { path: on_desktop };
+    assert_eq!(rule_of(r.check_op(&shortcut, RUN)), Rule::OutsideRoots);
+}

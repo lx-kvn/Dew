@@ -399,7 +399,11 @@ fn split(runs: &[Run], roots: &AllowedRoots) -> (Vec<Run>, Vec<Run>) {
             let k = k.to_ascii_lowercase();
             k == key || key.starts_with(&format!("{k}\\")) || k.starts_with(&format!("{key}\\"))
         }
-        Op::CreateShortcut { .. } | Op::AddPathEntry { .. } | Op::RemovePathEntry { .. } => false,
+        Op::CreateShortcut { .. }
+        | Op::AddPathEntry { .. }
+        | Op::RemovePathEntry { .. }
+        | Op::CreateDesktopShortcut { .. }
+        | Op::RemoveDesktopShortcut { .. } => false,
     };
     let part = |keep: &dyn Fn(&Op) -> bool| -> Vec<Run> {
         runs.iter()

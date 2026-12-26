@@ -1449,6 +1449,9 @@ fn left_over(report: &Report, install_dir: &Path) -> Vec<Item> {
             | Op::ReplaceFile { path, .. }
             | Op::RemoveFile { path, .. } => Item::from_path(path, install_dir),
             Op::CreateShortcut { .. } => Item::StartMenuShortcut,
+            Op::CreateDesktopShortcut { .. } | Op::RemoveDesktopShortcut { .. } => {
+                Item::DesktopShortcut
+            }
             Op::RegCreateKey { .. }
             | Op::RegSetValue { .. }
             | Op::AddPathEntry { .. }
@@ -1775,7 +1778,11 @@ fn fit_items(list: Vec<Item>) -> Vec<Item> {
             used += match item {
                 // 路徑乘以 2 的理由和 `fit_list` 相同。另外加上種類名稱、括號、引號和逗號。
                 Item::Path(path) => path.len() * 2 + 16,
-                Item::InstallDir | Item::StartMenuShortcut | Item::Registry | Item::Unknown => 32,
+                Item::InstallDir
+                | Item::StartMenuShortcut
+                | Item::DesktopShortcut
+                | Item::Registry
+                | Item::Unknown => 32,
             };
             used <= LIST_LIMIT
         })
@@ -3395,6 +3402,32 @@ mod tests {
             }),
             rb(Cause::Other)
         );
+    }
+
+    #[test]
+    fn 沒拆掉的桌面捷徑列在清單裡() {
+        let dir = PathBuf::from(r"C:\t\Foo");
+        let failed = || Outcome::Failed(io::Error::other("busy"));
+        let target = dir.join("a.exe");
+        let report = Report {
+            items: vec![
+                item(
+                    Op::CreateDesktopShortcut {
+                        name: "a.lnk".into(),
+                        target: target.clone(),
+                    },
+                    failed(),
+                ),
+                item(
+                    Op::RemoveDesktopShortcut {
+                        name: "b.lnk".into(),
+                        target,
+                    },
+                    failed(),
+                ),
+            ],
+        };
+        assert_eq!(left_over(&report, &dir), [ListItem::DesktopShortcut]);
     }
 
     #[test]
