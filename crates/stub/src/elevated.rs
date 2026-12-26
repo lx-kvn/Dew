@@ -13,7 +13,7 @@ pub mod remote;
 
 pub use msg::{Finished, LineReader, MAX_LINE, MsgError, ToUi, ToWorker, WireCause, encode};
 pub use pipe::{Conn, PipeServer, Sender, connect};
-pub use remote::{CONNECT_TIMEOUT, DriveError, Event, WorkerProcess, drive};
+pub use remote::{CONNECT_TIMEOUT, DriveError, Driven, Event, RemoteDesktop, WorkerProcess, drive};
 
 #[cfg(test)]
 mod tests;

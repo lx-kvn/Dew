@@ -258,7 +258,7 @@ fn run_drive_named(exe: &Path, pipe: Option<&str>, args: impl Fn(&mut Command)) 
             WorkerProcess::from_handle(h)
         };
         let mut record = |e: Event| events.push(e);
-        drive(&mut launch, &mut record, &AtomicBool::new(false))
+        drive(&mut launch, &mut record, &AtomicBool::new(false)).map(|d| d.finished)
     };
     Run {
         result,

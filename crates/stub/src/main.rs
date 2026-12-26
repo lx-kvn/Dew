@@ -53,7 +53,7 @@ use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 use windows::Win32::Foundation::HWND;
@@ -1448,7 +1448,8 @@ fn drive_install(
             }
         }
     };
-    drive_outcome(elevated::drive(launch, &mut on_event, cancel))
+    // 畫面還沒有使用桌面捷徑的功能，所以丟棄 `desktop`。管道關閉後寫檔程式自行結束。
+    drive_outcome(elevated::drive(launch, &mut on_event, cancel).map(|d| d.finished))
 }
 
 /// `drive` 的結果對到畫面的結果。
@@ -1488,6 +1489,7 @@ fn finished_of(result: Result<InstallReport, InstallError>, install_dir: &Path) 
                 kept,
                 left_behind,
                 main_exe: r.main_exe,
+                desktop_shortcut: r.desktop_shortcut.is_some(),
             };
         }
         Err(e) => e,
@@ -1519,6 +1521,7 @@ fn ui_outcome(f: Finished) -> (UiOutcome, Option<PathBuf>) {
             kept,
             left_behind,
             main_exe,
+            desktop_shortcut: _,
         } => (UiOutcome::Installed { kept, left_behind }, Some(main_exe)),
         Finished::RolledBack { cause } => (UiOutcome::InstallRolledBack(ui_cause(cause)), None),
         Finished::Incomplete { left } => (UiOutcome::InstallIncomplete(left), None),
@@ -1601,10 +1604,14 @@ fn left_over(report: &Report, install_dir: &Path) -> Vec<Item> {
     left
 }
 
-/// 送出最後的結果。送出失敗只寫 log，因為這時沒有別的管道可以回報。
-fn send_finished(sender: &Sender, finished: Finished, say: &mut dyn FnMut(&str)) {
-    if let Err(e) = sender.send(&ToUi::Finished { result: finished }) {
-        say(&format!("送不出結果：{e}"));
+/// 送出安裝或解除安裝的結果，傳回是否送出。送出失敗只寫 log，因為這時沒有別的管道可以回報。
+fn send_finished(sender: &Sender, finished: Finished, say: &mut dyn FnMut(&str)) -> bool {
+    match sender.send(&ToUi::Finished { result: finished }) {
+        Ok(()) => true,
+        Err(e) => {
+            say(&format!("送不出結果：{e}"));
+            false
+        }
     }
 }
 
@@ -1677,7 +1684,7 @@ fn run_install_worker(
     install_to: &Path,
     say: &mut dyn FnMut(&str),
 ) -> u8 {
-    // 3. 開始接收取消。接收的執行緒拿走 conn，主執行緒之後只用 sender 送訊息。
+    // 3. 開始接收訊息。接收的執行緒拿走 conn，主執行緒之後只用 sender 送訊息。
     let sender = match conn.sender() {
         Ok(s) => s,
         Err(e) => {
@@ -1687,23 +1694,32 @@ fn run_install_worker(
     };
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
+    // 送出可以操作桌面捷徑的結果之前設起來。在這之前收到的桌面捷徑訊息一律忽略。
+    let ready = Arc::new(AtomicBool::new(false));
+    let accepting = ready.clone();
+    let (requests, incoming) = mpsc::channel::<bool>();
     let spawned = thread::Builder::new()
         .name("worker-recv".into())
         .spawn(move || {
             let mut conn = conn;
-            loop {
-                // 收到取消、安裝畫面關閉了管道，或讀取失敗，都要停下來還原。
-                let stop = match conn.recv::<ToWorker>() {
-                    Ok(msgs) => {
-                        msgs.is_empty() || msgs.iter().any(|m| matches!(m, ToWorker::Cancel))
+            // 安裝畫面關閉了管道或讀取失敗時離開迴圈，`requests` 隨執行緒結束而丟棄。
+            while let Ok(msgs) = conn.recv::<ToWorker>()
+                && !msgs.is_empty()
+            {
+                for msg in msgs {
+                    match msg {
+                        ToWorker::Cancel => flag.store(true, Ordering::Release),
+                        ToWorker::DesktopShortcut { present } => {
+                            if accepting.load(Ordering::Acquire) {
+                                // 主執行緒不再接收時，行程即將結束。
+                                let _ = requests.send(present);
+                            }
+                        }
                     }
-                    Err(_) => true,
-                };
-                if stop {
-                    flag.store(true, Ordering::Release);
-                    break;
                 }
             }
+            // 安裝畫面不在了，安裝要停下來還原。
+            flag.store(true, Ordering::Release);
         });
     if let Err(e) = spawned {
         say(&format!("無法開啟接收訊息的執行緒：{e}"));
@@ -1791,6 +1807,10 @@ fn run_install_worker(
     if let Err(e) = &result {
         say(&format!("失敗：{e}"));
     }
+    let shortcut = result
+        .as_ref()
+        .ok()
+        .and_then(|r| r.desktop_shortcut.clone());
     let finished = fit_finished(finished_of(result, install_to));
     say(&format!("結果：{finished:?}"));
     let code = if matches!(finished, Finished::Installed { .. }) {
@@ -1798,9 +1818,31 @@ fn run_install_worker(
     } else {
         1
     };
-    send_finished(&sender, finished, say);
+    ready.store(shortcut.is_some(), Ordering::Release);
+    let sent = send_finished(&sender, finished, say);
     path_env::notify(&env, say);
-    // 9. 不等接收執行緒。行程結束時管道自動關閉，已經寫入的資料仍然讀得到。
+    // 9. 這一次建立了桌面捷徑時，等安裝畫面的要求，直到管道關閉（ADR-0020 第 8 節）。
+    //    結果沒有送出時安裝畫面不會送出要求，所以不等待。
+    if sent && let Some(shortcut) = shortcut {
+        // 接收執行緒結束後，已經收到的要求仍然會逐一處理完，迴圈才結束。
+        for present in incoming {
+            let now = match shortcut.set_present(&env, present) {
+                Ok(now) => {
+                    say(&format!("桌面捷徑：要求 {present}，結果 {now}"));
+                    now
+                }
+                Err(e) => {
+                    say(&format!("無法更動桌面捷徑（要求 {present}）：{e}"));
+                    // 查詢也失敗時回覆和要求相反的值，代表沒有達成要求。
+                    shortcut.exists(&env).unwrap_or(!present)
+                }
+            };
+            if let Err(e) = sender.send(&ToUi::DesktopShortcut { present: now }) {
+                say(&format!("送不出訊息：{e}"));
+            }
+        }
+    }
+    // 不等接收執行緒。行程結束時管道自動關閉，已經寫入的資料仍然讀得到。
     code
 }
 
@@ -1930,10 +1972,12 @@ fn fit_finished(finished: Finished) -> Finished {
             kept,
             left_behind,
             main_exe,
+            desktop_shortcut,
         } => Finished::Installed {
             kept: fit_items(kept),
             left_behind,
             main_exe,
+            desktop_shortcut,
         },
         Finished::Incomplete { left } => Finished::Incomplete {
             left: fit_items(left),
@@ -2389,7 +2433,7 @@ fn drive_machine_uninstall(
     };
     // 解除安裝不能取消，所以取消旗標永遠不會設起來。
     let never = AtomicBool::new(false);
-    let result = elevated::drive(&mut launch, &mut on_event, &never);
+    let result = elevated::drive(&mut launch, &mut on_event, &never).map(|d| d.finished);
     say(&format!("寫檔程式的結果：{result:?}"));
     drive_uninstall_outcome(result)
 }
@@ -3235,6 +3279,7 @@ mod tests {
                 kept: long_items(),
                 left_behind: true,
                 main_exe: PathBuf::from(r"C:\t\Foo\a.exe"),
+                desktop_shortcut: true,
             },
             Finished::Incomplete { left: long_items() },
         ] {
@@ -3310,6 +3355,7 @@ mod tests {
                     kept: vec![ListItem::Path("a.dll".into())],
                     left_behind: true,
                     main_exe: exe.clone(),
+                    desktop_shortcut: true,
                 },
                 UiOutcome::Installed {
                     kept: vec![ListItem::Path("a.dll".into())],
@@ -3400,6 +3446,7 @@ mod tests {
             install_dir: PathBuf::from(r"C:\t\Foo"),
             main_exe: PathBuf::from(r"C:\t\Foo\a.exe"),
             shortcut: PathBuf::from(r"C:\t\s.lnk"),
+            desktop_shortcut: None,
             files: 1,
             bytes: 1,
             previous_cleanup: None,
@@ -3424,6 +3471,7 @@ mod tests {
             install_dir: PathBuf::from(r"C:\t\Foo"),
             main_exe: PathBuf::from(r"C:\t\Foo\a.exe"),
             shortcut: PathBuf::from(r"C:\t\s.lnk"),
+            desktop_shortcut: None,
             files: 1,
             bytes: 1,
             previous_cleanup: None,
@@ -4088,6 +4136,7 @@ mod tests {
             kept: vec![],
             left_behind: false,
             main_exe: PathBuf::from(r"C:\t\Foo\a.exe"),
+            desktop_shortcut: false,
         }));
         assert_eq!(
             o,

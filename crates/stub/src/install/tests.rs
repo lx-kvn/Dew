@@ -670,6 +670,7 @@ fn report_stub(s: &Setup) -> InstallReport {
         install_dir: s.dir.clone(),
         main_exe: s.dir.join("app.exe"),
         shortcut: s.t.env.start_menu_dir.join("測試程式.lnk"),
+        desktop_shortcut: None,
         files: 0,
         bytes: 0,
         previous_cleanup: None,

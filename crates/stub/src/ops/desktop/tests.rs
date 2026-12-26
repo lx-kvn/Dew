@@ -235,3 +235,80 @@ fn 桌面是_junction_不建立也不移除() {
     assert_eq!(fs::read(outside.join("Foo.lnk")).unwrap(), b"victim");
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
 }
+
+#[test]
+fn 完成後移除和重新建立_不寫日誌() {
+    let mut s = Setup::new();
+    fs::write(s.target(), b"MZ").unwrap();
+    assert!(matches!(s.create(), Created::Created));
+    let ops = s.ops();
+    let set = |present| set_present(&s.roots, "Foo.lnk", &s.target(), present).unwrap();
+
+    assert!(!set(false));
+    assert!(!s.link().exists());
+    // 捷徑已經不存在時移除。
+    assert!(!set(false));
+    assert!(set(true));
+    assert_eq!(link_target(&s.link()).unwrap(), s.target());
+    // 捷徑已經存在時建立，內容沒有改變。
+    let before = fs::read(s.link()).unwrap();
+    assert!(set(true));
+    assert_eq!(fs::read(s.link()).unwrap(), before);
+    assert_eq!(s.ops(), ops);
+}
+
+#[test]
+fn 重新建立時不覆寫使用者的同名檔案() {
+    let mut s = Setup::new();
+    fs::write(s.target(), b"MZ").unwrap();
+    assert!(matches!(s.create(), Created::Created));
+    assert!(!set_present(&s.roots, "Foo.lnk", &s.target(), false).unwrap());
+    fs::write(s.link(), b"mine").unwrap();
+    assert!(set_present(&s.roots, "Foo.lnk", &s.target(), true).unwrap());
+    assert_eq!(fs::read(s.link()).unwrap(), b"mine");
+}
+
+#[test]
+fn 同名的資料夾不刪除() {
+    let s = Setup::new();
+    fs::create_dir(s.link()).unwrap();
+    assert!(set_present(&s.roots, "Foo.lnk", &s.target(), false).unwrap());
+    assert!(s.link().is_dir());
+}
+
+#[test]
+fn 目標不是一般檔案時不建立() {
+    let s = Setup::new();
+    let set = || set_present(&s.roots, "Foo.lnk", &s.target(), true).unwrap();
+    // 目標不存在。
+    assert!(!set());
+    assert!(!s.link().exists());
+    // 目標是資料夾。
+    fs::create_dir(s.target()).unwrap();
+    assert!(!set());
+    assert!(!s.link().exists());
+    // 桌面已經有同名的檔案時，傳回實際的狀態。
+    fs::write(s.link(), b"mine").unwrap();
+    assert!(set());
+    assert_eq!(fs::read(s.link()).unwrap(), b"mine");
+}
+
+#[test]
+fn 移除和建立失敗是錯誤() {
+    let mut s = Setup::new();
+    fs::write(s.target(), b"MZ").unwrap();
+    assert!(matches!(s.create(), Created::Created));
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(s.link())
+        .unwrap();
+    assert!(set_present(&s.roots, "Foo.lnk", &s.target(), false).is_err());
+    drop(locked);
+    assert!(s.link().exists());
+
+    fs::remove_file(s.link()).unwrap();
+    FAIL_SAVE.set(true);
+    assert!(set_present(&s.roots, "Foo.lnk", &s.target(), true).is_err());
+    assert!(!s.link().exists());
+}

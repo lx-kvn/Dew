@@ -8,11 +8,17 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{
+    GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
+};
 
-use stub::elevated::{DriveError, Event, Finished, WireCause, WorkerProcess, drive};
+use stub::elevated::{
+    Conn, DriveError, Event, Finished, PipeServer, RemoteDesktop, ToUi, ToWorker, WireCause,
+    WorkerProcess, drive,
+};
 use stub::env::testing::{TestEnv, hkcu_key_exists, manifest_for, write_installer};
+use stub::ops::desktop::shortcut_name;
 use stub::roots::uninstall_dir;
 
 const STUB: &str = env!("CARGO_BIN_EXE_stub");
@@ -141,9 +147,33 @@ fn exit_code(h: &OwnedHandle) -> u32 {
 struct Run {
     result: Result<Finished, DriveError>,
     events: Vec<Event>,
-    /// 寫檔程式的行程 handle 複本，用來讀結束碼。
-    proc: Option<OwnedHandle>,
+    /// 寫檔程式仍在等待桌面捷徑的訊息時是 `Some`。宣告在 `proc` 前面，所以先被丟棄。
+    desktop: Option<RemoteDesktop>,
+    /// 寫檔程式的行程，用來讀結束碼。
+    proc: Option<Reap>,
     elapsed: Duration,
+}
+
+/// 測試啟動的寫檔程式。丟棄時確認行程已經結束，逾時就結束這個行程。
+struct Reap(OwnedHandle);
+
+impl Reap {
+    /// 最多等 `timeout`，傳回行程是否已經結束。
+    fn exited(&self, timeout: Duration) -> bool {
+        let ms = timeout.as_millis() as u32;
+        // SAFETY: handle 是這個測試擁有的行程 handle。
+        unsafe { WaitForSingleObject(HANDLE(self.0.as_raw_handle()), ms) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for Reap {
+    fn drop(&mut self) {
+        if !self.exited(Duration::from_secs(10)) {
+            // SAFETY: handle 指向這個測試自己啟動的行程。
+            let _ = unsafe { TerminateProcess(HANDLE(self.0.as_raw_handle()), 99) };
+            self.exited(Duration::from_secs(10));
+        }
+    }
 }
 
 /// 啟動寫檔程式並驅動它。`on_event` 在每個事件被記錄之後呼叫。
@@ -155,7 +185,7 @@ fn run_worker(
     cancel: &AtomicBool,
     mut on_event: impl FnMut(&Event),
 ) -> Run {
-    let mut proc: Option<OwnedHandle> = None;
+    let mut proc: Option<Reap> = None;
     let mut events = Vec::new();
     let start = Instant::now();
     let result = {
@@ -164,7 +194,7 @@ fn run_worker(
                 .worker_args(pipe_override.unwrap_or(name), ui_pid, install_to)
                 .spawn()?;
             let h = OwnedHandle::from(child);
-            proc = Some(h.try_clone()?);
+            proc = Some(Reap(h.try_clone()?));
             WorkerProcess::from_handle(h)
         };
         let mut record = |e: Event| {
@@ -173,8 +203,13 @@ fn run_worker(
         };
         drive(&mut launch, &mut record, cancel)
     };
+    let (result, desktop) = match result {
+        Ok(d) => (Ok(d.finished), d.desktop),
+        Err(e) => (Err(e), None),
+    };
     Run {
         result,
+        desktop,
         events,
         proc,
         elapsed: start.elapsed(),
@@ -222,7 +257,7 @@ fn 寫檔程式裝得起來() {
     // 目前使用者範圍什麼都沒有。
     assert!(!f.t.env.programs_dir.exists());
     assert!(!f.t.env.data_dir.exists());
-    assert_eq!(exit_code(run.proc.as_ref().unwrap()), 0, "log：\n{log}");
+    assert_eq!(exit_code(&run.proc.as_ref().unwrap().0), 0, "log：\n{log}");
 
     // 拆掉，確認乾淨。
     let journal = uninstall_dir(&f.t.env_all_users, &f.app_id).join(stub::journal::FILE_NAME);
@@ -250,7 +285,7 @@ fn 寫檔程式只裝到核心算出來的位置() {
     );
     assert!(!other.exists());
     assert_nothing_written(&f, &before);
-    assert_eq!(exit_code(run.proc.as_ref().unwrap()), 1);
+    assert_eq!(exit_code(&run.proc.as_ref().unwrap().0), 1);
 }
 
 #[test]
@@ -281,7 +316,7 @@ fn 鎖定在目前使用者時寫檔程式不安裝() {
         f.log_text()
     );
     assert_nothing_written(&f, &before);
-    assert_eq!(exit_code(run.proc.as_ref().unwrap()), 1);
+    assert_eq!(exit_code(&run.proc.as_ref().unwrap().0), 1);
 }
 
 #[test]
@@ -326,7 +361,7 @@ fn 寫檔程式沒連上就結束() {
         "等太久：{:?}",
         run.elapsed
     );
-    assert_eq!(exit_code(run.proc.as_ref().unwrap()), 3);
+    assert_eq!(exit_code(&run.proc.as_ref().unwrap().0), 3);
     f.assert_nothing_installed();
 }
 
@@ -342,7 +377,7 @@ fn pid_不符時寫檔程式不動手() {
         run.result,
         f.log_text()
     );
-    assert_eq!(exit_code(run.proc.as_ref().unwrap()), 3);
+    assert_eq!(exit_code(&run.proc.as_ref().unwrap().0), 3);
     assert!(run.events.is_empty(), "不該收到事件：{:?}", run.events);
     assert_nothing_written(&f, &before);
 }
@@ -409,4 +444,167 @@ fn 寫檔程式的參數錯誤() {
         assert_eq!(code, Some(2), "{name}");
     }
     assert_nothing_written(&f, &before);
+}
+
+/// 建立桌面捷徑的安裝檔。
+fn with_shortcut() -> Fixture {
+    Fixture::new(None, |m| m.desktop_shortcut = true)
+}
+
+fn desktop_link(f: &Fixture) -> PathBuf {
+    let desktop = f.t.env_all_users.desktop_dir.clone().unwrap();
+    let name = shortcut_name(
+        &manifest_for(&[("app.exe", APP_EXE)]).app_name,
+        &f.install_dir.join("app.exe"),
+    );
+    desktop.join(name)
+}
+
+/// 安裝完成，而且寫檔程式仍在等待。
+fn installed_waiting(f: &Fixture) -> Run {
+    let cancel = AtomicBool::new(false);
+    let run = run_worker(f, None, std::process::id(), &f.install_dir, &cancel, |_| {});
+    assert!(
+        matches!(
+            run.result,
+            Ok(Finished::Installed {
+                desktop_shortcut: true,
+                ..
+            })
+        ),
+        "結果：{:?}，log：\n{}",
+        run.result,
+        f.log_text()
+    );
+    assert!(run.desktop.is_some());
+    assert!(desktop_link(f).is_file());
+    run
+}
+
+/// 不經過 `drive`，由測試自己持有管道。讀到安裝結果為止。
+/// 傳回值的順序讓管道在行程之前被丟棄。
+fn raw_installed(f: &Fixture) -> (Conn, Reap) {
+    let server = PipeServer::create().unwrap();
+    let child = f
+        .worker_args(server.name(), std::process::id(), &f.install_dir)
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let proc = Reap(OwnedHandle::from(child));
+    let mut conn = server
+        .accept(pid, Duration::from_secs(60), &|| false)
+        .unwrap();
+    loop {
+        let msgs = conn.recv::<ToUi>().unwrap();
+        assert!(!msgs.is_empty(), "斷線，log：\n{}", f.log_text());
+        let done = msgs.iter().any(|m| {
+            matches!(
+                m,
+                ToUi::Finished {
+                    result: Finished::Installed {
+                        desktop_shortcut: true,
+                        ..
+                    }
+                }
+            )
+        });
+        if done {
+            return (conn, proc);
+        }
+    }
+}
+
+#[test]
+fn 完成後移除和建立桌面捷徑_丟棄之後寫檔程式結束() {
+    let f = with_shortcut();
+    let mut run = installed_waiting(&f);
+    let desktop = run.desktop.as_mut().unwrap();
+    assert!(!desktop.set_present(false).unwrap());
+    assert!(!desktop_link(&f).exists());
+    assert!(desktop.set_present(true).unwrap());
+    assert!(desktop_link(&f).is_file());
+    let proc = run.proc.as_ref().unwrap();
+    assert!(!proc.exited(Duration::ZERO), "寫檔程式太早結束");
+    run.desktop = None;
+    assert!(proc.exited(Duration::from_secs(2)), "寫檔程式沒有結束");
+    assert_eq!(exit_code(&proc.0), 0, "log：\n{}", f.log_text());
+}
+
+#[test]
+fn 送出要求後立即關閉管道_仍然會移除() {
+    let f = with_shortcut();
+    let (conn, proc) = raw_installed(&f);
+    conn.send(&ToWorker::DesktopShortcut { present: false })
+        .unwrap();
+    drop(conn);
+    assert!(proc.exited(Duration::from_secs(10)), "寫檔程式沒有結束");
+    assert!(!desktop_link(&f).exists(), "log：\n{}", f.log_text());
+    assert_eq!(exit_code(&proc.0), 0);
+}
+
+#[test]
+fn 沒有桌面捷徑時寫檔程式自行結束() {
+    let f = Fixture::new(None, |_| {});
+    let cancel = AtomicBool::new(false);
+    let run = run_worker(
+        &f,
+        None,
+        std::process::id(),
+        &f.install_dir,
+        &cancel,
+        |_| {},
+    );
+    assert!(
+        matches!(
+            run.result,
+            Ok(Finished::Installed {
+                desktop_shortcut: false,
+                ..
+            })
+        ),
+        "結果：{:?}",
+        run.result
+    );
+    assert!(run.desktop.is_none());
+    let proc = run.proc.as_ref().unwrap();
+    assert!(proc.exited(Duration::from_secs(10)), "寫檔程式沒有結束");
+    assert_eq!(exit_code(&proc.0), 0);
+}
+
+#[test]
+fn 完成後收到取消_安裝結果不變() {
+    let f = with_shortcut();
+    let (mut conn, proc) = raw_installed(&f);
+    conn.send(&ToWorker::Cancel).unwrap();
+    conn.send(&ToWorker::DesktopShortcut { present: false })
+        .unwrap();
+    assert_eq!(
+        conn.recv::<ToUi>().unwrap(),
+        vec![ToUi::DesktopShortcut { present: false }]
+    );
+    assert!(!proc.exited(Duration::ZERO), "寫檔程式太早結束");
+    drop(conn);
+    assert!(proc.exited(Duration::from_secs(2)), "寫檔程式沒有結束");
+    assert_eq!(exit_code(&proc.0), 0);
+    assert!(f.install_dir.join("app.exe").is_file());
+    assert!(hkcu_key_exists(&f.uninstall_key()));
+}
+
+#[test]
+fn 寫檔程式等待期間可以解除安裝() {
+    let f = with_shortcut();
+    let mut run = installed_waiting(&f);
+    let journal = uninstall_dir(&f.t.env_all_users, &f.app_id).join(stub::journal::FILE_NAME);
+    let done = stub::uninstall::uninstall(&f.t.env_all_users, &journal).unwrap();
+    assert!(done.report.is_clean(), "{done:?}");
+    assert!(!run.proc.as_ref().unwrap().exited(Duration::ZERO));
+    f.assert_nothing_installed();
+    assert!(!desktop_link(&f).exists());
+    // 程式已經移除，不可以建立指向它的捷徑。
+    assert!(!run.desktop.as_mut().unwrap().set_present(true).unwrap());
+    assert!(!desktop_link(&f).exists(), "log：\n{}", f.log_text());
+    run.desktop = None;
+    let proc = run.proc.as_ref().unwrap();
+    assert!(proc.exited(Duration::from_secs(2)), "寫檔程式沒有結束");
+    assert_eq!(exit_code(&proc.0), 0, "log：\n{}", f.log_text());
 }

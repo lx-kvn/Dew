@@ -72,6 +72,7 @@ mod state;
 
 use place::{Place, PlaceError};
 
+pub use desktop::DesktopShortcut;
 pub use scope::{BlockedWhy, FixedWhy, ScopeCheck, ScopeDecision, check_scopes};
 
 #[cfg(test)]
@@ -92,6 +93,8 @@ pub struct InstallReport {
     pub install_dir: PathBuf,
     pub main_exe: PathBuf,
     pub shortcut: PathBuf,
+    /// 這一次安裝建立了桌面捷徑時是 `Some`（ADR-0020 第 8 節）。
+    pub desktop_shortcut: Option<DesktopShortcut>,
     /// 清單裡的檔案數和總大小（不含 uninstall.exe）。
     pub files: usize,
     pub bytes: u64,
@@ -1103,6 +1106,7 @@ fn install_with<'a>(
                 install_dir: install_dir.to_path_buf(),
                 main_exe: done.main_exe,
                 shortcut: done.shortcut,
+                desktop_shortcut: done.desktop_shortcut,
                 files: payload.manifest().files.len(),
                 bytes: payload.manifest().total_size().unwrap_or(0),
                 previous_cleanup,
@@ -1175,6 +1179,7 @@ fn check_path_folder(install_dir: &Path, manifest: &Manifest) -> Result<(), Inst
 struct Done {
     main_exe: PathBuf,
     shortcut: PathBuf,
+    desktop_shortcut: Option<DesktopShortcut>,
 }
 
 fn relative_path(base: &Path, rel: &str) -> PathBuf {
@@ -1316,7 +1321,7 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     let shortcut = place_shortcut(ctx, &mut rec, &manifest, &main_exe, up.as_mut())?;
 
     // 10. 桌面捷徑（ADR-0020）。
-    desktop::apply(ctx, &mut rec, &manifest, &main_exe)?;
+    let desktop_shortcut = desktop::apply(ctx, &mut rec, &manifest, &main_exe)?;
 
     // 11. PATH（ADR-0017）。它排在最後，回滾和解除安裝時因此最先還原。
     path::apply(ctx, &mut rec, &manifest)?;
@@ -1325,7 +1330,11 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     // 12. commit。
     w.commit().map_err(step("寫入完成記號"))?;
     ctx.say("日誌已 commit");
-    Ok(Done { main_exe, shortcut })
+    Ok(Done {
+        main_exe,
+        shortcut,
+        desktop_shortcut,
+    })
 }
 
 /// 升級才有：安裝資料夾被使用者刪掉時，在接續日誌之前把它建回來（只建最後一層）。

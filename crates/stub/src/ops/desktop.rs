@@ -171,6 +171,35 @@ pub(crate) fn undo_remove(roots: &AllowedRoots, name: &str, target: &Path) -> Ou
     }
 }
 
+/// 安裝完成之後移除或重新建立桌面捷徑（ADR-0020 第 8 節）。不寫日誌。
+/// 傳回操作之後桌面是否有名稱為 `name` 的項目。
+///
+/// 移除和建立分別沿用 [`undo_create`] 和 [`undo_remove`]，所以檢查的規則和日誌的還原相同。
+///
+/// 要求建立而 `target` 不是存在的一般檔案時不建立捷徑，只傳回實際的狀態。使用者可能在完成畫面
+/// 開啟時解除安裝，這時建立的捷徑會指向不存在的程式，之後也沒有人移除它。檢查時不跟隨
+/// 重新導向點。
+pub(crate) fn set_present(
+    roots: &AllowedRoots,
+    name: &str,
+    target: &Path,
+    present: bool,
+) -> io::Result<bool> {
+    if present && !fs::symlink_metadata(target).is_ok_and(|m| m.is_file()) {
+        return exists(roots, name);
+    }
+    let outcome = if present {
+        undo_remove(roots, name, target)
+    } else {
+        undo_create(roots, name)
+    };
+    match outcome {
+        Outcome::Failed(e) => Err(e),
+        Outcome::Refused(r) => Err(io::Error::new(io::ErrorKind::PermissionDenied, r)),
+        _ => exists(roots, name),
+    }
+}
+
 /// 在 `path` 建立捷徑。先用 `create_new` 佔住檔名，`save_link` 才寫進這個空檔。
 /// `create_new` 失敗時不刪除任何檔案。`save_link` 失敗時刪除剛建立的檔案。
 fn place_link(path: &Path, target: &Path) -> io::Result<()> {

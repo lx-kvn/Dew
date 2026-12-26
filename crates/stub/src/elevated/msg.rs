@@ -21,8 +21,11 @@ pub enum ToUi {
     Foreground,
     /// 進度。`done` 不大於 `total`。
     Progress { done: u64, total: u64 },
-    /// 安裝結束。這是寫檔程式送出的最後一則訊息。
+    /// 安裝或解除安裝結束。`Finished::Installed` 的 `desktop_shortcut` 是 `true` 時，
+    /// 之後還會以 `DesktopShortcut` 回覆安裝畫面的要求。其他情況這是最後一則訊息。
     Finished { result: Finished },
+    /// 回覆 [`ToWorker::DesktopShortcut`]。`present` 是操作之後桌面捷徑的實際狀態。
+    DesktopShortcut { present: bool },
 }
 
 /// 安裝或解除安裝的結果，內容對應畫面的結果頁。
@@ -31,10 +34,12 @@ pub enum ToUi {
 pub enum Finished {
     /// 安裝完成。`kept` 是升級時改名保留的檔案（相對安裝資料夾的路徑），
     /// `left_behind` 表示有刪不掉、留到下次處理的暫存檔，`main_exe` 是主程式的絕對路徑。
+    /// `desktop_shortcut` 表示完成之後可以傳送 [`ToWorker::DesktopShortcut`]。
     Installed {
         kept: Vec<Item>,
         left_behind: bool,
         main_exe: PathBuf,
+        desktop_shortcut: bool,
     },
     /// 安裝失敗，已全部還原。
     RolledBack { cause: WireCause },
@@ -68,13 +73,17 @@ pub enum WireCause {
 /// 安裝畫面送給寫檔程式的訊息。
 ///
 /// 規則：寫檔程式不從管道接收任何會改變安裝內容的資訊，例如安裝目錄或檔案（ADR-0015 第 2 節）。
-/// 因此這個型別目前只有 `Cancel`，而且不帶任何資料。之後若要新增種類，
-/// 必須先確認它不會改變要安裝什麼、裝到哪裡。
+/// `Cancel` 不帶任何資料。`DesktopShortcut` 是 ADR-0020 第 8 節的例外：安裝完成之後，
+/// 安裝畫面可以要求移除或重新建立這一次安裝建立的桌面捷徑。它只帶一個布林值，
+/// 不可以包含檔名、路徑或目標，這些一律由寫檔程式自行決定。
+/// 之後若要新增種類，必須先確認它不會改變要安裝什麼、裝到哪裡。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "msg", rename_all = "snake_case")]
 pub enum ToWorker {
     /// 使用者按了關閉。寫檔程式盡快停下來並還原。
     Cancel,
+    /// 安裝完成之後移除（`present` 是 `false`）或重新建立（`true`）桌面捷徑。
+    DesktopShortcut { present: bool },
 }
 
 /// 把一則訊息轉成一行，含結尾的 `\n`。超過 [`MAX_LINE`] 時回傳錯誤。

@@ -666,3 +666,85 @@ fn 記日誌失敗會停止並回滾() {
         assert_eq!(found, records, "{change:?}");
     }
 }
+
+/// 兩種範圍各一份，桌面資料夾已經建立。
+fn both_scopes() -> [Setup; 2] {
+    [Setup::new(), Setup::all_users()].map(|s| {
+        fs::create_dir_all(desktop(&s)).unwrap();
+        s
+    })
+}
+
+#[test]
+fn 報告只在這一次建立捷徑時有值() {
+    for mut s in both_scopes() {
+        pack(&mut s, "1.0.0", true);
+        let report = s.plain().unwrap();
+        assert!(report.desktop_shortcut.is_some());
+        // 捷徑沒有改變。
+        pack(&mut s, "1.1.0", true);
+        assert_eq!(s.plain().unwrap().desktop_shortcut, None);
+        // 相同版本重新安裝，捷徑已經被刪除。
+        fs::remove_file(link(&s)).unwrap();
+        assert!(s.plain().unwrap().desktop_shortcut.is_some());
+        remove_app(&s);
+    }
+}
+
+#[test]
+fn 舊版沒有捷徑而新版有時報告有值() {
+    for mut s in both_scopes() {
+        pack(&mut s, "1.0.0", false);
+        assert_eq!(s.plain().unwrap().desktop_shortcut, None);
+        pack(&mut s, "1.1.0", true);
+        assert!(s.plain().unwrap().desktop_shortcut.is_some());
+    }
+}
+
+#[test]
+fn 沒有建立捷徑時報告沒有值() {
+    for mut s in both_scopes() {
+        pack(&mut s, "1.0.0", true);
+        fs::write(link(&s), b"mine").unwrap();
+        assert_eq!(s.plain().unwrap().desktop_shortcut, None);
+    }
+    for mut s in both_scopes() {
+        pack(&mut s, "1.0.0", true);
+        let deny = DenyNewFiles::on(desktop(&s));
+        let report = s.plain().unwrap();
+        drop(deny);
+        assert_eq!(report.desktop_shortcut, None);
+    }
+}
+
+#[test]
+fn 完成後移除捷徑_日誌不變_更新不重新建立() {
+    for mut s in both_scopes() {
+        pack(&mut s, "1.0.0", true);
+        let shortcut = s.plain().unwrap().desktop_shortcut.unwrap();
+        let journal = fs::read(s.udir().join(journal::FILE_NAME)).unwrap();
+        assert!(!shortcut.set_present(s.env(), false).unwrap());
+        assert!(!shortcut.exists(s.env()).unwrap());
+        desktop_empty(&s);
+        assert_eq!(
+            fs::read(s.udir().join(journal::FILE_NAME)).unwrap(),
+            journal
+        );
+        put(&mut s, "1.1.0", true);
+        desktop_empty(&s);
+        remove_app(&s);
+    }
+}
+
+#[test]
+fn 完成後移除再重新建立_解除安裝會刪除() {
+    for mut s in both_scopes() {
+        pack(&mut s, "1.0.0", true);
+        let shortcut = s.plain().unwrap().desktop_shortcut.unwrap();
+        assert!(!shortcut.set_present(s.env(), false).unwrap());
+        assert!(shortcut.set_present(s.env(), true).unwrap());
+        desktop_ok(&s);
+        remove_app(&s);
+        desktop_empty(&s);
+    }
+}

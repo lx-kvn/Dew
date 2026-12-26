@@ -1,13 +1,17 @@
 use std::io::ErrorKind;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows::Win32::System::Pipes::{
     CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::core::HSTRING;
 
 use super::*;
@@ -31,7 +35,9 @@ fn all_to_ui() -> Vec<ToUi> {
             ],
             left_behind: true,
             main_exe: PathBuf::from(r"C:\Program Files\Foo\foo.exe"),
+            desktop_shortcut: true,
         }),
+        ToUi::DesktopShortcut { present: false },
         finished(Finished::RolledBack {
             cause: WireCause::DiskFull,
         }),
@@ -436,4 +442,140 @@ fn give_up_讓_accept_停下來() {
         .expect("應該被中斷");
     assert_eq!(err.kind(), ErrorKind::Interrupted);
     assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn 桌面捷徑的訊息只有_msg_和_present() {
+    for present in [false, true] {
+        let want = format!("{{\"msg\":\"desktop_shortcut\",\"present\":{present}}}\n");
+        let to_worker = ToWorker::DesktopShortcut { present };
+        assert_eq!(encode(&to_worker).unwrap(), want.as_bytes());
+        let got: Vec<ToWorker> = push_all(&mut LineReader::new(), want.as_bytes());
+        assert_eq!(got, vec![to_worker]);
+        let to_ui = ToUi::DesktopShortcut { present };
+        assert_eq!(encode(&to_ui).unwrap(), want.as_bytes());
+        let got: Vec<ToUi> = push_all(&mut LineReader::new(), want.as_bytes());
+        assert_eq!(got, vec![to_ui]);
+    }
+}
+
+/// 目前行程的 handle，讓模擬的寫檔程式通過 pid 的核對。
+fn this_process() -> WorkerProcess {
+    let mut h = HANDLE::default();
+    // SAFETY: 來源與目標都是目前行程，h 是區域變數。
+    unsafe {
+        let me = GetCurrentProcess();
+        DuplicateHandle(me, me, me, &mut h, 0, false, DUPLICATE_SAME_ACCESS).unwrap();
+    }
+    // SAFETY: h 是剛複製出來的 handle，之後只由這個 OwnedHandle 擁有。
+    WorkerProcess::from_handle(unsafe { OwnedHandle::from_raw_handle(h.0) }).unwrap()
+}
+
+/// 在同一個行程裡模擬寫檔程式：送出可以操作桌面捷徑的結果，之後執行 `script`。
+fn mock_worker(
+    script: impl FnOnce(Conn) + Send + 'static,
+) -> (RemoteDesktop, thread::JoinHandle<()>) {
+    let mut script = Some(script);
+    let mut worker = None;
+    let mut launch = |name: &str| {
+        let name = name.to_string();
+        let script = script.take().unwrap();
+        worker = Some(thread::spawn(move || {
+            let conn = connect(&name, pid()).unwrap();
+            conn.send(&ToUi::Finished {
+                result: Finished::Installed {
+                    kept: Vec::new(),
+                    left_behind: false,
+                    main_exe: PathBuf::from(r"C:\x\app.exe"),
+                    desktop_shortcut: true,
+                },
+            })
+            .unwrap();
+            script(conn);
+        }));
+        Ok(this_process())
+    };
+    let start = Instant::now();
+    let driven = drive(&mut launch, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    // 模擬的寫檔程式不會結束，所以這裡確認沒有等待它。
+    assert!(start.elapsed() < Duration::from_secs(4));
+    (driven.desktop.unwrap(), worker.unwrap())
+}
+
+/// 讀一次要求。
+fn request(conn: &mut Conn) -> Vec<ToWorker> {
+    conn.recv::<ToWorker>().unwrap()
+}
+
+/// 模擬的寫檔程式必須在時限內結束，代表它看到安裝畫面關閉了管道。
+#[track_caller]
+fn joined(worker: thread::JoinHandle<()>) {
+    let start = Instant::now();
+    while !worker.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(2), "管道沒有關閉");
+        thread::sleep(Duration::from_millis(10));
+    }
+    worker.join().unwrap();
+}
+
+#[test]
+fn set_present_傳回實際的狀態_丟棄之後管道關閉() {
+    let (mut desktop, worker) = mock_worker(|mut conn| {
+        // 第二次回覆和要求相反的值，代表操作失敗。
+        for (asked, reply) in [(false, false), (true, false)] {
+            assert_eq!(
+                request(&mut conn),
+                vec![ToWorker::DesktopShortcut { present: asked }]
+            );
+            conn.send(&ToUi::DesktopShortcut { present: reply })
+                .unwrap();
+        }
+        assert!(request(&mut conn).is_empty());
+    });
+    assert!(!desktop.set_present(false).unwrap());
+    assert!(!desktop.set_present(true).unwrap());
+    drop(desktop);
+    joined(worker);
+}
+
+#[test]
+fn set_present_逾時之後一直是錯誤() {
+    let (late, wait) = mpsc::channel::<()>();
+    let (mut desktop, worker) = mock_worker(move |mut conn| {
+        assert_eq!(request(&mut conn).len(), 1);
+        wait.recv().unwrap();
+        // 延遲的回覆之後，安裝畫面要關閉管道，而且沒有第二次要求。
+        conn.send(&ToUi::DesktopShortcut { present: false })
+            .unwrap();
+        assert!(request(&mut conn).is_empty());
+    });
+    desktop.wait = Duration::from_millis(200);
+    let err = desktop.set_present(false).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::TimedOut);
+    assert!(desktop.set_present(true).is_err());
+    drop(desktop);
+    late.send(()).unwrap();
+    joined(worker);
+}
+
+#[test]
+fn set_present_斷線之後一直是錯誤() {
+    let (mut desktop, worker) = mock_worker(drop);
+    joined(worker);
+    assert!(desktop.set_present(false).is_err());
+    assert!(desktop.set_present(false).is_err());
+}
+
+#[test]
+fn set_present_收到其他訊息是錯誤() {
+    let (mut desktop, worker) = mock_worker(|mut conn| {
+        assert_eq!(request(&mut conn).len(), 1);
+        conn.send(&ToUi::Foreground).unwrap();
+        // 不需要丟棄 `RemoteDesktop`，管道就已經關閉。
+        assert!(request(&mut conn).is_empty());
+    });
+    let err = desktop.set_present(false).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+    joined(worker);
+    assert!(desktop.set_present(false).is_err());
 }
