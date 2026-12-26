@@ -15,6 +15,7 @@ ui::texts! {
     TARGET_INSTALL { tw: "安裝位置", cn: "安装位置", en: "Install location", ja: "インストール先" },
     TARGET_TRASH { tw: "資源回收筒", cn: "回收站", en: "Recycle Bin", ja: "ごみ箱" },
     SCOPE_OPTION { tw: "供此電腦的所有使用者使用", cn: "供此电脑的所有用户使用", en: "Install for all users of this PC", ja: "この PC のすべてのユーザー用にインストール" },
+    DESKTOP_OPTION { tw: "建立桌面捷徑", cn: "创建桌面快捷方式", en: "Create a desktop shortcut", ja: "デスクトップのショートカットを作成" },
     WAITING_ELEVATION { tw: "正在等待系統管理員權限…", cn: "正在等待管理员权限…", en: "Waiting for administrator permission…", ja: "管理者の許可を待っています…" },
     DENIED { tw: "未取得系統管理員權限。", cn: "未获得管理员权限。", en: "Administrator permission wasn’t granted.", ja: "管理者の許可が得られませんでした。" },
     INSTALLED_VERSION { tw: "已安裝 {from}", cn: "已安装 {from}", en: "Installed: {from}", ja: "インストール済み: {from}" },

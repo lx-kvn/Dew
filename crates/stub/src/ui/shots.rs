@@ -44,6 +44,10 @@ pub enum Scene {
     ScopePressed,
     /// 「正在結束」的頁面，帶畫面上原本列出的程式
     Ending(Vec<BusyApp>),
+    /// 完成畫面，桌面捷徑的勾選框是未勾選
+    DesktopOff(Outcome),
+    /// 完成畫面，鍵盤焦點在桌面捷徑的勾選框
+    DesktopFocus(Outcome),
 }
 
 /// 畫截圖用的工具組。建好之後可以拍很多張。
@@ -118,6 +122,14 @@ impl Shooter {
             Scene::ScopeHover => app.shot_scope_hover(),
             Scene::ScopePressed => app.shot_scope_pressed(),
             Scene::Ending(apps) => app.shot_ending(apps),
+            Scene::DesktopOff(o) => {
+                app.show_result(o);
+                app.shot_desktop_off();
+            }
+            Scene::DesktopFocus(o) => {
+                app.show_result(o);
+                app.shot_desktop_focus();
+            }
         }
         let icons = IconSources::load(&self.wic, &screen.icon);
         let g = Gfx::new(

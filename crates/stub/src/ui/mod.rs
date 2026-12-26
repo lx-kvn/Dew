@@ -143,7 +143,12 @@ pub enum Cause {
 pub enum Outcome {
     /// 安裝完成。`kept` 是升級時改名保留的檔案（相對安裝資料夾的路徑），
     /// `left_behind` 表示有刪不掉、留到下次處理的暫存檔。
-    Installed { kept: Vec<Item>, left_behind: bool },
+    Installed {
+        kept: Vec<Item>,
+        left_behind: bool,
+        /// 這一次安裝建立了桌面捷徑，完成畫面顯示勾選框。
+        desktop_shortcut: bool,
+    },
     /// 安裝失敗，已全部還原
     InstallRolledBack(Cause),
     /// 安裝失敗，還有沒拆掉的東西
@@ -202,4 +207,7 @@ pub trait Worker {
     fn set_scope(&mut self, _machine: bool) {}
     /// 按了「在檔案總管中顯示」。
     fn show_folder(&mut self) {}
+    /// 完成畫面的勾選框改變了。必須立刻返回，實際的工作在背景執行緒進行，
+    /// 最後以 `notify.desktop_shortcut` 回報一次。前一次還沒有回報時不會再次呼叫。
+    fn set_desktop_shortcut(&mut self, _present: bool, _notify: Notifier) {}
 }

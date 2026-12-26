@@ -54,7 +54,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::LibraryLoader::{
@@ -74,13 +74,14 @@ use ::ui::i18n::Text;
 use payload::InstallScope;
 use stub::busy::{BusyApp, BusyKind, joined_names};
 use stub::elevated::{
-    self, DriveError, Event, Finished, Sender, ToUi, ToWorker, WireCause, WorkerProcess,
+    self, DriveError, Driven, Event, Finished, RemoteDesktop, Sender, ToUi, ToWorker, WireCause,
+    WorkerProcess,
 };
 use stub::end_apps::{self, Ended};
 use stub::env::{Env, Scope};
 use stub::install::{
-    self, BlockedWhy, Check, Conflict, InstallError, InstallReport, Kind as CheckKind, Progress,
-    ScopeCheck, ScopeDecision, TEST_REG_PREFIX,
+    self, BlockedWhy, Check, Conflict, DesktopShortcut, InstallError, InstallReport,
+    Kind as CheckKind, Progress, ScopeCheck, ScopeDecision, TEST_REG_PREFIX,
 };
 use stub::item::Item;
 use stub::journal::{self, Op, RegRoot};
@@ -957,8 +958,14 @@ fn run_install_ui(
         cancel: Arc::new(AtomicBool::new(false)),
         main_exe: Arc::new(Mutex::new(None)),
         log: log.clone(),
+        desktop: Arc::new(Mutex::new(None)),
+        desktop_threads: Arc::new(Mutex::new(Vec::new())),
     };
+    let desktop = worker.desktop.clone();
+    let desktop_threads = worker.desktop_threads.clone();
     let result = ui::run(screen_for(&sc, ui_lang(test)), worker);
+    // 畫面已經關閉。等桌面捷徑的操作做完才結束行程，不然可能留下寫到一半的空檔案。
+    finish_desktop(&desktop_threads, &desktop);
     for line in log.lock().map(|l| l.clone()).unwrap_or_default() {
         say(&line);
     }
@@ -1025,6 +1032,119 @@ struct InstallWorker {
     main_exe: Arc<Mutex<Option<PathBuf>>>,
     /// 目前使用者範圍的安裝錯誤。畫面關閉後由 `run_install_ui` 寫進記錄。
     log: Arc<Mutex<Vec<String>>>,
+    /// 安裝完成而且這一次建立了桌面捷徑時是 `Some`。只有背景執行緒會鎖定它。
+    desktop: Arc<Mutex<Option<DesktopControl>>>,
+    /// 操作桌面捷徑的執行緒。畫面關閉後由 `run_install_ui` 等它們結束。
+    desktop_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
+}
+
+/// 安裝完成之後操作桌面捷徑的方式。
+enum DesktopControl {
+    /// 目前使用者範圍，在這個行程處理。
+    Local {
+        /// 環境的資料比較多，放在堆積上，讓這個列舉的兩種值大小相近。
+        env: Box<Env>,
+        shortcut: DesktopShortcut,
+    },
+    /// 所有使用者範圍，由仍在執行的寫檔程式處理。
+    Remote(RemoteDesktop),
+}
+
+/// 移除或重新建立捷徑，傳回之後的實際狀態。失敗時寫入記錄並查詢實際的狀態，
+/// 查詢也失敗時傳回和要求相反的值。
+fn set_desktop_shortcut(
+    shortcut: &DesktopShortcut,
+    env: &Env,
+    present: bool,
+    say: &mut dyn FnMut(&str),
+) -> bool {
+    match shortcut.set_present(env, present) {
+        Ok(now) => {
+            say(&format!("桌面捷徑：要求 {present}，結果 {now}"));
+            now
+        }
+        Err(e) => {
+            say(&format!("無法更動桌面捷徑（要求 {present}）：{e}"));
+            // 查詢也失敗時回覆和要求相反的值，代表沒有達成要求。
+            shortcut.exists(env).unwrap_or(!present)
+        }
+    }
+}
+
+/// 處理畫面的一次要求，傳回要回報給畫面的值。會讀寫檔案或等待寫檔程式，
+/// 不可以在畫面執行緒呼叫。和寫檔程式的連線發生錯誤時丟棄它，管道隨之關閉。
+fn apply_desktop(
+    control: &Mutex<Option<DesktopControl>>,
+    present: bool,
+    say: &mut dyn FnMut(&str),
+) -> Option<bool> {
+    let Ok(mut slot) = control.lock() else {
+        return None;
+    };
+    match slot.as_mut()? {
+        DesktopControl::Local { env, shortcut } => {
+            Some(set_desktop_shortcut(shortcut, env, present, say))
+        }
+        DesktopControl::Remote(remote) => match remote.set_present(present) {
+            Ok(now) => Some(now),
+            Err(e) => {
+                say(&format!(
+                    "無法透過寫檔程式更動桌面捷徑（要求 {present}）：{e}"
+                ));
+                *slot = None;
+                None
+            }
+        },
+    }
+}
+
+/// 把操作桌面捷徑的方式放好。必須在 `Notifier::done` 之前呼叫。
+fn keep_desktop(control: &Mutex<Option<DesktopControl>>, new: DesktopControl) {
+    if let Ok(mut slot) = control.lock() {
+        *slot = Some(new);
+    }
+}
+
+/// 等操作桌面捷徑的執行緒結束，再丟棄操作的方式。只能在畫面關閉之後呼叫。
+/// 所有使用者範圍的一次操作最多等待 10 秒。
+fn finish_desktop(threads: &Mutex<Vec<JoinHandle<()>>>, control: &Mutex<Option<DesktopControl>>) {
+    let handles = std::mem::take(&mut *threads.lock().unwrap_or_else(|e| e.into_inner()));
+    for handle in handles {
+        // 執行緒發生 panic 不影響安裝的結果。
+        let _ = handle.join();
+    }
+    *control.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// 目前使用者範圍在這個行程安裝，傳回畫面的結果和裝好的主程式位置。
+/// 這一次建立了桌面捷徑時，傳回之前先把操作的方式放進 `desktop`。
+fn install_local(
+    env: &Env,
+    exe: &Path,
+    install_dir: &Path,
+    progress: &mut dyn FnMut(Progress),
+    cancel: &AtomicBool,
+    desktop: &Mutex<Option<DesktopControl>>,
+    log: &Mutex<Vec<String>>,
+) -> (UiOutcome, Option<PathBuf>) {
+    let result = install::install_watched(env, exe, install_dir, progress, cancel);
+    if let Err(e) = &result {
+        push_line(log, &format!("失敗：{e}"));
+    }
+    if let Some(shortcut) = result
+        .as_ref()
+        .ok()
+        .and_then(|r| r.desktop_shortcut.clone())
+    {
+        keep_desktop(
+            desktop,
+            DesktopControl::Local {
+                env: Box::new(env.clone()),
+                shortcut,
+            },
+        );
+    }
+    outcome_of(result, install_dir)
 }
 
 impl InstallWorker {
@@ -1056,13 +1176,14 @@ impl InstallWorker {
         let cancel = self.cancel.clone();
         let main_exe = self.main_exe.clone();
         let log = self.log.clone();
+        let desktop = self.desktop.clone();
         let for_thread = notify.clone();
         // HWND 不能跨執行緒傳，所以先換成整數。
         let owner = notify.hwnd().0 as usize;
         let spawned = thread::Builder::new()
             .name("elevate".into())
             .spawn(move || {
-                let (outcome, installed) = drive_machine_install(
+                let (outcome, installed, remote) = drive_machine_install(
                     &machine,
                     Some(HWND(owner as _)),
                     &mut |p| for_thread.progress(p),
@@ -1072,6 +1193,9 @@ impl InstallWorker {
                 );
                 if let (Some(path), Ok(mut slot)) = (installed, main_exe.lock()) {
                     *slot = Some(path);
+                }
+                if let Some(remote) = remote {
+                    keep_desktop(&desktop, DesktopControl::Remote(remote));
                 }
                 for_thread.done(outcome);
             });
@@ -1093,7 +1217,8 @@ struct MachineInstall {
 }
 
 /// 要求權限之前先查詢正在使用檔案的程式（ADR-0018 第 3 節）。沒有時啟動寫檔程式並驅動它。
-/// 回傳畫面的結果和裝好的主程式位置。會等待，呼叫端必須在背景執行緒呼叫。
+/// 回傳畫面的結果、裝好的主程式位置，以及仍在等待桌面捷徑要求的寫檔程式。
+/// 會等待，呼叫端必須在背景執行緒呼叫。
 fn drive_machine_install(
     machine: &MachineInstall,
     owner: Option<HWND>,
@@ -1101,7 +1226,7 @@ fn drive_machine_install(
     foreground: &mut dyn FnMut(),
     cancel: &AtomicBool,
     say: &mut dyn FnMut(&str),
-) -> (UiOutcome, Option<PathBuf>) {
+) -> (UiOutcome, Option<PathBuf>, Option<RemoteDesktop>) {
     let files = install::files_in_use_check(&machine.env, &machine.exe, &machine.install_dir);
     let apps = end_apps::find(&files);
     if !apps.is_empty() {
@@ -1109,7 +1234,7 @@ fn drive_machine_install(
             "要求權限之前查到正在使用檔案的程式：{}，沒有啟動寫檔程式",
             joined_names(&apps)
         ));
-        return (UiOutcome::InstallInUse(apps), None);
+        return (UiOutcome::InstallInUse(apps), None, None);
     }
     let mut launch = |pipe: &str| {
         let args = worker_args(
@@ -1224,6 +1349,7 @@ impl Worker for InstallWorker {
         let cancel = self.cancel.clone();
         let main_exe = self.main_exe.clone();
         let log = self.log.clone();
+        let desktop = self.desktop.clone();
         let for_thread = notify.clone();
         let spawned = thread::Builder::new()
             .name("install".into())
@@ -1233,14 +1359,15 @@ impl Worker for InstallWorker {
                         for_thread.progress(p.done_bytes as f32 / p.total_bytes as f32);
                     }
                 };
-                let result =
-                    install::install_watched(&env, &exe, &install_dir, &mut progress, &cancel);
-                if let Err(e) = &result
-                    && let Ok(mut l) = log.lock()
-                {
-                    l.push(format!("失敗：{e}"));
-                }
-                let (outcome, installed) = outcome_of(result, &install_dir);
+                let (outcome, installed) = install_local(
+                    &env,
+                    &exe,
+                    &install_dir,
+                    &mut progress,
+                    &cancel,
+                    &desktop,
+                    &log,
+                );
                 if let (Some(path), Ok(mut slot)) = (installed, main_exe.lock()) {
                     *slot = Some(path);
                 }
@@ -1254,6 +1381,27 @@ impl Worker for InstallWorker {
         if spawned.is_err() {
             // 執行緒開不起來：什麼都還沒動。
             notify.done(UiOutcome::InstallRolledBack(Cause::Other));
+        }
+    }
+
+    fn set_desktop_shortcut(&mut self, present: bool, notify: Notifier) {
+        let desktop = self.desktop.clone();
+        let log = self.log.clone();
+        let for_thread = notify.clone();
+        let spawned = thread::Builder::new()
+            .name("desktop".into())
+            .spawn(move || {
+                let state = apply_desktop(&desktop, present, &mut |line| push_line(&log, line));
+                for_thread.desktop_shortcut(state);
+            });
+        match spawned {
+            Ok(handle) => {
+                if let Ok(mut threads) = self.desktop_threads.lock() {
+                    threads.push(handle);
+                }
+            }
+            // 執行緒開不起來時沒有其他回報的人，由畫面執行緒回報。
+            Err(_) => notify.desktop_shortcut(None),
         }
     }
 
@@ -1433,13 +1581,13 @@ fn runas_worker(exe: &Path, args: &[OsString], owner: Option<HWND>) -> io::Resul
     WorkerProcess::from_handle(handle)
 }
 
-/// 驅動寫檔程式，回傳畫面的結果和裝好的主程式位置。
+/// 驅動寫檔程式，回傳畫面的結果、裝好的主程式位置，以及仍在等待桌面捷徑要求的寫檔程式。
 fn drive_install(
     launch: &mut dyn FnMut(&str) -> io::Result<WorkerProcess>,
     progress: &mut dyn FnMut(f32),
     foreground: &mut dyn FnMut(),
     cancel: &AtomicBool,
-) -> (UiOutcome, Option<PathBuf>) {
+) -> (UiOutcome, Option<PathBuf>, Option<RemoteDesktop>) {
     let mut on_event = |e: Event| match e {
         Event::Foreground => foreground(),
         Event::Progress { done, total } => {
@@ -1448,8 +1596,27 @@ fn drive_install(
             }
         }
     };
-    // 畫面還沒有使用桌面捷徑的功能，所以丟棄 `desktop`。管道關閉後寫檔程式自行結束。
-    drive_outcome(elevated::drive(launch, &mut on_event, cancel).map(|d| d.finished))
+    driven_outcome(elevated::drive(launch, &mut on_event, cancel))
+}
+
+/// [`elevated::drive`] 的傳回值拆成畫面的結果和仍在等待的寫檔程式。
+/// 沒有可以操作的寫檔程式時，畫面不顯示桌面捷徑的勾選框。
+fn driven_outcome(
+    r: Result<Driven, DriveError>,
+) -> (UiOutcome, Option<PathBuf>, Option<RemoteDesktop>) {
+    let (result, desktop) = match r {
+        Ok(d) => (Ok(d.finished), d.desktop),
+        Err(e) => (Err(e), None),
+    };
+    let (mut outcome, main_exe) = drive_outcome(result);
+    if desktop.is_none()
+        && let UiOutcome::Installed {
+            desktop_shortcut, ..
+        } = &mut outcome
+    {
+        *desktop_shortcut = false;
+    }
+    (outcome, main_exe, desktop)
 }
 
 /// `drive` 的結果對到畫面的結果。
@@ -1521,8 +1688,15 @@ fn ui_outcome(f: Finished) -> (UiOutcome, Option<PathBuf>) {
             kept,
             left_behind,
             main_exe,
-            desktop_shortcut: _,
-        } => (UiOutcome::Installed { kept, left_behind }, Some(main_exe)),
+            desktop_shortcut,
+        } => (
+            UiOutcome::Installed {
+                kept,
+                left_behind,
+                desktop_shortcut,
+            },
+            Some(main_exe),
+        ),
         Finished::RolledBack { cause } => (UiOutcome::InstallRolledBack(ui_cause(cause)), None),
         Finished::Incomplete { left } => (UiOutcome::InstallIncomplete(left), None),
         Finished::AlreadyInstalled => (UiOutcome::AlreadyInstalled, None),
@@ -1826,17 +2000,7 @@ fn run_install_worker(
     if sent && let Some(shortcut) = shortcut {
         // 接收執行緒結束後，已經收到的要求仍然會逐一處理完，迴圈才結束。
         for present in incoming {
-            let now = match shortcut.set_present(&env, present) {
-                Ok(now) => {
-                    say(&format!("桌面捷徑：要求 {present}，結果 {now}"));
-                    now
-                }
-                Err(e) => {
-                    say(&format!("無法更動桌面捷徑（要求 {present}）：{e}"));
-                    // 查詢也失敗時回覆和要求相反的值，代表沒有達成要求。
-                    shortcut.exists(&env).unwrap_or(!present)
-                }
-            };
+            let now = set_desktop_shortcut(&shortcut, &env, present, say);
             if let Err(e) = sender.send(&ToUi::DesktopShortcut { present: now }) {
                 say(&format!("送不出訊息：{e}"));
             }
@@ -2612,6 +2776,11 @@ fn say_done(r: &UninstallReport, say: &mut dyn FnMut(&str)) {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+
+    use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
@@ -3360,6 +3529,7 @@ mod tests {
                 UiOutcome::Installed {
                     kept: vec![ListItem::Path("a.dll".into())],
                     left_behind: true,
+                    desktop_shortcut: true,
                 },
                 Some(exe),
             ),
@@ -3459,7 +3629,8 @@ mod tests {
             o,
             UiOutcome::Installed {
                 kept: vec![],
-                left_behind: false
+                left_behind: false,
+                desktop_shortcut: false
             }
         );
         assert_eq!(exe, Some(PathBuf::from(r"C:\t\Foo\a.exe")));
@@ -3484,7 +3655,8 @@ mod tests {
             o,
             UiOutcome::Installed {
                 kept: vec![ListItem::Path(r"sub\a (1.0).txt".into())],
-                left_behind: true
+                left_behind: true,
+                desktop_shortcut: false
             }
         );
         assert_eq!(exe, Some(PathBuf::from(r"C:\t\Foo\a.exe")));
@@ -4083,6 +4255,8 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             main_exe: Arc::new(Mutex::new(None)),
             log: Arc::new(Mutex::new(Vec::new())),
+            desktop: Arc::new(Mutex::new(None)),
+            desktop_threads: Arc::new(Mutex::new(Vec::new())),
         };
         w.set_scope(true);
         w.use_proposed();
@@ -4102,7 +4276,8 @@ mod tests {
             &mut || foreground += 1,
             &AtomicBool::new(false),
         );
-        assert_eq!(r, (UiOutcome::ElevationDenied, None));
+        assert_eq!((r.0, r.1), (UiOutcome::ElevationDenied, None));
+        assert!(r.2.is_none());
         assert_eq!((progress, foreground), (0, 0));
     }
 
@@ -4114,7 +4289,8 @@ mod tests {
             &mut || {},
             &AtomicBool::new(false),
         );
-        assert_eq!(r, (UiOutcome::InstallNotStarted, None));
+        assert_eq!((r.0, r.1), (UiOutcome::InstallNotStarted, None));
+        assert!(r.2.is_none());
     }
 
     #[test]
@@ -4142,7 +4318,8 @@ mod tests {
             o,
             UiOutcome::Installed {
                 kept: vec![],
-                left_behind: false
+                left_behind: false,
+                desktop_shortcut: false
             }
         );
         assert_eq!(exe, Some(PathBuf::from(r"C:\t\Foo\a.exe")));
@@ -4480,7 +4657,7 @@ mod tests {
         let t = stub::env::testing::TestEnv::new();
         let (machine, app) = machine_update(&t, launcher);
         let _app = run_app_as(&t, &app);
-        let (outcome, installed) = drive_machine_install(
+        let (outcome, installed, _) = drive_machine_install(
             &machine,
             None,
             &mut |_| {},
@@ -4530,7 +4707,7 @@ mod tests {
         }
         let t = stub::env::testing::TestEnv::new();
         let (machine, _) = machine_update(&t, launcher);
-        let (outcome, _) = drive_machine_install(
+        let (outcome, _, _) = drive_machine_install(
             &machine,
             None,
             &mut |_| {},
@@ -4683,5 +4860,190 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ---------- 162：完成畫面的桌面捷徑勾選框 ----------
+
+    /// 建立桌面捷徑的安裝檔。
+    fn shortcut_installer(t: &TestEnv, scope: InstallScope) -> PathBuf {
+        let exe = t.root.join("setup.exe");
+        let files: [(&str, &[u8]); 1] = [("app.exe", b"MZ-fake-main")];
+        let mut m = manifest_for(&files);
+        m.scope_default = scope;
+        m.desktop_shortcut = true;
+        write_installer(
+            &exe,
+            &fake_exe(),
+            &m,
+            &[b"MZ-fake-main"],
+            payload::Codec::Xz,
+        );
+        exe
+    }
+
+    fn desktop_files(env: &Env) -> usize {
+        let desktop = env.desktop_dir.clone().unwrap();
+        std::fs::read_dir(desktop).map_or(0, |d| d.count())
+    }
+
+    #[test]
+    fn 目前使用者安裝之後可以移除和建立桌面捷徑() {
+        let t = TestEnv::new();
+        let exe = shortcut_installer(&t, InstallScope::User);
+        std::fs::create_dir_all(&t.env.start_menu_dir).unwrap();
+        std::fs::create_dir_all(&t.env.programs_dir).unwrap();
+        std::fs::create_dir_all(t.env.desktop_dir.as_ref().unwrap()).unwrap();
+        let dir = install::check(&t.env, &exe).unwrap().install_dir;
+        let desktop = Mutex::new(None);
+        let log = Mutex::new(Vec::new());
+        let (outcome, _) = install_local(
+            &t.env,
+            &exe,
+            &dir,
+            &mut |_| {},
+            &AtomicBool::new(false),
+            &desktop,
+            &log,
+        );
+        assert!(
+            matches!(
+                outcome,
+                UiOutcome::Installed {
+                    desktop_shortcut: true,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(desktop_files(&t.env), 1);
+        let mut say = |_: &str| {};
+        assert_eq!(apply_desktop(&desktop, false, &mut say), Some(false));
+        assert_eq!(desktop_files(&t.env), 0);
+        assert_eq!(apply_desktop(&desktop, true, &mut say), Some(true));
+        assert_eq!(desktop_files(&t.env), 1);
+    }
+
+    #[test]
+    fn 沒有操作方式時回報無法得知() {
+        let desktop = Mutex::new(None);
+        assert_eq!(apply_desktop(&desktop, false, &mut |_| {}), None);
+        assert_eq!(apply_desktop(&desktop, true, &mut |_| {}), None);
+    }
+
+    /// 目前行程的 handle，讓模擬的寫檔程式通過行程編號的核對。
+    fn this_process() -> WorkerProcess {
+        let mut h = HANDLE::default();
+        // SAFETY: 來源與目標都是目前行程，h 是區域變數。
+        unsafe {
+            let me = GetCurrentProcess();
+            DuplicateHandle(me, me, me, &mut h, 0, false, DUPLICATE_SAME_ACCESS).unwrap();
+        }
+        // SAFETY: h 是剛複製出來的 handle，之後只由這個 OwnedHandle 擁有。
+        let owned = unsafe { OwnedHandle::from_raw_handle(h.0) };
+        WorkerProcess::from_handle(owned).unwrap()
+    }
+
+    /// 以在同一個行程執行的模擬寫檔程式完成一次安裝。模擬的寫檔程式送出安裝結果之後執行
+    /// `script`。`drive_install` 不可以等待它結束。
+    fn drive_mock(
+        script: impl FnOnce(elevated::Conn) + Send + 'static,
+    ) -> (RemoteDesktop, thread::JoinHandle<()>) {
+        let mut script = Some(script);
+        let mut worker = None;
+        let mut launch = |name: &str| {
+            let name = name.to_string();
+            let script = script.take().unwrap();
+            worker = Some(thread::spawn(move || {
+                let conn = elevated::connect(&name, std::process::id()).unwrap();
+                conn.send(&ToUi::Finished {
+                    result: Finished::Installed {
+                        kept: Vec::new(),
+                        left_behind: false,
+                        main_exe: PathBuf::from(r"C:\t\Foo\a.exe"),
+                        desktop_shortcut: true,
+                    },
+                })
+                .unwrap();
+                script(conn);
+            }));
+            Ok(this_process())
+        };
+        let (outcome, _, remote) = drive_install(
+            &mut launch,
+            &mut |_| {},
+            &mut || {},
+            &AtomicBool::new(false),
+        );
+        assert!(
+            matches!(
+                outcome,
+                UiOutcome::Installed {
+                    desktop_shortcut: true,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        (remote.unwrap(), worker.unwrap())
+    }
+
+    /// 模擬的寫檔程式必須在時限內結束。
+    #[track_caller]
+    fn joined(worker: thread::JoinHandle<()>) {
+        let start = std::time::Instant::now();
+        while !worker.is_finished() {
+            assert!(start.elapsed().as_secs() < 5, "模擬的寫檔程式沒有結束");
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn 所有使用者透過寫檔程式操作_丟棄之後寫檔程式結束() {
+        let (remote, worker) = drive_mock(|mut conn| {
+            for present in [false, true] {
+                assert_eq!(
+                    conn.recv::<ToWorker>().unwrap(),
+                    vec![ToWorker::DesktopShortcut { present }]
+                );
+                conn.send(&ToUi::DesktopShortcut { present }).unwrap();
+            }
+            // 傳回空的清單代表安裝畫面關閉了管道。
+            assert!(conn.recv::<ToWorker>().unwrap().is_empty());
+        });
+        let desktop = Mutex::new(None);
+        keep_desktop(&desktop, DesktopControl::Remote(remote));
+        assert_eq!(apply_desktop(&desktop, false, &mut |_| {}), Some(false));
+        assert_eq!(apply_desktop(&desktop, true, &mut |_| {}), Some(true));
+        let threads = Mutex::new(Vec::new());
+        finish_desktop(&threads, &desktop);
+        assert!(desktop.lock().unwrap().is_none());
+        joined(worker);
+    }
+
+    #[test]
+    fn 寫檔程式斷線之後回報無法得知並丟棄() {
+        // 模擬的寫檔程式送出安裝結果之後立即關閉管道，和行程被結束的情況相同。
+        let (remote, worker) = drive_mock(drop);
+        joined(worker);
+        let desktop = Mutex::new(None);
+        keep_desktop(&desktop, DesktopControl::Remote(remote));
+        let mut log = Vec::new();
+        let mut say = |line: &str| log.push(line.to_string());
+        assert_eq!(apply_desktop(&desktop, false, &mut say), None);
+        assert!(desktop.lock().unwrap().is_none());
+        assert_eq!(log.len(), 1, "{log:?}");
+    }
+
+    #[test]
+    fn 關閉畫面之後等待操作執行緒() {
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        let threads = Mutex::new(vec![thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(100));
+            flag.store(true, Ordering::SeqCst);
+        })]);
+        finish_desktop(&threads, &Mutex::new(None));
+        assert!(done.load(Ordering::SeqCst));
     }
 }

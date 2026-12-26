@@ -91,6 +91,15 @@ fn paths(name: &str, items: &[&str]) -> Vec<Item> {
     list(name, items).into_iter().map(Item::Path).collect()
 }
 
+/// 有桌面捷徑勾選框的安裝完成。
+fn desktop_done(kept: Vec<Item>, left_behind: bool) -> Outcome {
+    Outcome::Installed {
+        kept,
+        left_behind,
+        desktop_shortcut: true,
+    }
+}
+
 fn main() -> ExitCode {
     let mut dir = None;
     let mut icon_path = None;
@@ -248,6 +257,7 @@ fn main() -> ExitCode {
             Scene::Result(Outcome::Installed {
                 kept: vec![],
                 left_behind: false,
+                desktop_shortcut: false,
             }),
         ),
         (
@@ -261,6 +271,7 @@ fn main() -> ExitCode {
             Scene::ResultKeyboard(Outcome::Installed {
                 kept: vec![],
                 left_behind: false,
+                desktop_shortcut: false,
             }),
         ),
         (
@@ -331,6 +342,7 @@ fn main() -> ExitCode {
             Scene::Result(Outcome::Installed {
                 kept: vec![],
                 left_behind: false,
+                desktop_shortcut: false,
             }),
         ),
         (
@@ -342,6 +354,7 @@ fn main() -> ExitCode {
                     &["settings (0.2.0).json", "themes\\dark (0.2.0).css"],
                 ),
                 left_behind: true,
+                desktop_shortcut: false,
             }),
         ),
         (
@@ -350,6 +363,7 @@ fn main() -> ExitCode {
             Scene::Result(Outcome::Installed {
                 kept: vec![],
                 left_behind: true,
+                desktop_shortcut: false,
             }),
         ),
         (
@@ -492,6 +506,40 @@ fn main() -> ExitCode {
                 BusyKind::Protected,
                 &["Haze"],
             ))),
+        ),
+        (
+            "64-desktop-done",
+            &install,
+            Scene::Result(desktop_done(vec![], false)),
+        ),
+        (
+            "65-desktop-off",
+            &install,
+            Scene::DesktopOff(desktop_done(vec![], false)),
+        ),
+        (
+            "66-desktop-focus",
+            &install,
+            Scene::DesktopFocus(desktop_done(vec![], false)),
+        ),
+        (
+            "67-desktop-upgrade-kept",
+            &upgrade,
+            Scene::Result(desktop_done(
+                paths(
+                    &name,
+                    &[
+                        "settings (0.2.0).json",
+                        "keymap (0.2.0).json",
+                        "themes\\dark (0.2.0).css",
+                        "themes\\light (0.2.0).css",
+                        "themes\\我的主題 (0.2.0).toml",
+                        "plugins\\list (0.2.0).txt",
+                        "notes (0.2.0).txt",
+                    ],
+                ),
+                true,
+            )),
         ),
     ];
 

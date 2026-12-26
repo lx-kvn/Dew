@@ -112,6 +112,8 @@ pub enum Hit {
     Box,
     /// 拖曳頁下方的範圍勾選框
     Scope,
+    /// 完成畫面的「建立桌面捷徑」勾選框
+    Desktop,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -273,6 +275,18 @@ pub struct Info {
     scroll: Spring,
     /// 結果符號（打勾、叉叉…）的大小：做完時從小彈出來，稍微過頭再回到原大小
     pop: Spring,
+    /// 這一次安裝建立了桌面捷徑的完成畫面才是 `Some`。
+    desktop: Option<DesktopCheck>,
+}
+
+/// 完成畫面的「建立桌面捷徑」勾選框。
+struct DesktopCheck {
+    /// 畫面顯示的狀態。
+    on: bool,
+    /// 已經送出要求，還沒有收到結果。
+    pending: bool,
+    /// 還能不能操作。
+    usable: bool,
 }
 
 impl Info {
@@ -294,6 +308,7 @@ impl Info {
             box_h: Spring::new(0.0, 0.3, 1.0),
             scroll: Spring::new(0.0, 0.2, 1.0),
             pop: Spring::new(1.0, POP_RESPONSE, POP_DAMPING),
+            desktop: None,
         };
         i.box_h.target = i.box_target();
         i.box_h.settle();
@@ -405,6 +420,8 @@ struct InfoLayout {
     msg_h: f32,
     box_r: Option<D2D_RECT_F>,
     buttons: Vec<D2D_RECT_F>,
+    /// 桌面捷徑勾選框的點擊範圍。
+    desktop: Option<D2D_RECT_F>,
 }
 
 /// 畫一顆按鈕時的樣式和狀態。
@@ -463,6 +480,8 @@ pub enum Action {
     SetScope(bool),
     /// 要求結束（`force` 是假）或強制結束畫面上列出的程式
     EndApps { force: bool, shown: Vec<String> },
+    /// 完成畫面的勾選框改變了（帶改變後的值）
+    SetDesktopShortcut(bool),
 }
 
 pub struct App {
@@ -477,11 +496,12 @@ pub struct App {
     pub mode: Mode,
     pub hover: Hit,
     pub pressed: Option<Hit>,
-    /// 滑鼠在勾選框上的程度，0 是不在上面，1 是在上面。
+    /// 滑鼠在勾選框上的程度，0 是不在上面，1 是在上面。拖曳頁的範圍勾選框和完成畫面的
+    /// 桌面捷徑勾選框不會同時出現，所以兩者共用。
     scope_hot: Spring,
-    /// 勾選框被按住的程度，0 是沒按，1 是按住。
+    /// 勾選框被按住的程度，0 是沒按，1 是按住。和 `scope_hot` 一樣由兩個勾選框共用。
     scope_down: Spring,
-    /// 用 Tab 移到的按鈕；用滑鼠就清掉（焦點框只在用鍵盤時出現）
+    /// 用 Tab 移到的按鈕（完成畫面上，等於按鈕數量時是桌面捷徑的勾選框）；用滑鼠就清掉（焦點框只在用鍵盤時出現）
     focus: Option<usize>,
     pub tracking: bool,
     last_tick: Instant,
@@ -791,6 +811,11 @@ impl App {
         self.pressed = None;
         self.update_scope_targets();
         self.focus = None;
+        // 完成畫面的勾選框和拖曳頁的勾選框共用彈簧，換頁時不可以帶著拖曳頁留下的顏色。
+        if matches!(&self.page, Page::Info(i) if i.desktop.is_some()) {
+            self.scope_hot.settle();
+            self.scope_down.settle();
+        }
     }
 
     /// 完成頁主要按鈕的文字。程式名稱放得下時寫「開啟「名稱」」，否則寫「開啟應用程式」。
@@ -828,7 +853,11 @@ impl App {
             Outcome::ElevationDenied if self.mode == Mode::Uninstall => {
                 self.info_for(&Outcome::UninstallFailed { removed: false })
             }
-            Outcome::Installed { kept, left_behind } => {
+            Outcome::Installed {
+                kept,
+                left_behind,
+                desktop_shortcut,
+            } => {
                 let title = match &self.s.kind {
                     InstallKind::Fresh => self.title(texts::DONE_INSTALL, &[("n", n)], "n"),
                     InstallKind::Upgrade { .. } => self.title(texts::DONE_UPDATE, &[("n", n)], "n"),
@@ -857,7 +886,13 @@ impl App {
                 }
                 buttons.push(btn(self.tr(texts::CLOSE), Act::Done, false));
                 buttons.push(btn(&self.open_label(), Act::OpenApp, true));
-                self.info(Glyph::Check, title, msg, self.item_lines(kept), buttons)
+                let mut info = self.info(Glyph::Check, title, msg, self.item_lines(kept), buttons);
+                info.desktop = desktop_shortcut.then_some(DesktopCheck {
+                    on: true,
+                    pending: false,
+                    usable: true,
+                });
+                info
             }
             Outcome::InstallRolledBack(cause) => self.info(
                 Glyph::Cross,
@@ -1418,6 +1453,20 @@ impl App {
         self.tab();
     }
 
+    /// 截圖用：完成畫面的桌面捷徑勾選框是未勾選。
+    pub fn shot_desktop_off(&mut self) {
+        self.toggle_desktop();
+        self.desktop_shortcut_done(Some(false));
+        self.actions.clear();
+    }
+
+    /// 截圖用：鍵盤焦點在完成畫面的桌面捷徑勾選框。
+    pub fn shot_desktop_focus(&mut self) {
+        if let Page::Info(i) = &self.page {
+            self.focus = Some(i.buttons.len());
+        }
+    }
+
     /// 截圖用：滑鼠在勾選框上。
     pub fn shot_scope_hover(&mut self) {
         self.hover = Hit::Scope;
@@ -1891,11 +1940,73 @@ impl App {
         self.update_scope_targets();
     }
 
+    /// 目前頁面的桌面捷徑勾選框。
+    fn desktop_check(&self) -> Option<&DesktopCheck> {
+        match &self.page {
+            Page::Info(i) => i.desktop.as_ref(),
+            Page::Drag(_) => None,
+        }
+    }
+
+    /// 桌面捷徑的勾選框現在能不能操作。
+    fn desktop_ready(&self) -> bool {
+        self.prev.is_none() && self.desktop_check().is_some_and(|d| d.usable)
+    }
+
+    /// 鍵盤焦點是不是在桌面捷徑的勾選框上。
+    fn desktop_focused(&self) -> bool {
+        matches!(&self.page, Page::Info(i)
+            if i.desktop.is_some() && self.focus == Some(i.buttons.len()))
+    }
+
+    /// 切換桌面捷徑。畫面立即顯示新的狀態，結果由 [`Self::desktop_shortcut_done`] 修正。
+    /// 前一次還沒有結果時不做任何事。
+    pub fn toggle_desktop(&mut self) {
+        if !self.desktop_ready() {
+            return;
+        }
+        let Page::Info(i) = &mut self.page else {
+            return;
+        };
+        let Some(d) = i.desktop.as_mut().filter(|d| !d.pending) else {
+            return;
+        };
+        d.on = !d.on;
+        d.pending = true;
+        self.actions.push(Action::SetDesktopShortcut(d.on));
+    }
+
+    /// 收到桌面捷徑的操作結果。`None` 代表無法得知狀態，勾選框恢復原狀並停用。
+    pub fn desktop_shortcut_done(&mut self, state: Option<bool>) {
+        let focused = self.desktop_focused();
+        let Page::Info(i) = &mut self.page else {
+            return;
+        };
+        let Some(d) = i.desktop.as_mut().filter(|d| d.pending) else {
+            return;
+        };
+        d.pending = false;
+        match state {
+            Some(now) => d.on = now,
+            None => {
+                // 要求只由 `toggle_desktop` 送出，所以要求之前的值是目前的相反。
+                d.on = !d.on;
+                d.usable = false;
+                if focused {
+                    self.focus = None;
+                }
+                self.update_scope_targets();
+            }
+        }
+    }
+
     /// 依目前狀態設定勾選框兩個彈簧的目標值。
     fn update_scope_targets(&mut self) {
         let was_animating = self.animating();
-        let hot = self.scope_ready() && self.hover == Hit::Scope;
-        let down = hot && self.pressed == Some(Hit::Scope);
+        let hot = (self.scope_ready() && self.hover == Hit::Scope)
+            || (self.desktop_ready() && self.hover == Hit::Desktop);
+        // `hot` 是真時 `hover` 一定是其中一個勾選框。
+        let down = hot && self.pressed == Some(self.hover);
         let hot_target = if hot { 1.0 } else { 0.0 };
         let down_target = if down { 1.0 } else { 0.0 };
         let changed = self.scope_hot.target != hot_target || self.scope_down.target != down_target;
@@ -1950,6 +2061,12 @@ impl App {
                     if inside(r, x, y) {
                         return Hit::Button(n);
                     }
+                }
+                if self.desktop_ready()
+                    && let Some(r) = &l.desktop
+                    && inside(r, x, y)
+                {
+                    return Hit::Desktop;
                 }
                 if let Some(r) = &l.box_r
                     && inside(r, x, y)
@@ -2091,6 +2208,7 @@ impl App {
         match h {
             Hit::Close => self.request_close(),
             Hit::Scope => self.toggle_scope(),
+            Hit::Desktop => self.toggle_desktop(),
             Hit::Button(_) if matches!(&self.page, Page::Drag(_)) => self.undo_grace(),
             Hit::Button(n) => {
                 let act = match &self.page {
@@ -2142,7 +2260,9 @@ impl App {
     }
 
     /// Enter：拖曳頁等於拖進去；結果頁按有焦點的按鈕，沒有就按主要按鈕。
+    /// 焦點在勾選框時按主要按鈕，和 Windows 的對話框相同。
     pub fn enter(&mut self) {
+        let focused_button = self.focus.filter(|_| !self.desktop_focused());
         match &self.page {
             Page::Drag(d) if d.phase == Phase::Idle => self.start_absorb((0.0, 0.0)),
             // 倒數中：只有用 Tab 移到「復原」才會被按下去
@@ -2152,21 +2272,23 @@ impl App {
                 }
             }
             Page::Info(i) => {
-                if let Some(n) = self.focus.or(i.buttons.iter().position(|b| b.primary)) {
+                if let Some(n) = focused_button.or(i.buttons.iter().position(|b| b.primary)) {
                     self.activate(Hit::Button(n));
                 }
             }
         }
     }
 
-    /// 空白鍵：按有焦點的按鈕。
+    /// 空白鍵：按有焦點的按鈕，或切換有焦點的勾選框。
     pub fn space(&mut self) {
-        if let Some(n) = self.focus {
+        if self.desktop_focused() {
+            self.toggle_desktop();
+        } else if let Some(n) = self.focus {
             self.activate(Hit::Button(n));
         }
     }
 
-    /// Tab：在結果頁的按鈕之間移動；解除安裝倒數中移到「復原」。
+    /// Tab：在結果頁的按鈕和勾選框之間移動；解除安裝倒數中移到「復原」。
     pub fn tab(&mut self) {
         if self.prev.is_some() {
             return;
@@ -2175,10 +2297,12 @@ impl App {
             self.focus = Some(0);
             return;
         }
+        let checkbox = usize::from(self.desktop_ready());
         if let Page::Info(i) = &self.page
             && !i.buttons.is_empty()
         {
-            self.focus = Some(self.focus.map_or(0, |n| (n + 1) % i.buttons.len()));
+            let stops = i.buttons.len() + checkbox;
+            self.focus = Some(self.focus.map_or(0, |n| (n + 1) % stops));
         }
     }
 
@@ -2216,7 +2340,17 @@ impl App {
             h += bh + 16.0;
         }
         // 視覺重心微微偏上
-        let top = ((H - h) / 2.0 - 6.0).round();
+        let mut top = ((H - h) / 2.0 - 6.0).round();
+        // 勾選框在按鈕下方。`h` 的最後一項是按鈕，所以 `top + h` 是按鈕底部。
+        // 有清單時版面比較高，間距改小。
+        let below = if i.lines.is_empty() { 39.0 } else { 30.0 };
+        if i.desktop.is_some() {
+            // 勾選框超出下緣時整頁往上移。
+            let over = (top + h + below) - (H - 28.0);
+            if over > 0.0 {
+                top -= over.ceil();
+            }
+        }
         let title_y = top + 44.0 + 12.0;
         let msg_y = title_y + title_h + 6.0;
         let mut y = msg_y + msg_h + 20.0;
@@ -2244,6 +2378,12 @@ impl App {
             buttons.push(rect(x, y, x + w, y + 32.0));
             x += w + gap;
         }
+        let desktop = i.desktop.as_ref().map(|_| {
+            let total = 16.0 + 8.0 + self.desktop_text_width();
+            let l = ((W - total) / 2.0).round();
+            let cy = (y + 32.0 + below).round();
+            rect(l - 6.0, cy - 14.0, l + total + 6.0, cy + 14.0)
+        });
         InfoLayout {
             top,
             title_y,
@@ -2251,7 +2391,18 @@ impl App {
             msg_h,
             box_r,
             buttons,
+            desktop,
         }
+    }
+
+    fn desktop_text_width(&self) -> f32 {
+        measure(
+            &self.dw,
+            self.tr(texts::DESKTOP_OPTION),
+            &self.fonts.label,
+            400.0,
+        )
+        .0
     }
 
     // ---------- 畫 ----------
@@ -2634,45 +2785,11 @@ impl App {
         }
         let dim = if sc.enabled { 1.0 } else { 0.45 };
         let a = base * dim;
-        let h = self.scope_hot.x.clamp(0.0, 1.0);
-        let p = self.scope_down.x.clamp(0.0, 1.0);
         let l = self.scope_rect().left + 6.0;
-        let rr = D2D1_ROUNDED_RECT {
-            rect: rect(l, OPT_Y - 8.0, l + 16.0, OPT_Y + 8.0),
-            radiusX: 4.0,
-            radiusY: 4.0,
-        };
-        // SAFETY: 一般 Direct2D 呼叫
-        unsafe {
-            if sc.machine {
-                // 深色模式的 accent 和 accent_hover 兩種藍色太接近，滑鼠移上去時看不出變化。
-                // 因此深色模式改成往白色混合，讓滑鼠移上去時變亮，按住時再變暗。
-                let hot_fill = if self.dark {
-                    mix(t.accent, rgba(0xffffff, 1.0), 0.20 * h)
-                } else {
-                    mix(t.accent, t.accent_hover, h)
-                };
-                let fill = mix(hot_fill, rgba(0x000000, 1.0), 0.18 * p);
-                g.rt.FillRoundedRectangle(&rr, g.color(fill, a));
-                let w = g.color(rgba(0xffffff, 1.0), a);
-                let pt = |x: f32, y: f32| Vector2 {
-                    X: l + x,
-                    Y: OPT_Y + y,
-                };
-                g.rt.DrawLine(pt(4.0, 0.5), pt(7.0, 3.5), w, 2.0, &g.round);
-                g.rt.DrawLine(pt(7.0, 3.5), pt(12.0, -3.5), w, 2.0, &g.round);
-            } else {
-                let fill = mix(t.box_bg, t.accent, 0.10 * h + 0.10 * p);
-                g.rt.FillRoundedRectangle(&rr, g.color(fill, a));
-                let inset = D2D1_ROUNDED_RECT {
-                    rect: rect(l + 0.5, OPT_Y - 7.5, l + 15.5, OPT_Y + 7.5),
-                    radiusX: 3.5,
-                    radiusY: 3.5,
-                };
-                let border = mix(t.tertiary, t.accent, h);
-                g.rt.DrawRoundedRectangle(&inset, g.color(border, a), 1.2, None);
-            }
-            if let Some(s) = &g.shield {
+        self.draw_check(g, t, l, OPT_Y, sc.machine, a);
+        if let Some(s) = &g.shield {
+            // SAFETY: 一般 Direct2D 呼叫
+            unsafe {
                 g.rt.DrawBitmap(
                     s,
                     Some(&rect(l + 24.0, OPT_Y - 8.0, l + 40.0, OPT_Y + 8.0)),
@@ -2699,6 +2816,48 @@ impl App {
         );
         if self.denied {
             self.draw_denied(g, t, OPT_Y + 17.0, a);
+        }
+    }
+
+    /// 畫 16×16 的勾選框：方塊的左緣是 `left`，垂直中心是 `y`。包含滑鼠移入和按住的顏色。
+    fn draw_check(&self, g: &Gfx, t: &Theme, left: f32, y: f32, on: bool, a: f32) {
+        let h = self.scope_hot.x.clamp(0.0, 1.0);
+        let p = self.scope_down.x.clamp(0.0, 1.0);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: rect(left, y - 8.0, left + 16.0, y + 8.0),
+            radiusX: 4.0,
+            radiusY: 4.0,
+        };
+        // SAFETY: 一般 Direct2D 呼叫
+        unsafe {
+            if on {
+                // 深色模式的 accent 和 accent_hover 兩種藍色太接近，滑鼠移上去時看不出變化。
+                // 因此深色模式改成往白色混合，讓滑鼠移上去時變亮，按住時再變暗。
+                let hot_fill = if self.dark {
+                    mix(t.accent, rgba(0xffffff, 1.0), 0.20 * h)
+                } else {
+                    mix(t.accent, t.accent_hover, h)
+                };
+                let fill = mix(hot_fill, rgba(0x000000, 1.0), 0.18 * p);
+                g.rt.FillRoundedRectangle(&rr, g.color(fill, a));
+                let w = g.color(rgba(0xffffff, 1.0), a);
+                let pt = |dx: f32, dy: f32| Vector2 {
+                    X: left + dx,
+                    Y: y + dy,
+                };
+                g.rt.DrawLine(pt(4.0, 0.5), pt(7.0, 3.5), w, 2.0, &g.round);
+                g.rt.DrawLine(pt(7.0, 3.5), pt(12.0, -3.5), w, 2.0, &g.round);
+            } else {
+                let fill = mix(t.box_bg, t.accent, 0.10 * h + 0.10 * p);
+                g.rt.FillRoundedRectangle(&rr, g.color(fill, a));
+                let inset = D2D1_ROUNDED_RECT {
+                    rect: rect(left + 0.5, y - 7.5, left + 15.5, y + 7.5),
+                    radiusX: 3.5,
+                    radiusY: 3.5,
+                };
+                let border = mix(t.tertiary, t.accent, h);
+                g.rt.DrawRoundedRectangle(&inset, g.color(border, a), 1.2, None);
+            }
         }
     }
 
@@ -2877,6 +3036,31 @@ impl App {
                 focused: self.focus == Some(n),
             };
             self.draw_button(g, t, &b.label, r, style, a);
+        }
+        if let (Some(d), Some(r)) = (&i.desktop, &l.desktop) {
+            let a = a * if d.usable { 1.0 } else { 0.45 };
+            let (left, cy) = (r.left + 6.0, r.top + 14.0);
+            self.draw_check(g, t, left, cy, d.on, a);
+            if self.focus == Some(i.buttons.len()) {
+                let ring = D2D1_ROUNDED_RECT {
+                    rect: rect(left - 3.0, cy - 11.0, left + 19.0, cy + 11.0),
+                    radiusX: 7.0,
+                    radiusY: 7.0,
+                };
+                // SAFETY: 一般 Direct2D 呼叫
+                unsafe {
+                    g.rt.DrawRoundedRectangle(&ring, g.color(t.accent, a * 0.6), 2.0, None);
+                }
+            }
+            let tw = self.desktop_text_width() + 2.0;
+            self.text(
+                g,
+                self.tr(texts::DESKTOP_OPTION),
+                &self.fonts.label,
+                rect(left + 24.0, cy - 8.0, left + 24.0 + tw, cy + 12.0),
+                t.text,
+                a,
+            );
         }
     }
 
@@ -4044,6 +4228,7 @@ mod grace_tests {
             let i = a.info_for(&Outcome::Installed {
                 kept: vec![],
                 left_behind: false,
+                desktop_shortcut: false,
             });
             assert_eq!(i.title, title);
             assert_eq!(i.msg, "");
@@ -4075,6 +4260,7 @@ mod grace_tests {
         let i = a.info_for(&Outcome::Installed {
             kept: vec![],
             left_behind: true,
+            desktop_shortcut: false,
         });
         assert_eq!(
             i.msg,
@@ -4100,6 +4286,7 @@ mod grace_tests {
         let i = a.info_for(&Outcome::Installed {
             kept: kept.iter().cloned().map(Item::Path).collect(),
             left_behind: false,
+            desktop_shortcut: false,
         });
         assert_eq!(i.msg, "下列檔案在安裝後有變更，已重新命名並保留：");
         assert_eq!(i.lines, kept);
@@ -4144,6 +4331,7 @@ mod grace_tests {
         let i = a.info_for(&Outcome::Installed {
             kept: vec![Item::Path("a.txt".to_string())],
             left_behind: false,
+            desktop_shortcut: false,
         });
         assert_eq!(i.buttons.len(), 3);
         let l = a.info_layout(&i);
@@ -4167,6 +4355,7 @@ mod grace_tests {
         let i = a.info_for(&Outcome::Installed {
             kept: kept.iter().cloned().map(Item::Path).collect(),
             left_behind: true,
+            desktop_shortcut: false,
         });
         assert_eq!(
             i.msg,
@@ -4889,18 +5078,22 @@ mod grace_tests {
             Outcome::Installed {
                 kept: vec![],
                 left_behind: false,
+                desktop_shortcut: false,
             },
             Outcome::Installed {
                 kept: vec![Item::Path("a.txt".into())],
                 left_behind: false,
+                desktop_shortcut: false,
             },
             Outcome::Installed {
                 kept: vec![],
                 left_behind: true,
+                desktop_shortcut: false,
             },
             Outcome::Installed {
                 kept: vec![Item::Path("a.txt".into())],
                 left_behind: true,
+                desktop_shortcut: false,
             },
             Outcome::InstallRolledBack(Cause::DiskFull),
             Outcome::InstallRolledBack(Cause::Blocked),
@@ -5072,6 +5265,7 @@ mod grace_tests {
         let info = a.info_for(&Outcome::Installed {
             kept: vec![],
             left_behind: false,
+            desktop_shortcut: false,
         });
         assert_eq!(info.title, "已安裝「{v}」0.1.0");
     }
@@ -5416,6 +5610,202 @@ mod grace_tests {
                         assert_eq!(direct, a.trf(*text, &args));
                     }
                 }
+            }
+        }
+    }
+
+    // ---------- 162：完成畫面的桌面捷徑勾選框 ----------
+
+    fn installed(kept: usize, left_behind: bool, desktop_shortcut: bool) -> Outcome {
+        Outcome::Installed {
+            kept: (0..kept)
+                .map(|n| Item::Path(format!("settings {n} (0.2.0).json")))
+                .collect(),
+            left_behind,
+            desktop_shortcut,
+        }
+    }
+
+    fn done_lang(lang: Lang, outcome: &Outcome) -> App {
+        let mut a = app_lang(lang, Mode::Install, false);
+        a.show_result(outcome);
+        run(&mut a, 2.0);
+        a
+    }
+
+    fn done(outcome: &Outcome) -> App {
+        done_lang(Lang::ZhTw, outcome)
+    }
+
+    fn done_info(a: &App) -> &Info {
+        match &a.page {
+            Page::Info(i) => i,
+            Page::Drag(_) => panic!("應該是結果頁"),
+        }
+    }
+
+    fn rect_center(r: &D2D_RECT_F) -> (f32, f32) {
+        ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0)
+    }
+
+    fn desktop_center(a: &App) -> (f32, f32) {
+        rect_center(&a.info_layout(done_info(a)).desktop.unwrap())
+    }
+
+    /// 勾選框的狀態，依序是 `on`、`pending`、`usable`。
+    fn check_state(a: &App) -> (bool, bool, bool) {
+        let d = a.desktop_check().unwrap();
+        (d.on, d.pending, d.usable)
+    }
+
+    fn click(a: &mut App, (x, y): (f32, f32)) {
+        a.mouse_down(x, y);
+        a.mouse_up(x, y, false);
+    }
+
+    /// 送出的桌面捷徑要求。
+    fn requests(a: &App) -> Vec<bool> {
+        a.actions
+            .iter()
+            .filter_map(|x| match x {
+                Action::SetDesktopShortcut(v) => Some(*v),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn 沒有建立桌面捷徑時沒有勾選框() {
+        let without = done(&installed(0, false, false));
+        let with = done(&installed(0, false, true));
+        let a = without.info_layout(done_info(&without));
+        let b = with.info_layout(done_info(&with));
+        assert!(a.desktop.is_none());
+        assert!(b.desktop.is_some());
+        assert_eq!(a.top, b.top);
+        assert_eq!(a.buttons.len(), b.buttons.len());
+        for (x, y) in a.buttons.iter().zip(&b.buttons) {
+            assert_eq!(
+                (x.left, x.top, x.right, x.bottom),
+                (y.left, y.top, y.right, y.bottom)
+            );
+        }
+    }
+
+    #[test]
+    fn 按勾選框送出一次要求_等待期間不再送() {
+        let mut a = done(&installed(0, false, true));
+        assert_eq!(check_state(&a), (true, false, true));
+        let p = desktop_center(&a);
+        click(&mut a, p);
+        assert_eq!(check_state(&a), (false, true, true));
+        click(&mut a, p);
+        assert_eq!(requests(&a), [false]);
+        // 捷徑實際上還在時，畫面回到勾選，而且可以再按。
+        a.desktop_shortcut_done(Some(true));
+        assert_eq!(check_state(&a), (true, false, true));
+        click(&mut a, p);
+        assert_eq!(requests(&a), [false, false]);
+    }
+
+    #[test]
+    fn 無法得知狀態時恢復原狀並停用() {
+        let mut a = done(&installed(0, false, true));
+        let p = desktop_center(&a);
+        click(&mut a, p);
+        a.desktop_shortcut_done(None);
+        assert_eq!(check_state(&a), (true, false, false));
+        click(&mut a, p);
+        assert_eq!(requests(&a), [false]);
+        let n = done_info(&a).buttons.len();
+        for _ in 0..=n {
+            a.tab();
+            assert_ne!(a.focus, Some(n));
+        }
+    }
+
+    #[test]
+    fn 焦點在勾選框時停用會清掉焦點() {
+        let mut a = done(&installed(0, false, true));
+        let n = done_info(&a).buttons.len();
+        for _ in 0..=n {
+            a.tab();
+        }
+        assert_eq!(a.focus, Some(n));
+        a.space();
+        a.desktop_shortcut_done(None);
+        assert_eq!(a.focus, None);
+    }
+
+    #[test]
+    fn 沒有要求時收到回報沒有任何改變() {
+        let mut a = done(&installed(0, false, true));
+        a.desktop_shortcut_done(Some(false));
+        assert_eq!(check_state(&a), (true, false, true));
+        a.desktop_shortcut_done(None);
+        assert_eq!(check_state(&a), (true, false, true));
+    }
+
+    #[test]
+    fn 換頁期間按勾選框沒有作用() {
+        let mut a = app(Mode::Install, false);
+        let page = a.result_page(&installed(0, false, true));
+        a.go_to(Page::Info(page));
+        let p = desktop_center(&a);
+        click(&mut a, p);
+        a.toggle_desktop();
+        assert!(requests(&a).is_empty());
+        assert_eq!(check_state(&a), (true, false, true));
+    }
+
+    #[test]
+    fn 換到完成畫面時勾選框沒有滑鼠移入的顏色() {
+        let mut a = app(Mode::Install, false);
+        a.scope_hot.x = 1.0;
+        a.scope_down.x = 1.0;
+        let page = a.result_page(&installed(0, false, true));
+        a.go_to(Page::Info(page));
+        assert_eq!((a.scope_hot.x, a.scope_down.x), (0.0, 0.0));
+    }
+
+    #[test]
+    fn 鍵盤在按鈕和勾選框之間循環() {
+        let mut a = done(&installed(0, false, true));
+        let n = done_info(&a).buttons.len();
+        for want in (0..=n).chain([0]) {
+            a.tab();
+            assert_eq!(a.focus, Some(want));
+        }
+        for _ in 0..n {
+            a.tab();
+        }
+        assert_eq!(a.focus, Some(n));
+        a.space();
+        assert_eq!(requests(&a), [false]);
+        assert_eq!(a.focus, Some(n));
+        a.enter();
+        assert!(a.actions.iter().any(|x| matches!(x, Action::OpenApp)));
+        assert_eq!(requests(&a), [false]);
+    }
+
+    #[test]
+    fn 等待回報期間可以關閉() {
+        let mut a = done(&installed(0, false, true));
+        a.toggle_desktop();
+        a.request_close();
+        assert!(a.quit);
+    }
+
+    #[test]
+    fn 版面最高時勾選框在視窗裡() {
+        for lang in [Lang::ZhTw, Lang::ZhCn, Lang::En, Lang::Ja] {
+            let a = done_lang(lang, &installed(7, true, true));
+            let l = a.info_layout(done_info(&a));
+            let d = l.desktop.unwrap();
+            assert!(d.bottom <= H - 14.0, "{lang:?} {}", d.bottom);
+            assert!(l.top >= 12.0, "{lang:?} {}", l.top);
+            for b in &l.buttons {
+                assert!(b.bottom <= d.top, "{lang:?} {} {}", b.bottom, d.top);
             }
         }
     }

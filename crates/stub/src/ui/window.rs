@@ -32,6 +32,8 @@ const WM_PROGRESS: u32 = WM_APP + 1;
 const WM_DONE: u32 = WM_APP + 2;
 const WM_IN_USE: u32 = WM_APP + 3;
 const WM_FOREGROUND: u32 = WM_APP + 4;
+/// 桌面捷徑的操作結果，`WPARAM` 是 [`desktop_code`] 的值
+const WM_DESKTOP: u32 = WM_APP + 5;
 /// 暫時置頂的保險計時器：寫檔程式一直沒有回報時也要取消置頂
 const TOPMOST_TIMER: usize = 1;
 
@@ -92,6 +94,20 @@ impl Notifier {
         }
     }
 
+    /// `Worker::set_desktop_shortcut` 做完時呼叫。`Some` 是操作之後的實際狀態。
+    /// `None` 表示無法得知狀態，而且之後也不能再操作。
+    pub fn desktop_shortcut(&self, state: Option<bool>) {
+        // SAFETY: 視窗關掉的話 PostMessage 只會失敗，不會出事
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.hwnd as _)),
+                WM_DESKTOP,
+                WPARAM(desktop_code(state)),
+                LPARAM(0),
+            );
+        }
+    }
+
     /// `Worker::check` 查到有程式開著要刪的檔案時呼叫（沒有就不用呼叫）。
     /// 畫面還在同一次倒數裡才會停掉倒數、換到「正在執行」頁。
     pub fn in_use(&self, apps: Vec<BusyApp>) {
@@ -102,6 +118,25 @@ impl Notifier {
         unsafe {
             let _ = PostMessageW(Some(HWND(self.hwnd as _)), WM_IN_USE, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+/// [`WM_DESKTOP`] 的 `WPARAM`：0 是沒有捷徑，1 是有捷徑，2 是無法得知。
+fn desktop_code(state: Option<bool>) -> usize {
+    match state {
+        Some(false) => 0,
+        Some(true) => 1,
+        None => 2,
+    }
+}
+
+/// [`desktop_code`] 的反向轉換。其他數值傳回 `None`，視窗忽略這則訊息。
+fn desktop_state(code: usize) -> Option<Option<bool>> {
+    match code {
+        0 => Some(Some(false)),
+        1 => Some(Some(true)),
+        2 => Some(None),
+        _ => None,
     }
 }
 
@@ -430,6 +465,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             invalidate(hwnd);
             LRESULT(0)
         }
+        WM_DESKTOP => {
+            if let Some(state) = desktop_state(wp.0) {
+                with_app(|a| a.desktop_shortcut_done(state));
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wp.0 == TOPMOST_TIMER => {
             release_topmost(hwnd);
             LRESULT(0)
@@ -739,6 +781,15 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
                     Action::ShowFolder => work.show_folder(),
                     Action::UseProposed => work.use_proposed(),
                     Action::SetScope(m) => work.set_scope(m),
+                    Action::SetDesktopShortcut(present) => work.set_desktop_shortcut(
+                        present,
+                        Notifier {
+                            hwnd: hwnd.0 as usize,
+                            inbox: inbox.clone(),
+                            busy: busy.clone(),
+                            check: 0,
+                        },
+                    ),
                 }
             }
             if quit {
