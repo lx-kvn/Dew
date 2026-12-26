@@ -107,7 +107,6 @@ Dew 需要 64 位元的 Windows。目前已經在 Windows 11 測試，還沒有�
 
 App 不會自動更新。Dew 和它製作的安裝檔都不會連線到網路。
 
-
 ## 安裝檔會變更的項目
 
 | 項目 | 目前使用者 | 所有使用者 |
@@ -153,9 +152,11 @@ dew build myapp.dew.json --version 1.0.0
 - 還沒有測試更新時結束以 Electron 製作的 App。
 - 解除安裝只為目前使用者安裝的 App 之後，暫存資料夾會留下一份解除安裝程式。下次執行任何以 Dew 製作的安裝檔或解除安裝程式時，會移除這份檔案。
 
-## 回報問題
+考慮中的功能列在 [Issues](https://github.com/lx-kvn/Dew/labels/enhancement)。
 
-請在 [Issues](https://github.com/lx-kvn/Dew/issues) 回報問題，並提供 Windows 版本、Dew 版本和重現問題的步驟。
+## 回報問題或建議功能
+
+請在 [Issues](https://github.com/lx-kvn/Dew/issues) 回報問題，並提供 Windows 版本、Dew 版本和重現問題的步驟。建議新功能也請使用 Issues。
 
 ## 從原始碼編譯
 

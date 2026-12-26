@@ -107,7 +107,6 @@ Make another installer with the same app ID and a new version. When people run t
 
 Apps do not update automatically. Dew and the installers it makes never connect to the internet.
 
-
 ## What an installer changes
 
 | Item | Current user | All users |
@@ -153,9 +152,11 @@ Keep the configuration file with your source code, and use the same app ID for e
 - Closing apps built with Electron during an update has not been tested.
 - When you uninstall an app that was installed for the current user, a copy of the uninstaller stays in the temporary folder. It is removed the next time any installer or uninstaller made with Dew runs.
 
-## Report a problem
+Features under consideration are listed in [Issues](https://github.com/lx-kvn/Dew/labels/enhancement).
 
-Report problems in [Issues](https://github.com/lx-kvn/Dew/issues). Include your Windows version, Dew version, and the steps to reproduce the problem.
+## Report a problem or suggest a feature
+
+Report problems in [Issues](https://github.com/lx-kvn/Dew/issues). Include your Windows version, Dew version, and the steps to reproduce the problem. You can also suggest features there.
 
 ## Build from source
 
