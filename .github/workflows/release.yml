@@ -1,0 +1,175 @@
+name: Release
+
+# 推送 v 開頭的標籤時，流程執行檢查、編譯成品、建立產出證明，再建立草稿發布頁。
+# 手動啟動時只執行檢查、編譯和上傳成品，供公開 repo 之前試跑。
+# 產出證明記錄檔案由哪一個 repo、commit 和流程編譯，下載的人可以自行檢查。
+# 流程不使用快取，避免成品受到其他流程的內容影響。
+# 每個動作都固定到完整的 commit SHA，之後移動版本標籤不會改變流程執行的內容。
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+# 預設只能讀取內容。需要其他權限的工作自行宣告。
+permissions:
+  contents: read
+
+env:
+  # .cargo/config.toml 把編譯產物放到 repo 外面，CI 上放回 repo 裡面。
+  CARGO_TARGET_DIR: target
+
+jobs:
+  # 這個工作的步驟和 ci.yml 相同。
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # 這個 SHA 來自 1.93 分支。動作沒有 toolchain 參數，SHA 決定安裝的版本是 1.93.1。
+      - uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93（Rust 1.93.1）
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: pwsh -File scripts/licenses.ps1 -Check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked --workspace --exclude stub
+      # stub 的測試平行執行時偶爾會異常結束（0xc0000409，原因尚未查明），所以一次只跑一個測試。
+      - run: cargo test --locked -p stub -- --test-threads=1
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      # 以下兩個權限供建立產出證明使用。
+      id-token: write
+      attestations: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93（Rust 1.93.1）
+
+      # pwsh 步驟只依照最後一個原生程式的結束代碼判斷成敗，所以每次呼叫原生程式之後都要檢查。
+      - name: 讀取版本
+        id: version
+        shell: pwsh
+        env:
+          # 只有推送標籤時才有值。手動啟動時即使選擇標籤，也不比對版本。
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # cargo metadata 的輸出含有資料夾路徑，路徑可能包含非 ASCII 字元。
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $metadata = cargo metadata --no-deps --format-version 1 --locked
+          if ($LASTEXITCODE -ne 0) {
+              throw "cargo metadata 失敗，結束代碼 $LASTEXITCODE。"
+          }
+          $version = (($metadata | ConvertFrom-Json).packages | Where-Object name -CEQ 'builder').version
+          if (-not $version) {
+              throw '找不到 builder 套件的版本。'
+          }
+          if ($env:TAG -and $env:TAG -cne "v$version") {
+              throw "標籤是 $($env:TAG)，builder 套件的版本是 $version。標籤必須是 v$version。"
+          }
+          if (-not (Test-Path -LiteralPath "docs/releases/$version.md" -PathType Leaf)) {
+              throw "找不到 docs/releases/$version.md。"
+          }
+          "version=$version" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: 編譯成品
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # dist.ps1 在失敗時擲出例外，步驟會因此失敗。
+          ./scripts/dist.ps1 -Out dist -Zip "out/Dew-$($env:VERSION).zip"
+
+      - name: 製作安裝檔
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dist/bin/dew.exe build packaging/dew.dew.json --version $env:VERSION -o "out/Dew-$($env:VERSION)-setup.exe"
+          if ($LASTEXITCODE -ne 0) {
+              throw "dew build 失敗，結束代碼 $LASTEXITCODE。"
+          }
+
+      - name: 產生雜湊清單
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lines = foreach ($name in "Dew-$($env:VERSION).zip", "Dew-$($env:VERSION)-setup.exe") {
+              $hash = (Get-FileHash -LiteralPath "out/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$hash  $name`n"
+          }
+          # sha256sum 需要 LF 換行和不含 BOM 的 UTF-8。WriteAllText 預設不寫出 BOM。
+          # .NET 以行程的目前資料夾解讀相對路徑，所以先展開成完整路徑。
+          $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath('out/SHA256SUMS.txt')
+          [System.IO.File]::WriteAllText($path, -join $lines)
+
+      - name: 建立產出證明
+        if: github.event_name == 'push'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            out/*.zip
+            out/*-setup.exe
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release
+          path: out/
+          if-no-files-found: error
+
+  # 這個工作只建立草稿。使用者確認內容之後再手動發布。
+  draft:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+          path: out
+
+      - name: 核對檔案
+        shell: bash
+        working-directory: out
+        run: sha256sum -c SHA256SUMS.txt
+
+      - name: 建立草稿
+        # 指定 bash 時啟用 pipefail，任何一個指令失敗都會停止步驟。
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          # gh release create --draft 不檢查相同標籤的草稿，重新執行流程時會多出一份草稿，所以先自行檢查。
+          # 先把清單存進變數，查詢失敗時步驟會停止，不會當成沒有相同的標籤。
+          tags="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
+          if grep -Fxq -- "$TAG" <<<"$tags"; then
+            echo "標籤 $TAG 的發布頁或草稿已經存在。" >&2
+            exit 1
+          fi
+          gh release create "$TAG" \
+            "out/Dew-$VERSION.zip" \
+            "out/Dew-$VERSION-setup.exe" \
+            out/SHA256SUMS.txt \
+            --draft --prerelease --verify-tag \
+            --title "Dew $VERSION" \
+            --notes-file "docs/releases/$VERSION.md"

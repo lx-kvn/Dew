@@ -87,8 +87,8 @@ Dew 可以將 Windows 應用程式打包成單一安裝檔。安裝時，只要�
 
 ## 開始使用
 
-1. 從 [Releases](https://github.com/lx-kvn/Dew/releases) 下載 ZIP 檔並解壓縮。
-2. 開啟 `Dew.exe`，將 App 所在的資料夾拖曳到視窗中。
+1. 從 [Releases](https://github.com/lx-kvn/Dew/releases) 下載安裝檔並安裝 Dew。不想安裝時，可以下載 ZIP 檔並解壓縮。
+2. 開啟 Dew，將 App 所在的資料夾拖曳到視窗中。
 3. 填寫可讀 ID，例如 `com.example.myapp`。確認其他資料，然後按一下「製作安裝檔」。
 
 資料夾必須包含可以直接執行的 App，例如編譯完成的 `.exe` 和它需要的檔案。Dew 不會編譯原始碼。
@@ -100,6 +100,12 @@ Dew 需要 64 位元的 Windows。目前已經在 Windows 11 測試，還沒有�
 
 > [!IMPORTANT]
 > Dew 和它製作的安裝檔都沒有數位簽章，因此開啟時 Windows 可能會顯示安全性警告。Dew 不會替安裝檔加上簽章。
+
+Releases 頁面的檔案由 GitHub Actions 編譯。使用 [GitHub CLI](https://cli.github.com) 可以確認檔案是由這個 repo 編譯：
+
+```powershell
+gh attestation verify Dew-0.1.0-setup.exe -R lx-kvn/Dew
+```
 
 ### 發布新版本
 
@@ -125,7 +131,7 @@ App 不會自動更新。Dew 和它製作的安裝檔都不會連線到網路。
 
 ## 命令列
 
-命令列工具是 ZIP 檔中的 `bin\dew.exe`。將 `bin` 資料夾加入 PATH 之後，就可以用 `dew` 執行。
+安裝 Dew 之後，開啟新的終端機就可以執行 `dew`。使用 ZIP 檔時，命令列工具是 `bin\dew.exe`。將 `bin` 資料夾加入 PATH 之後，就可以用 `dew` 執行。
 
 第一次使用時，先建立設定檔：
 

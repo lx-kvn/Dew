@@ -87,8 +87,8 @@ Dew packages a Windows app into a single setup file. To install the app, people 
 
 ## Get started
 
-1. Download the ZIP file from [Releases](https://github.com/lx-kvn/Dew/releases) and extract it.
-2. Open `Dew.exe`, then drag in the folder that contains your app.
+1. Download the setup file from [Releases](https://github.com/lx-kvn/Dew/releases) and install Dew. If you prefer not to install it, download and extract the ZIP file.
+2. Open Dew, then drag in the folder that contains your app.
 3. Enter an app ID such as `com.example.myapp`, check the other details, and select **Create Installer**.
 
 The folder must contain an app that is ready to run, such as a built `.exe` and the files it needs. Dew does not compile source code.
@@ -100,6 +100,12 @@ Dew needs 64-bit Windows. It has been tested on Windows 11. It has not been test
 
 > [!IMPORTANT]
 > Dew and the installers it makes are not digitally signed, so Windows might show a security warning when they are opened. Dew does not sign installers for you.
+
+The files on the Releases page are built by GitHub Actions. To check that a file was built from this repository, use the [GitHub CLI](https://cli.github.com):
+
+```powershell
+gh attestation verify Dew-0.1.0-setup.exe -R lx-kvn/Dew
+```
 
 ### Release a new version
 
@@ -125,7 +131,7 @@ Uninstalling removes these items and keeps the following files:
 
 ## Command line
 
-The command-line tool is `bin\dew.exe` in the ZIP file. Add the `bin` folder to PATH to run it as `dew`.
+If you installed Dew, open a new terminal and run `dew`. In the ZIP file, the command-line tool is `bin\dew.exe`. Add the `bin` folder to PATH to run it as `dew`.
 
 Create a configuration file once:
 
