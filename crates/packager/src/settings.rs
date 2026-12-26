@@ -155,8 +155,6 @@ impl Settings {
     }
 
     /// 現在要不要自動檢查。`now` 的單位和 `last_update_check` 相同。
-    // 任務單 167 會使用這個函式，在那之前先關閉未使用項目的警告。
-    #[allow(dead_code)]
     pub fn update_check_due(&self, now: u64) -> bool {
         if !self.auto_update {
             return false;

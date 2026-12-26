@@ -61,6 +61,54 @@ ui::texts! {
         en: "The settings couldn’t be saved.",
         ja: "設定を保存できませんでした。",
     }
+    AUTO_UPDATE {
+        tw: "自動檢查更新",
+        cn: "自动检查更新",
+        en: "Check for updates automatically",
+        ja: "アップデートを自動的に確認",
+    }
+    VERSION_LABEL {
+        tw: "版本 {v}",
+        cn: "版本 {v}",
+        en: "Version {v}",
+        ja: "バージョン {v}",
+    }
+    CHECK_UPDATE {
+        tw: "檢查更新",
+        cn: "检查更新",
+        en: "Check for Updates",
+        ja: "アップデートを確認",
+    }
+    UPDATE_CHECKING {
+        tw: "正在檢查更新…",
+        cn: "正在检查更新…",
+        en: "Checking for updates…",
+        ja: "アップデートを確認中…",
+    }
+    UPDATE_LATEST {
+        tw: "已是最新版本。",
+        cn: "已是最新版本。",
+        en: "Dew is up to date.",
+        ja: "最新バージョンです。",
+    }
+    UPDATE_FAILED {
+        tw: "無法檢查更新。請確認網路連線。",
+        cn: "无法检查更新。请确认网络连接。",
+        en: "Couldn’t check for updates. Check your connection.",
+        ja: "アップデートを確認できません。",
+    }
+    UPDATE_NEWER {
+        tw: "可以下載 {v}",
+        cn: "可以下载 {v}",
+        en: "{v} is available",
+        ja: "{v} をダウンロードできます",
+    }
+    UPDATE_OPEN_FAILED {
+        tw: "無法開啟瀏覽器。",
+        cn: "无法打开浏览器。",
+        en: "Couldn’t open the browser.",
+        ja: "ブラウザーを開けません。",
+    }
     PICK_CONFIG {
         tw: "開啟設定檔",
         cn: "打开配置文件",

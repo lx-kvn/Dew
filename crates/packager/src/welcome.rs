@@ -15,7 +15,7 @@ use windows::core::Result;
 
 use crate::settings::LangChoice;
 use crate::texts;
-use crate::view::{Fonts, Gfx, H, Hit, W};
+use crate::view::{Fonts, Gfx, H, Hit, UpdateState, W};
 
 /// 最近使用的一個設定檔。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,51 +129,115 @@ pub fn error_rect() -> D2D_RECT_F {
 }
 
 pub fn panel_rect() -> D2D_RECT_F {
-    rect(100.0, 140.0, 460.0, 320.0)
+    rect(100.0, 108.0, 460.0, 372.0)
 }
 
 pub fn panel_title_rect() -> D2D_RECT_F {
-    rect(124.0, 160.0, 436.0, 186.0)
+    rect(124.0, 128.0, 436.0, 154.0)
 }
 
 pub fn language_label_rect() -> D2D_RECT_F {
-    rect(124.0, 204.0, 220.0, 234.0)
+    rect(124.0, 172.0, 220.0, 202.0)
 }
 
 pub fn language_rect() -> D2D_RECT_F {
-    rect(228.0, 204.0, 436.0, 234.0)
+    rect(228.0, 172.0, 436.0, 202.0)
 }
 
-pub fn save_failed_rect() -> D2D_RECT_F {
-    rect(124.0, 242.0, 436.0, 260.0)
+pub fn auto_update_label_rect() -> D2D_RECT_F {
+    rect(124.0, 214.0, 384.0, 238.0)
+}
+
+/// 「自動檢查更新」開關的軌道。
+pub fn auto_update_track() -> D2D_RECT_F {
+    rect(396.0, 214.0, 436.0, 238.0)
+}
+
+/// 「自動檢查更新」開關那一整列（點哪裡都算），也是焦點框的範圍。
+pub fn auto_update_row() -> D2D_RECT_F {
+    rect(124.0, 214.0, 436.0, 238.0)
+}
+
+pub fn version_rect() -> D2D_RECT_F {
+    rect(124.0, 250.0, 270.0, 282.0)
+}
+
+/// 「檢查更新」：右緣固定，寬度跟著文字，最少 88。
+pub fn check_update_rect(lang: Lang) -> D2D_RECT_F {
+    button_rect(texts::CHECK_UPDATE.get(lang), 88.0, 250.0)
+}
+
+/// 檢查結果那一列。有新版本時整列都可以點。
+pub fn update_result_rect() -> D2D_RECT_F {
+    rect(124.0, 288.0, 436.0, 306.0)
+}
+
+/// 歡迎頁的新版本，在「設定」的上方。
+pub fn download_rect() -> D2D_RECT_F {
+    rect(BTN_L, 374.0, BTN_R, 398.0)
+}
+
+/// 「無法儲存設定」和「無法開啟瀏覽器」的位置，在「完成」的左邊。
+pub fn save_failed_rect(lang: Lang) -> D2D_RECT_F {
+    rect(124.0, 327.0, done_rect(lang).left - 12.0, 345.0)
 }
 
 /// 「完成」：右緣固定，寬度跟著文字，最少 80。
 pub fn done_rect(lang: Lang) -> D2D_RECT_F {
-    let w: f32 = texts::DONE
-        .get(lang)
+    button_rect(texts::DONE.get(lang), 80.0, 320.0)
+}
+
+/// 面板裡靠右的按鈕：右緣 436、高 32，寬度是估計的文字寬度加 32，最少 `min`。
+fn button_rect(label: &str, min: f32, top: f32) -> D2D_RECT_F {
+    let w: f32 = label
         .chars()
         .map(|c| if c.is_ascii() { 7.0 } else { 13.0 })
         .sum::<f32>()
         + 32.0;
-    rect(436.0 - w.max(80.0), 268.0, 436.0, 300.0)
+    rect(436.0 - w.max(min), top, 436.0, top + 32.0)
 }
 
-/// 歡迎頁上可以點的東西。面板開啟時只有面板裡的兩個。
-pub fn layout(recent: usize, settings_open: bool, lang: Lang) -> Vec<(Hit, D2D_RECT_F)> {
+/// 歡迎頁上可以點的東西。面板開啟時只有面板裡的項目。
+pub fn layout(
+    recent: usize,
+    settings_open: bool,
+    lang: Lang,
+    update: &UpdateState,
+) -> Vec<(Hit, D2D_RECT_F)> {
+    let newer = matches!(update, UpdateState::Newer(_));
     if settings_open {
-        return vec![
+        let mut v = vec![
             (Hit::Language, language_rect()),
-            (Hit::Done, done_rect(lang)),
+            (Hit::AutoUpdate, auto_update_row()),
+            (Hit::CheckUpdate, check_update_rect(lang)),
         ];
+        if newer {
+            v.push((Hit::Download, update_result_rect()));
+        }
+        v.push((Hit::Done, done_rect(lang)));
+        return v;
     }
     let mut v = vec![
         (Hit::PickFolder, folder_rect()),
         (Hit::PickConfig, config_rect()),
         (Hit::Settings, settings_rect()),
     ];
+    if newer {
+        v.push((Hit::Download, download_rect()));
+    }
     v.extend((0..recent.min(MAX_ROWS)).map(|i| (Hit::Recent(i), row_rect(i))));
     v
+}
+
+/// 檢查更新的結果要顯示的字。沒有檢查過時不顯示。
+pub fn update_text(update: &UpdateState, lang: Lang) -> Option<String> {
+    Some(match update {
+        UpdateState::Idle => return None,
+        UpdateState::Checking => texts::UPDATE_CHECKING.get(lang).to_string(),
+        UpdateState::Latest => texts::UPDATE_LATEST.get(lang).to_string(),
+        UpdateState::Failed => texts::UPDATE_FAILED.get(lang).to_string(),
+        UpdateState::Newer(v) => texts::UPDATE_NEWER.fill(lang, &[("v", v)]),
+    })
 }
 
 // ---------- 圖示 ----------
@@ -218,6 +282,11 @@ pub struct Welcome<'a> {
     /// 面板的透明度。0 是沒有面板。
     pub panel: f32,
     pub save_failed: bool,
+    /// 下載頁沒有開啟成功
+    pub open_failed: bool,
+    /// 面板開著嗎。開著時歡迎頁的新版本不畫滑過和焦點，因為面板裡也有同一個 `Hit`。
+    pub settings_open: bool,
+    pub update: &'a UpdateState,
 }
 
 struct Pen<'a> {
@@ -330,14 +399,23 @@ impl Welcome<'_> {
         primary: bool,
     ) {
         let t = &self.theme;
-        let (hot, down) = self.state(hit);
+        // 檢查中的「檢查更新」是停用的
+        let disabled = hit == Hit::CheckUpdate && *self.update == UpdateState::Checking;
+        let (hot, down) = if disabled {
+            (false, false)
+        } else {
+            self.state(hit)
+        };
         let (bg, fg) = if primary {
             (
                 if hot { t.accent_hover } else { t.accent },
                 hex(0xffffff, 1.0),
             )
         } else {
-            (if hot { t.btn2_hover } else { t.btn2 }, t.text)
+            (
+                if hot { t.btn2_hover } else { t.btn2 },
+                if disabled { t.sub } else { t.text },
+            )
         };
         let shown = if down {
             rect(r.left + 1.0, r.top + 0.5, r.right - 1.0, r.bottom - 0.5)
@@ -390,6 +468,7 @@ impl Welcome<'_> {
         if self.kfocus == Some(Hit::Settings) {
             pen.ring(settings_rect(), 8.0, t.accent);
         }
+        self.draw_download(pen, fonts);
 
         pen.text(
             texts::RECENT.get(self.lang),
@@ -455,6 +534,30 @@ impl Welcome<'_> {
         }
     }
 
+    /// 歡迎頁的新版本。沒有新版本時什麼都不畫。
+    fn draw_download(&self, pen: &Pen, fonts: &Fonts) {
+        if !matches!(self.update, UpdateState::Newer(_)) {
+            return;
+        }
+        let Some(label) = update_text(self.update, self.lang) else {
+            return;
+        };
+        let t = &self.theme;
+        let r = download_rect();
+        let (hot, down) = if self.settings_open {
+            (false, false)
+        } else {
+            self.state(Hit::Download)
+        };
+        if hot {
+            pen.fill(r, 8.0, if down { t.btn2_hover } else { t.btn2 });
+        }
+        pen.text(&label, &fonts.button, r, t.accent_text);
+        if !self.settings_open && self.kfocus == Some(Hit::Download) {
+            pen.ring(r, 8.0, t.accent);
+        }
+    }
+
     fn draw_panel(&self, pen: &Pen, fonts: &Fonts) {
         let t = &self.theme;
         pen.fill(rect(0.0, 0.0, W, H), 0.0, hex(0x000000, 0.35));
@@ -502,11 +605,49 @@ impl Welcome<'_> {
             t.sub,
         );
 
-        if self.save_failed {
+        // 開關本身由 `App` 在面板畫完之後畫
+        pen.text(
+            texts::AUTO_UPDATE.get(self.lang),
+            &fonts.field,
+            auto_update_label_rect(),
+            t.text,
+        );
+        pen.text(
+            &texts::VERSION_LABEL.fill(self.lang, &[("v", env!("CARGO_PKG_VERSION"))]),
+            &fonts.field,
+            version_rect(),
+            t.sub,
+        );
+        self.button(
+            pen,
+            fonts,
+            Hit::CheckUpdate,
+            check_update_rect(self.lang),
+            texts::CHECK_UPDATE,
+            false,
+        );
+        if let Some(result) = update_text(self.update, self.lang) {
+            let color = match self.update {
+                UpdateState::Failed => t.danger_text,
+                UpdateState::Newer(_) => t.accent_text,
+                _ => t.sub,
+            };
+            pen.text(&result, &fonts.label, update_result_rect(), color);
+        }
+        if self.kfocus == Some(Hit::Download) && matches!(self.update, UpdateState::Newer(_)) {
+            pen.ring(update_result_rect(), 6.0, t.accent);
+        }
+
+        let failed = if self.open_failed {
+            Some(texts::UPDATE_OPEN_FAILED)
+        } else {
+            self.save_failed.then_some(texts::SETTINGS_SAVE_FAILED)
+        };
+        if let Some(message) = failed {
             pen.text(
-                texts::SETTINGS_SAVE_FAILED.get(self.lang),
+                message.get(self.lang),
                 &fonts.label,
-                save_failed_rect(),
+                save_failed_rect(self.lang),
                 t.danger_text,
             );
         }

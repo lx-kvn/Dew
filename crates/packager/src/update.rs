@@ -1,6 +1,7 @@
 //! 查詢 GitHub 的發布清單，檢查有沒有新版本。
 
 use std::ffi::c_void;
+use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -260,6 +261,15 @@ fn version_of(tag: &str) -> Option<&str> {
     Some(version)
 }
 
+/// 給截圖和手測用：從檔案讀取發布清單，不連線。
+pub fn check_file(path: &Path, current: &str) -> Result<Checked, CheckError> {
+    let body = std::fs::read(path).map_err(|_| CheckError::Network(0))?;
+    if body.len() > MAX_BODY {
+        return Err(CheckError::TooLarge);
+    }
+    pick(&body, current)
+}
+
 /// 下載頁的網址。`version` 不符合 `version_of` 的格式時是 `None`。
 pub fn download_url(version: &str) -> Option<String> {
     let tag = format!("v{version}");
@@ -472,6 +482,43 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    fn temp_path(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "dew-update-test-{}-{tag}-{n}.json",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn 從檔案讀取發布清單() {
+        let path = temp_path("ok");
+        std::fs::write(&path, r#"[{"tag_name":"v0.2.0"}]"#).unwrap();
+        assert_eq!(
+            check_file(&path, "0.1.0"),
+            Ok(Checked::Newer("0.2.0".into()))
+        );
+        assert_eq!(check_file(&path, "0.2.0"), Ok(Checked::Latest));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn 從檔案讀取時檔案不存在() {
+        let path = temp_path("missing");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(check_file(&path, "0.1.0"), Err(CheckError::Network(0)));
+    }
+
+    #[test]
+    fn 從檔案讀取時檔案太大() {
+        let path = temp_path("large");
+        std::fs::write(&path, vec![b'x'; MAX_BODY + 1]).unwrap();
+        assert_eq!(check_file(&path, "0.1.0"), Err(CheckError::TooLarge));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

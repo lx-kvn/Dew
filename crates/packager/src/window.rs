@@ -5,6 +5,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -21,7 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ILFree, SHOpenFolderAndSelectItems,
-    SHParseDisplayName, SIID_APPLICATION,
+    SHParseDisplayName, SIID_APPLICATION, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
@@ -30,8 +31,9 @@ use crate::dialog;
 use crate::make;
 use crate::settings::{LangChoice, Store};
 use crate::texts;
+use crate::update::{self, CheckError, Checked};
 use crate::view::{
-    App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop, W,
+    App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop, UpdateState, W,
     adv_edit_rect, edit_rect, field_box, form_height, path_box,
 };
 use crate::welcome;
@@ -51,6 +53,8 @@ const WM_PROGRESS: u32 = WM_APP + 3;
 const WM_BUILT: u32 = WM_APP + 4;
 /// 背景讀好了最近使用清單的一個圖示，結果放在 [`RECENT_INBOX`]。
 const WM_RECENT_ICON: u32 = WM_APP + 5;
+/// 背景查完有沒有新版本，結果放在 [`UPDATE_INBOX`]。
+const WM_UPDATE: u32 = WM_APP + 6;
 /// 動畫中一格從開始算起，最多花多久處理訊息（ms）。照空殼的做法：剩下的留到下一格。
 const MSG_BUDGET_MS: f64 = 2.5;
 /// 打字欄位的控制項 ID 從這個開始（名稱、版本、發行者、可讀 ID、撞名時的名稱）。
@@ -78,6 +82,8 @@ type RecentIcon = (u64, PathBuf, Option<Vec<u8>>);
 static RECENT_INBOX: Mutex<Vec<RecentIcon>> = Mutex::new(Vec::new());
 /// 清單每重新讀一次圖示就加一，舊的比較慢回來時丟掉。
 static RECENT_GEN: AtomicU64 = AtomicU64::new(0);
+/// 檢查更新的結果。查詢中不會開始另一次，所以同時最多只有一份。
+static UPDATE_INBOX: Mutex<Option<std::result::Result<Checked, CheckError>>> = Mutex::new(None);
 
 // ---------- 共用資源 ----------
 
@@ -100,6 +106,8 @@ struct Res {
     test_out: Option<PathBuf>,
     /// 打包工具的設定檔；取不到系統資料夾時是 `None`
     store: Option<Store>,
+    /// 截圖和手測用：檢查更新時讀這個檔案，不連線
+    update_json: Option<PathBuf>,
 }
 
 thread_local! {
@@ -254,6 +262,108 @@ fn set_language(hwnd: HWND, choice: LangChoice) {
         r.font_dpi = 0.0;
     });
     place_edits(hwnd);
+}
+
+// ---------- 檢查更新 ----------
+
+/// 在背景查詢有沒有新版本，查完用 `WM_UPDATE` 通知。視窗關閉時不等這條執行緒。
+fn start_update_check(hwnd: HWND, manual: bool) {
+    if !with_app(|a| a.begin_update_check(manual)).unwrap_or(false) {
+        return;
+    }
+    let file = with_res(|r| r.update_json.clone()).flatten();
+    let hwnd_raw = hwnd.0 as usize;
+    let spawned = std::thread::Builder::new().spawn(move || {
+        let current = env!("CARGO_PKG_VERSION");
+        let result = match file {
+            Some(path) => update::check_file(&path, current),
+            None => update::check(current),
+        };
+        if let Ok(mut slot) = UPDATE_INBOX.lock() {
+            *slot = Some(result);
+        }
+        // SAFETY: 視窗已經關掉的話 PostMessage 只會失敗，不會出事
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd_raw as _)), WM_UPDATE, WPARAM(0), LPARAM(0));
+        }
+    });
+    if spawned.is_err() {
+        with_app(|a| a.finish_update_check(Err(CheckError::Network(0))));
+    }
+    invalidate(hwnd);
+}
+
+/// 現在要自動檢查時，先把這次的時間寫入設定檔。傳回有沒有寫入成功。
+fn claim_auto_check(store: &Store, now: u64) -> bool {
+    store.load().update_check_due(now) && store.update(|s| s.last_update_check = Some(now)).is_ok()
+}
+
+/// 視窗顯示之後的自動檢查。
+fn auto_check(hwnd: HWND) {
+    let Some(store) = with_res(|r| r.store.clone()).flatten() else {
+        return;
+    };
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return;
+    };
+    if claim_auto_check(&store, now.as_secs()) {
+        start_update_check(hwnd, false);
+    }
+}
+
+/// 儲存自動檢查的開關。沒有設定檔時視為失敗。
+fn save_auto_update(store: Option<&Store>, on: bool) -> bool {
+    store.is_some_and(|s| s.update(|s| s.auto_update = on).is_ok())
+}
+
+/// 切換「自動檢查更新」並儲存。儲存失敗時恢復原本的狀態。打開時不立即檢查。
+fn toggle_auto_update() {
+    let Some(on) = with_app(|a| {
+        let on = !a.auto_update;
+        a.set_auto_update(on);
+        on
+    }) else {
+        return;
+    };
+    let store = with_res(|r| r.store.clone()).flatten();
+    let saved = save_auto_update(store.as_ref(), on);
+    with_app(|a| {
+        if !saved {
+            a.set_auto_update(!on);
+        }
+        a.save_failed = !saved;
+        a.open_failed = false;
+    });
+}
+
+/// 用瀏覽器開啟新版本的下載頁。網址只使用 [`update::download_url`] 傳回的值。
+fn open_download(hwnd: HWND) {
+    let url = with_app(|a| {
+        a.open_failed = false;
+        match &a.update {
+            UpdateState::Newer(v) => update::download_url(v),
+            _ => None,
+        }
+    })
+    .flatten();
+    let Some(url) = url else {
+        return;
+    };
+    // SAFETY: 兩個字串在呼叫期間都有效
+    let result = unsafe {
+        ShellExecuteW(
+            Some(hwnd),
+            w!("open"),
+            &HSTRING::from(url),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // 傳回值小於或等於 32 代表失敗
+    if result.0 as usize <= 32 {
+        with_app(|a| a.open_download_failed());
+    }
 }
 
 // ---------- 拖放和掃描 ----------
@@ -789,6 +899,9 @@ fn do_action(hwnd: HWND, hit: Hit) {
             with_app(|a| a.close_settings(false));
         }
         Hit::Language => pick_language(hwnd),
+        Hit::AutoUpdate => toggle_auto_update(),
+        Hit::CheckUpdate => start_update_check(hwnd, true),
+        Hit::Download => open_download(hwnd),
         Hit::Recent(i) => open_recent(hwnd, i),
         Hit::Reveal => {
             if let Some(path) = with_app(|a| a.built_path()).flatten() {
@@ -1220,6 +1333,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             invalidate(hwnd);
             LRESULT(0)
         }
+        WM_UPDATE => {
+            let done = UPDATE_INBOX.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(result) = done {
+                with_app(|a| a.finish_update_check(result));
+            }
+            invalidate(hwnd);
+            LRESULT(0)
+        }
         // 製作中不能關：硬關會留下沒做完的暫存檔
         WM_CLOSE => {
             if with_app(|a| a.block_close()).unwrap_or(false) {
@@ -1330,20 +1451,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 }
 
 /// 開視窗、跑到使用者關掉為止。`dark` 是命令列強制的深淺色，`None` 就跟系統；
-/// `open` 是手測用的，開起來就當作這個路徑被拖進來；`out` 也是手測用的，按下製作時不跳存檔對話框。
+/// `open` 是手測用的，開起來就當作這個路徑被拖進來；`out` 也是手測用的，按下製作時不跳存檔對話框；
+/// `update_json` 給截圖和手測用，檢查更新時讀這個檔案。
 pub fn run(
     dark: Option<bool>,
     open: Option<PathBuf>,
     out: Option<PathBuf>,
     choice: LangChoice,
     store: Option<Store>,
+    update_json: Option<PathBuf>,
 ) -> Result<()> {
     // SAFETY: 一般的行程設定和 COM 初始化
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
-    let ran = run_inner(dark, open, out, choice, store);
+    let ran = run_inner(dark, open, out, choice, store, update_json);
     // 先放掉所有 COM 物件，再收掉 COM
     APP.with(|a| a.borrow_mut().take());
     if let Some(r) = RES.with(|r| r.borrow_mut().take()) {
@@ -1370,6 +1493,7 @@ fn run_inner(
     test_out: Option<PathBuf>,
     choice: LangChoice,
     store: Option<Store>,
+    update_json: Option<PathBuf>,
 ) -> Result<()> {
     let lang = choice.lang();
     // SAFETY: 以下都是建立視窗、COM 物件的一般呼叫
@@ -1472,6 +1596,13 @@ fn run_inner(
         }
         let mut app = App::new(real_dpi as f32, dark, lang);
         app.lang_choice = choice;
+        app.init_auto_update(
+            store
+                .as_ref()
+                .map(Store::load)
+                .unwrap_or_default()
+                .auto_update,
+        );
         APP.with(|a| *a.borrow_mut() = Some(app));
         RES.with(|r| {
             *r.borrow_mut() = Some(Res {
@@ -1488,6 +1619,7 @@ fn run_inner(
                 forced_dark,
                 test_out,
                 store,
+                update_json,
             })
         });
         apply_theme(dark);
@@ -1504,6 +1636,8 @@ fn run_inner(
         if let Some(path) = open {
             begin(hwnd, path);
         }
+        // 第一格已經畫好才檢查，不延後畫面
+        auto_check(hwnd);
 
         let mut msg = MSG::default();
         loop {
@@ -1668,5 +1802,32 @@ mod tests {
         std::fs::write(&bad, "不是 json").unwrap();
         let err = load(Dropped::Config(bad), Lang::ZhTw).result.unwrap_err();
         assert!(err.contains("bad.json"), "{err}");
+    }
+
+    #[test]
+    fn 自動檢查之前先寫入時間() {
+        let t = Tmp::new("auto-check");
+        let store = Store::at(t.0.join("settings.json"));
+        assert!(!claim_auto_check(&store, 1_000_000), "預設關閉");
+        assert_eq!(store.load().last_update_check, None);
+        assert!(save_auto_update(Some(&store), true));
+        assert!(claim_auto_check(&store, 1_000_000));
+        assert_eq!(store.load().last_update_check, Some(1_000_000));
+        assert!(!claim_auto_check(&store, 1_000_001), "一天內不重複");
+    }
+
+    #[test]
+    fn 寫不進設定檔時不檢查也不儲存開關() {
+        let t = Tmp::new("auto-check-newer");
+        let store = Store::at(t.0.join("settings.json"));
+        // 較新版本的格式讀得到內容但不寫入
+        std::fs::write(
+            t.0.join("settings.json"),
+            r#"{"format":2,"auto_update":true}"#,
+        )
+        .unwrap();
+        assert!(!claim_auto_check(&store, 1_000_000));
+        assert!(!save_auto_update(Some(&store), true));
+        assert!(!save_auto_update(None, true), "沒有設定檔時視為失敗");
     }
 }

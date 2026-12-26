@@ -10,8 +10,6 @@ mod form;
 mod make;
 mod settings;
 mod texts;
-// 任務單 167 會使用查詢更新的函式，在那之前先關閉未使用項目的警告。
-#[allow(dead_code)]
 mod update;
 mod view;
 mod welcome;
@@ -42,6 +40,7 @@ fn main() {
     let mut out = None;
     let mut lang = None;
     let mut settings = None;
+    let mut update_json = None;
     let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -54,6 +53,8 @@ fn main() {
             "--out" => out = args.next().map(std::path::PathBuf::from),
             // 給截圖和手測用、不公開：指定畫面語言
             "--lang" => lang = Some(parse_lang(args.next().as_deref())),
+            // 給截圖和手測用、不公開：從這個檔案讀取發布清單來檢查更新，不連線
+            "--update-json" => update_json = args.next().map(std::path::PathBuf::from),
             // 給測試和手測用、不公開：指定設定檔的位置
             // 後面沒有值時完全不讀寫設定，不可以改用使用者的設定檔
             "--settings" => {
@@ -74,7 +75,7 @@ fn main() {
         .map(LangChoice::Fixed)
         .unwrap_or_else(|| store.as_ref().map(Store::load).unwrap_or_default().language);
     let lang = choice.lang();
-    if let Err(e) = window::run(dark, open, out, choice, store) {
+    if let Err(e) = window::run(dark, open, out, choice, store, update_json) {
         // 沒有主控台可以印，只能跳訊息框
         window::fatal(&format!(
             "{} (0x{:08X})",

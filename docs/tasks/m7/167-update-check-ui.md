@@ -1,6 +1,6 @@
 # 167：檢查更新的畫面
 
-- 狀態：待做
+- 狀態：完成（commit `feat(packager): 新增檢查更新的畫面`）。畫面和 README 還沒有由使用者確認
 - 危險區：否
 - 建議模型：DeepSeek
 - 審查：Opus 逐行審查，畫面由使用者確認
@@ -74,8 +74,8 @@ pub enum UpdateState {
 - 說明「四個開關」的注釋改成五個。
 - 版本的文字使用 `fonts.field` 和 `t.sub`。
 - 「檢查更新」使用次要按鈕的樣式。停用時文字使用 `t.sub`，不顯示滑過的顏色。
-- 結果列使用 `fonts.label` 和 `t.sub`。`Failed` 使用 `t.danger_text`。`Newer` 使用 `t.accent`。
-- 歡迎頁的新版本使用 `fonts.button` 和 `t.accent`，滑過時顯示和「設定」相同的底色和圓角，鍵盤焦點框也相同。
+- 結果列使用 `fonts.label` 和 `t.sub`。`Failed` 使用 `t.danger_text`。`Newer` 使用 `t.accent_text`，因為 ADR-0014 規定連結的文字使用這個顏色。
+- 歡迎頁的新版本使用 `fonts.button` 和 `t.accent_text`，滑過時顯示和「設定」相同的底色和圓角，鍵盤焦點框也相同。
 - `Newer` 的版本最長可以是 41 個字元。文字放不下時以 `fonts.fit` 或現有的省略方式處理，不可以超出範圍或換行。
 
 ## 4. 文字：`texts.rs`
@@ -137,3 +137,12 @@ pub fn check_file(path: &Path, current: &str) -> Result<Checked, CheckError>;
 - 不要下載檔案，不要自動開啟瀏覽器。
 - 歡迎頁在沒有新版本時，畫面不可以有任何改變。
 - 單子沒有寫到而需要自行判斷的地方，在回報中逐項列出。
+
+## 結果
+
+- 英文和日文的 `UPDATE_FAILED` 在結果列放不下，所以英文改成「Couldn’t check for updates. Check your connection.」，日文改成「アップデートを確認できません。」。
+- 版本很長時，歡迎頁的日文會在結尾顯示「…」，面板的結果列則會顯示完整的文字。
+- 以 `--update-json` 拍攝淺色、深色和三種語言的截圖，並實際連線到 GitHub 查詢一次，結果是「已是最新版本。」。設定檔使用暫存的位置。
+- `Dew.exe` 從 891,392 位元組增加到 941,568 位元組。
+- 在旁邊放滿假 DLL 的資料夾執行 `Dew.exe` 和實際查詢，都沒有載入假 DLL。
+- 還沒有實際按下下載連結開啟瀏覽器。

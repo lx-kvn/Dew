@@ -24,6 +24,7 @@ use crate::form::Form;
 use crate::make::Built;
 use crate::settings::{LangChoice, Recent};
 use crate::texts;
+use crate::update::{CheckError, Checked};
 use crate::welcome::{self, RecentItem, Welcome};
 
 /// 視窗內容的大小（DIP），照實驗 07。
@@ -37,6 +38,18 @@ pub const ADV_EXTRA: f32 = 308.0;
 pub enum Stop {
     Edit(usize),
     Btn(Hit),
+}
+
+/// 檢查更新的狀態。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UpdateState {
+    #[default]
+    Idle,
+    Checking,
+    Latest,
+    Failed,
+    /// 可以下載的版本。
+    Newer(String),
 }
 
 /// 可以點的東西。
@@ -53,6 +66,12 @@ pub enum Hit {
     Language,
     /// 設定面板的「完成」
     Done,
+    /// 設定面板的「自動檢查更新」開關
+    AutoUpdate,
+    /// 設定面板的「檢查更新」
+    CheckUpdate,
+    /// 有新版本時開啟下載頁。歡迎頁和設定面板各有一個位置。
+    Download,
     /// 設定面板以外的地方
     Backdrop,
     /// 「套用圓角」開關
@@ -88,7 +107,11 @@ impl Hit {
     pub fn is_switch(self) -> bool {
         matches!(
             self,
-            Self::Round | Self::Desktop | Self::ScopeMachine | Self::ScopeChangeable
+            Self::Round
+                | Self::Desktop
+                | Self::ScopeMachine
+                | Self::ScopeChangeable
+                | Self::AutoUpdate
         )
     }
 }
@@ -515,7 +538,7 @@ fn layout_with(
 ) -> Vec<(Hit, D2D_RECT_F)> {
     match page {
         // 清單和面板跟著狀態變，`App::layout` 另外處理
-        Page::Empty => welcome::layout(0, false, lang),
+        Page::Empty => welcome::layout(0, false, lang, &UpdateState::Idle),
         Page::Loading | Page::Working => Vec::new(),
         Page::Form => {
             let dy = form_dy(adv_open);
@@ -742,8 +765,20 @@ pub struct App {
     pub settings_open: bool,
     /// 設定面板的透明度
     panel: f32,
-    /// 語言選擇沒有存成功
+    /// 語言或自動檢查更新的設定沒有存成功
     pub save_failed: bool,
+    /// 下載頁沒有開啟成功。只用於設定面板，歡迎頁使用 `error`。
+    pub open_failed: bool,
+    /// 開啟視窗時自動檢查更新
+    pub auto_update: bool,
+    /// 「自動檢查更新」開關的圓鈕位置（0～1）
+    knob_update: Spring,
+    /// 檢查更新的狀態
+    pub update: UpdateState,
+    /// 進行中的檢查要不要顯示「已是最新版本」和失敗
+    update_manual: bool,
+    /// 開始檢查之前已經找到的新版本。檢查失敗時恢復。
+    update_previous: Option<String>,
 }
 
 /// 畫一個下拉選單需要的東西。兩個下拉選單共用 [`App::draw_dropdown`]。
@@ -761,7 +796,7 @@ struct DropdownDraw<'a> {
     alpha: f32,
 }
 
-/// 畫一個開關需要的東西。四個開關共用 [`App::draw_switch`]。
+/// 畫一個開關需要的東西。五個開關共用 [`App::draw_switch`]。
 struct SwitchDraw {
     /// 軌道的位置（寬 40、高 24）
     track: D2D_RECT_F,
@@ -828,6 +863,12 @@ impl App {
             settings_open: false,
             panel: 0.0,
             save_failed: false,
+            open_failed: false,
+            auto_update: false,
+            knob_update: Spring::new(0.0, 0.25, 1.0),
+            update: UpdateState::Idle,
+            update_manual: false,
+            update_previous: None,
         }
     }
 
@@ -851,6 +892,8 @@ impl App {
                     || self.form.as_ref().is_some_and(|f| f.path_exe().is_some())
             }
             Hit::Recent(i) => i < self.recent.len(),
+            Hit::CheckUpdate => self.update != UpdateState::Checking,
+            Hit::Download => matches!(self.update, UpdateState::Newer(_)),
             _ => true,
         }
     }
@@ -858,7 +901,12 @@ impl App {
     /// 這一頁現在可以點的東西和位置（完成頁有沒有提醒會影響位置）。
     pub fn layout(&self) -> Vec<(Hit, D2D_RECT_F)> {
         if self.page == Page::Empty {
-            return welcome::layout(self.recent.len(), self.settings_open, self.lang);
+            return welcome::layout(
+                self.recent.len(),
+                self.settings_open,
+                self.lang,
+                &self.update,
+            );
         }
         let (note, msg) = self.text_lines();
         layout_with(self.page, note, msg, self.adv_open, self.lang)
@@ -879,9 +927,20 @@ impl App {
                 .collect::<Vec<_>>()
         };
         match self.page {
-            Page::Empty if self.settings_open => btns(&[Hit::Language, Hit::Done]),
+            Page::Empty if self.settings_open => btns(&[
+                Hit::Language,
+                Hit::AutoUpdate,
+                Hit::CheckUpdate,
+                Hit::Download,
+                Hit::Done,
+            ]),
             Page::Empty => {
-                let mut v = btns(&[Hit::PickFolder, Hit::PickConfig, Hit::Settings]);
+                let mut v = btns(&[
+                    Hit::PickFolder,
+                    Hit::PickConfig,
+                    Hit::Download,
+                    Hit::Settings,
+                ]);
                 let rows = self.recent.len().min(welcome::MAX_ROWS);
                 v.extend((0..rows).map(|i| Stop::Btn(Hit::Recent(i))));
                 v
@@ -915,6 +974,14 @@ impl App {
         let n = stops.len();
         if n == 0 {
             return None;
+        }
+        // 「檢查更新」在檢查中停用，焦點仍然在它上面。從這裡按 Tab 要接著走前後的項目。
+        if self.settings_open
+            && cur == Some(Stop::Btn(Hit::CheckUpdate))
+            && !self.enabled(Hit::CheckUpdate)
+        {
+            let hit = if back { Hit::AutoUpdate } else { Hit::Done };
+            return Some(Stop::Btn(hit));
         }
         let next = match stops.iter().position(|s| Some(*s) == cur) {
             Some(i) if back => (i + n - 1) % n,
@@ -990,6 +1057,11 @@ impl App {
         }
         self.settings_open = true;
         self.save_failed = false;
+        self.open_failed = false;
+        // 上一次的檢查結果不保留，進行中和已經找到的新版本不受影響
+        if matches!(self.update, UpdateState::Latest | UpdateState::Failed) {
+            self.update = UpdateState::Idle;
+        }
         self.hover = None;
         self.pressed = None;
         // 用鍵盤打開的，焦點移進面板
@@ -1022,6 +1094,67 @@ impl App {
         self.lang = choice.lang();
         self.error = None;
         self.save_failed = false;
+        self.open_failed = false;
+    }
+
+    // ---------- 檢查更新 ----------
+
+    /// 套用設定檔裡的自動檢查開關，圓鈕直接到位。
+    pub fn init_auto_update(&mut self, on: bool) {
+        self.auto_update = on;
+        self.knob_update = Spring::new(if on { 1.0 } else { 0.0 }, 0.25, 1.0);
+    }
+
+    /// 切換自動檢查開關，圓鈕開始動。儲存設定由 `window.rs` 處理。
+    pub fn set_auto_update(&mut self, on: bool) {
+        self.auto_update = on;
+        self.knob_update.target = if on { 1.0 } else { 0.0 };
+        self.kick();
+        if self.reduced {
+            self.knob_update.settle();
+        }
+    }
+
+    /// 開始檢查更新。傳回要不要真的去查詢；已經在查詢時不重複查。
+    pub fn begin_update_check(&mut self, manual: bool) -> bool {
+        if self.update == UpdateState::Checking {
+            self.update_manual |= manual;
+            return false;
+        }
+        self.update_previous = match std::mem::replace(&mut self.update, UpdateState::Checking) {
+            UpdateState::Newer(v) => Some(v),
+            _ => None,
+        };
+        self.update_manual = manual;
+        true
+    }
+
+    /// 查詢做完了。沒有在查詢時忽略。
+    pub fn finish_update_check(&mut self, result: std::result::Result<Checked, CheckError>) {
+        if self.update != UpdateState::Checking {
+            return;
+        }
+        let previous = self.update_previous.take();
+        self.update = match result {
+            Ok(Checked::Newer(v)) => UpdateState::Newer(v),
+            Ok(Checked::Latest) if self.update_manual => UpdateState::Latest,
+            Ok(Checked::Latest) => UpdateState::Idle,
+            Err(_) => match previous {
+                Some(v) => UpdateState::Newer(v),
+                None if self.update_manual => UpdateState::Failed,
+                None => UpdateState::Idle,
+            },
+        };
+    }
+
+    /// 下載頁開啟失敗。設定面板開著時顯示在面板裡，否則顯示在歡迎頁。
+    pub fn open_download_failed(&mut self) {
+        if self.settings_open {
+            self.open_failed = true;
+            self.save_failed = false;
+        } else {
+            self.reject(texts::UPDATE_OPEN_FAILED.get(self.lang));
+        }
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
@@ -1077,7 +1210,7 @@ impl App {
     }
 
     /// 按住開關（而且還在開關上）時圓鈕拉長，移開或放開就縮回去。
-    /// 四個開關共用同一個 `lift`，因為同一時間只能按住一個。
+    /// 五個開關共用同一個 `lift`，因為同一時間只能按住一個。
     fn sync_lift(&mut self) {
         let want = if self.pressed == self.hover && self.pressed.is_some_and(Hit::is_switch) {
             1.0
@@ -1425,6 +1558,7 @@ impl App {
         moving |= self.knob_desktop.run(dt, 0.002, self.reduced);
         moving |= self.knob_machine.run(dt, 0.002, self.reduced);
         moving |= self.knob_changeable.run(dt, 0.002, self.reduced);
+        moving |= self.knob_update.run(dt, 0.002, self.reduced);
         moving |= self.lift.run(dt, 0.002, self.reduced);
         if let Some(t) = self.adv_t {
             if self.reduced || 1.0 - spring_0_to_1(t + dt, ADV_RESPONSE, ADV_DAMPING) < ADV_EPS {
@@ -1762,19 +1896,41 @@ impl App {
         unsafe {
             rt.Clear(Some(&t.bg));
             match self.page {
-                Page::Empty => Welcome {
-                    theme: t,
-                    lang: self.lang,
-                    recent: &self.recent,
-                    error: self.error.as_deref(),
-                    hover: self.hover,
-                    pressed: self.pressed,
-                    kfocus: self.kfocus,
-                    choice: self.lang_choice,
-                    panel: self.panel,
-                    save_failed: self.save_failed,
+                Page::Empty => {
+                    Welcome {
+                        theme: t,
+                        lang: self.lang,
+                        recent: &self.recent,
+                        error: self.error.as_deref(),
+                        hover: self.hover,
+                        pressed: self.pressed,
+                        kfocus: self.kfocus,
+                        choice: self.lang_choice,
+                        panel: self.panel,
+                        save_failed: self.save_failed,
+                        open_failed: self.open_failed,
+                        settings_open: self.settings_open,
+                        update: &self.update,
+                    }
+                    .draw(g, fonts);
+                    // 面板裡的開關和填資料頁的開關使用同一份畫法
+                    if self.panel > 0.0 {
+                        self.draw_switch(
+                            g,
+                            &t,
+                            &SwitchDraw {
+                                track: welcome::auto_update_track(),
+                                on: self.knob_update.x,
+                                target: self.knob_update.target,
+                                hot: self.hover == Some(Hit::AutoUpdate),
+                                stretch: self.switch_stretch(Hit::AutoUpdate),
+                                focus: self.kfocus == Some(Hit::AutoUpdate),
+                                focus_rect: welcome::auto_update_row(),
+                                alpha: self.panel.clamp(0.0, 1.0),
+                            },
+                        );
+                    }
                 }
-                .draw(g, fonts),
                 Page::Loading => {
                     let z = rounded(zone(), 12.0);
                     rt.FillRoundedRectangle(&z, color(alpha(t.box_bg, 0.6)));
@@ -1946,7 +2102,7 @@ impl App {
         }
     }
 
-    /// 這個開關現在圓鈕拉長多少。最近一次拉長的那一個在縮回時也有拉長量，其他三個是 0。
+    /// 這個開關現在圓鈕拉長多少。最近一次拉長的那一個在縮回時也有拉長量，其他四個是 0。
     fn switch_stretch(&self, hit: Hit) -> f32 {
         if self.lift_hit == Some(hit) {
             self.lift.x
@@ -1955,7 +2111,7 @@ impl App {
         }
     }
 
-    /// 畫一個開關：軌道、圓鈕和鍵盤焦點框。四個開關共用。
+    /// 畫一個開關：軌道、圓鈕和鍵盤焦點框。五個開關共用。
     fn draw_switch(&self, g: &Gfx, t: &Theme, s: &SwitchDraw) {
         let rt = &g.rt;
         let brush = &g.brush;
@@ -4186,7 +4342,7 @@ mod tests {
                     ("說明".to_string(), welcome::hint_rect()),
                 ];
                 items.extend(
-                    welcome::layout(n, false, lang)
+                    welcome::layout(n, false, lang, &UpdateState::Newer("0.2.0".into()))
                         .into_iter()
                         .map(|(h, r)| (format!("{h:?}"), r)),
                 );
@@ -4202,10 +4358,30 @@ mod tests {
                 ("標題", welcome::panel_title_rect()),
                 ("語言", welcome::language_label_rect()),
                 ("下拉", welcome::language_rect()),
-                ("儲存失敗", welcome::save_failed_rect()),
+                ("自動檢查", welcome::auto_update_row()),
+                ("版本", welcome::version_rect()),
+                ("檢查更新", welcome::check_update_rect(lang)),
+                ("檢查結果", welcome::update_result_rect()),
+                ("儲存失敗", welcome::save_failed_rect(lang)),
                 ("完成", welcome::done_rect(lang)),
             ];
             check_block("設定面板", &items);
+            // 開關那一列包含文字和軌道，這兩個另外檢查
+            let parts = [
+                ("自動檢查的文字", welcome::auto_update_label_rect()),
+                ("軌道", welcome::auto_update_track()),
+            ];
+            check_block("開關列", &parts);
+            let row = welcome::auto_update_row();
+            for (name, r) in parts {
+                assert!(
+                    r.left >= row.left
+                        && r.right <= row.right
+                        && r.top >= row.top
+                        && r.bottom <= row.bottom,
+                    "{name} 超出開關那一列"
+                );
+            }
             for (name, r) in items {
                 assert!(
                     r.left >= panel.left
@@ -4271,9 +4447,39 @@ mod tests {
                 (
                     texts::SETTINGS_SAVE_FAILED.get(lang),
                     &fonts.label,
-                    w(welcome::save_failed_rect()),
+                    w(welcome::save_failed_rect(lang)),
+                ),
+                (
+                    texts::UPDATE_OPEN_FAILED.get(lang),
+                    &fonts.label,
+                    w(welcome::save_failed_rect(lang)),
+                ),
+                (
+                    texts::AUTO_UPDATE.get(lang),
+                    &fonts.field,
+                    w(welcome::auto_update_label_rect()),
+                ),
+                (
+                    texts::CHECK_UPDATE.get(lang),
+                    &fonts.button,
+                    w(welcome::check_update_rect(lang)) - 16.0,
                 ),
             ];
+            let version = texts::VERSION_LABEL.fill(lang, &[("v", env!("CARGO_PKG_VERSION"))]);
+            items.push((&version, &fonts.field, w(welcome::version_rect())));
+            let results = [
+                UpdateState::Checking,
+                UpdateState::Latest,
+                UpdateState::Failed,
+                UpdateState::Newer("10.20.30".into()),
+            ]
+            .map(|s| welcome::update_text(&s, lang).unwrap());
+            for s in &results {
+                items.push((s, &fonts.label, w(welcome::update_result_rect())));
+            }
+            // 歡迎頁的新版本。更長的版本號由文字格式截斷並加上「…」
+            let link = welcome::update_text(&UpdateState::Newer("0.10.0".into()), lang).unwrap();
+            items.push((&link, &fonts.button, w(welcome::download_rect()) - 4.0));
             for choice in welcome::LANG_CHOICES {
                 items.push((welcome::choice_label(choice, lang), &fonts.field, dropdown));
             }
@@ -4405,7 +4611,12 @@ mod tests {
         assert_eq!(app.kfocus, Some(Hit::Language));
         assert_eq!(
             app.tab_stops(),
-            [Stop::Btn(Hit::Language), Stop::Btn(Hit::Done)]
+            [
+                Stop::Btn(Hit::Language),
+                Stop::Btn(Hit::AutoUpdate),
+                Stop::Btn(Hit::CheckUpdate),
+                Stop::Btn(Hit::Done)
+            ]
         );
         assert_eq!(app.primary(), Some(Hit::Done));
         app.close_settings(true);
@@ -4478,5 +4689,244 @@ mod tests {
         app.forget_recent(&path);
         assert_eq!(app.recent.len(), 1);
         assert_eq!(app.kfocus, None, "焦點指到的列不在了");
+    }
+
+    fn newer(v: &str) -> std::result::Result<Checked, CheckError> {
+        Ok(Checked::Newer(v.into()))
+    }
+
+    const FAIL: std::result::Result<Checked, CheckError> = Err(CheckError::Network(0));
+
+    /// 每一種檢查更新的狀態。
+    fn update_states() -> [UpdateState; 5] {
+        [
+            UpdateState::Idle,
+            UpdateState::Checking,
+            UpdateState::Latest,
+            UpdateState::Failed,
+            UpdateState::Newer("0.2.0".into()),
+        ]
+    }
+
+    #[test]
+    fn 檢查更新的結果依照自動或手動決定狀態() {
+        let found = UpdateState::Newer("0.2.0".into());
+        for (manual, result, want) in [
+            (false, newer("0.2.0"), found.clone()),
+            (true, newer("0.2.0"), found.clone()),
+            (false, Ok(Checked::Latest), UpdateState::Idle),
+            (true, Ok(Checked::Latest), UpdateState::Latest),
+            (false, FAIL, UpdateState::Idle),
+            (true, FAIL, UpdateState::Failed),
+        ] {
+            // 從每一種不是檢查中、也沒有新版本的狀態開始
+            for start in [UpdateState::Idle, UpdateState::Latest, UpdateState::Failed] {
+                let mut app = welcome_app(0);
+                app.update = start;
+                assert!(app.begin_update_check(manual));
+                assert_eq!(app.update, UpdateState::Checking);
+                app.finish_update_check(result.clone());
+                assert_eq!(app.update, want, "{manual} {result:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn 自動檢查進行中按下手動檢查會顯示結果() {
+        for (result, want) in [
+            (Ok(Checked::Latest), UpdateState::Latest),
+            (FAIL, UpdateState::Failed),
+            (newer("0.2.0"), UpdateState::Newer("0.2.0".into())),
+        ] {
+            let mut app = welcome_app(0);
+            assert!(app.begin_update_check(false));
+            assert!(!app.begin_update_check(true), "不重複查詢");
+            // 之後的自動檢查不可以把手動的要求蓋掉
+            assert!(!app.begin_update_check(false));
+            app.finish_update_check(result);
+            assert_eq!(app.update, want);
+        }
+    }
+
+    #[test]
+    fn 已經有新版本時檢查的結果() {
+        let old = UpdateState::Newer("0.2.0".into());
+        for (manual, result, want) in [
+            (true, FAIL, old.clone()),
+            (false, FAIL, old.clone()),
+            (true, newer("0.3.0"), UpdateState::Newer("0.3.0".into())),
+            (true, Ok(Checked::Latest), UpdateState::Latest),
+            (false, Ok(Checked::Latest), UpdateState::Idle),
+        ] {
+            let mut app = welcome_app(0);
+            app.update = old.clone();
+            assert!(app.begin_update_check(manual));
+            app.finish_update_check(result.clone());
+            assert_eq!(app.update, want, "{manual} {result:?}");
+        }
+        // 記住的版本只用一次
+        let mut app = welcome_app(0);
+        app.update = old.clone();
+        app.begin_update_check(true);
+        app.finish_update_check(Ok(Checked::Latest));
+        app.begin_update_check(true);
+        app.finish_update_check(FAIL);
+        assert_eq!(app.update, UpdateState::Failed);
+    }
+
+    #[test]
+    fn 沒有開始就收到的檢查結果忽略() {
+        for start in update_states() {
+            if start == UpdateState::Checking {
+                continue;
+            }
+            for result in [newer("9.0.0"), Ok(Checked::Latest), FAIL] {
+                let mut app = welcome_app(0);
+                app.update = start.clone();
+                app.finish_update_check(result);
+                assert_eq!(app.update, start);
+            }
+        }
+    }
+
+    #[test]
+    fn 開啟面板時清除上一次的檢查結果() {
+        for start in update_states() {
+            let mut app = welcome_app(0);
+            app.update = start.clone();
+            app.open_settings();
+            let want = match start {
+                UpdateState::Latest | UpdateState::Failed => UpdateState::Idle,
+                other => other,
+            };
+            assert_eq!(app.update, want);
+        }
+        // 換語言不改變狀態
+        let mut app = welcome_app(0);
+        app.update = UpdateState::Failed;
+        app.set_language(LangChoice::Fixed(Lang::Ja));
+        assert_eq!(app.update, UpdateState::Failed);
+    }
+
+    #[test]
+    fn 兩種頁面在每一種狀態的版面和_tab_順序() {
+        for state in update_states() {
+            let found = matches!(state, UpdateState::Newer(_));
+            let mut app = welcome_app(1);
+            app.update = state.clone();
+
+            let mut page = vec![Hit::PickFolder, Hit::PickConfig, Hit::Settings];
+            if found {
+                page.push(Hit::Download);
+            }
+            page.push(Hit::Recent(0));
+            let hits: Vec<Hit> = app.layout().into_iter().map(|(h, _)| h).collect();
+            assert_eq!(hits, page, "{state:?}");
+            let mut order = vec![Hit::PickFolder, Hit::PickConfig];
+            if found {
+                order.push(Hit::Download);
+            }
+            order.extend([Hit::Settings, Hit::Recent(0)]);
+            let order: Vec<Stop> = order.into_iter().map(Stop::Btn).collect();
+            assert_eq!(app.tab_stops(), order, "{state:?}");
+            let (x, y) = center(&welcome::download_rect());
+            assert_eq!(app.hit(x, y), found.then_some(Hit::Download), "{state:?}");
+
+            // 直接開啟面板，不經過會清除結果的 `open_settings`
+            app.settings_open = true;
+            let mut panel = vec![Hit::Language, Hit::AutoUpdate, Hit::CheckUpdate];
+            if found {
+                panel.push(Hit::Download);
+            }
+            panel.push(Hit::Done);
+            let hits: Vec<Hit> = app.layout().into_iter().map(|(h, _)| h).collect();
+            assert_eq!(hits, panel, "{state:?}");
+            if state == UpdateState::Checking {
+                panel.retain(|h| *h != Hit::CheckUpdate);
+            }
+            let order: Vec<Stop> = panel.into_iter().map(Stop::Btn).collect();
+            assert_eq!(app.tab_stops(), order, "{state:?}");
+            // 面板開啟時歡迎頁的位置不能點
+            assert_ne!(app.hit(x, y), Some(Hit::Download), "{state:?}");
+            let (x, y) = center(&welcome::update_result_rect());
+            assert_eq!(app.hit(x, y), found.then_some(Hit::Download), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn 檢查中不能按檢查更新_焦點留在原位() {
+        let mut app = welcome_app(0);
+        app.open_settings();
+        app.kfocus = Some(Hit::CheckUpdate);
+        app.begin_update_check(true);
+        assert!(!app.enabled(Hit::CheckUpdate));
+        assert_eq!(app.kfocus, Some(Hit::CheckUpdate));
+        let (x, y) = center(&welcome::check_update_rect(app.lang));
+        assert_eq!(app.hit(x, y), None);
+        let cur = Some(Stop::Btn(Hit::CheckUpdate));
+        assert_eq!(app.next_stop(cur, false), Some(Stop::Btn(Hit::Done)));
+        assert_eq!(app.next_stop(cur, true), Some(Stop::Btn(Hit::AutoUpdate)));
+        app.finish_update_check(FAIL);
+        assert!(app.enabled(Hit::CheckUpdate), "檢查結束後可以再按一次");
+        assert_eq!(app.kfocus, Some(Hit::CheckUpdate));
+        assert_eq!(app.hit(x, y), Some(Hit::CheckUpdate));
+    }
+
+    #[test]
+    fn 自動檢查開關的點擊範圍是整列_按住時拉長() {
+        let mut app = welcome_app(0);
+        app.open_settings();
+        assert!(Hit::AutoUpdate.is_switch());
+        let row = welcome::auto_update_row();
+        for x in [row.left + 1.0, row.right - 1.0] {
+            assert_eq!(app.hit(x, row.top + 1.0), Some(Hit::AutoUpdate));
+        }
+        let (x, y) = center(&row);
+        app.mouse_move(x, y);
+        app.mouse_down(x, y);
+        assert_eq!(app.lift.target, 1.0);
+        app.step_dt(1.0, Instant::now());
+        assert!(app.switch_stretch(Hit::AutoUpdate) > 0.0);
+        assert_eq!(app.mouse_up(x, y), Some(Hit::AutoUpdate));
+        assert_eq!(app.lift.target, 0.0);
+    }
+
+    #[test]
+    fn 自動檢查開關的圓鈕() {
+        let mut app = welcome_app(0);
+        app.init_auto_update(true);
+        assert!(app.auto_update);
+        assert_eq!(app.knob_update.x, 1.0);
+        app.set_auto_update(false);
+        assert!(!app.auto_update);
+        assert_eq!(app.knob_update.target, 0.0);
+        assert!(app.animating());
+        app.step_dt(1.0 / 60.0, Instant::now());
+        assert!(app.knob_update.x < 1.0 && app.knob_update.x > 0.0);
+        app.read_reduced = || true;
+        app.set_auto_update(true);
+        app.set_auto_update(false);
+        assert_eq!(app.knob_update.x, 0.0);
+    }
+
+    #[test]
+    fn 下載頁開啟失敗的訊息依照頁面顯示() {
+        let mut app = welcome_app(0);
+        app.open_download_failed();
+        assert_eq!(
+            app.error.as_deref(),
+            Some(texts::UPDATE_OPEN_FAILED.get(app.lang))
+        );
+        assert!(!app.open_failed);
+
+        let mut app = welcome_app(0);
+        app.open_settings();
+        app.save_failed = true;
+        app.open_download_failed();
+        assert!(app.open_failed && !app.save_failed);
+        assert_eq!(app.error, None);
+        app.close_settings(false);
+        app.open_settings();
+        assert!(!app.open_failed);
     }
 }
