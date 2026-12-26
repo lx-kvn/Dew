@@ -273,6 +273,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 |---|---|---|---|---|---|
 | [154](m7/154-cross-volume-update.md) | App 安裝在其他磁碟機時也能更新 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [155](m7/155-silent-args-codes-log.md) | 無訊息模式的參數、結束代碼和記錄檔 | 是 | Sonnet | Opus 逐行審查 | 進行中 |
+| [156](m7/156-silent-uninstall.md) | 無訊息解除安裝 | 是 | Sonnet | Opus 逐行審查 | 待做 |
 
 ## 全部單子共用的規定
 
