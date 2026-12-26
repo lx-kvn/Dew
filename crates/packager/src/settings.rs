@@ -69,6 +69,10 @@ pub struct Recent {
 pub struct Settings {
     pub language: LangChoice,
     pub recent: Vec<Recent>,
+    /// 開啟視窗時自動檢查更新，預設關閉。
+    pub auto_update: bool,
+    /// 上次自動檢查的時間，1970-01-01T00:00:00Z 起算的秒數。
+    pub last_update_check: Option<u64>,
 }
 
 impl Settings {
@@ -121,7 +125,14 @@ impl Settings {
             })
             .take(MAX_RECENT)
             .collect();
-        Settings { language, recent }
+        let auto_update = value["auto_update"].as_bool().unwrap_or(false);
+        let last_update_check = value["last_update_check"].as_u64();
+        Settings {
+            language,
+            recent,
+            auto_update,
+            last_update_check,
+        }
     }
 
     fn to_json(&self) -> String {
@@ -131,7 +142,29 @@ impl Settings {
             // 無法以 Unicode 表示的路徑寫進檔案後會指向別的地方，所以不寫
             .filter_map(|r| Some(json!({ "path": r.path.to_str()?, "name": r.name })))
             .collect();
-        json!({ "format": FORMAT, "language": self.language.value(), "recent": recent }).to_string()
+        let mut value = json!({
+            "format": FORMAT,
+            "language": self.language.value(),
+            "recent": recent,
+            "auto_update": self.auto_update,
+        });
+        if let Some(time) = self.last_update_check {
+            value["last_update_check"] = json!(time);
+        }
+        value.to_string()
+    }
+
+    /// 現在要不要自動檢查。`now` 的單位和 `last_update_check` 相同。
+    // 任務單 167 會使用這個函式，在那之前先關閉未使用項目的警告。
+    #[allow(dead_code)]
+    pub fn update_check_due(&self, now: u64) -> bool {
+        if !self.auto_update {
+            return false;
+        }
+        match self.last_update_check {
+            None => true,
+            Some(last) => last > now || now - last >= 86_400,
+        }
     }
 }
 
@@ -413,5 +446,123 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, ["settings.json"]);
+    }
+
+    #[test]
+    fn 沒有新欄位的舊檔案讀成預設值() {
+        let t = Tmp::new("update-old");
+        let store = t.store();
+        std::fs::write(
+            &store.path,
+            r#"{"format":1,"language":"ja","recent":[{"path":"C:\\x\\a.dew.json","name":"A"}]}"#,
+        )
+        .unwrap();
+        let s = store.load();
+        assert!(!s.auto_update);
+        assert_eq!(s.last_update_check, None);
+        assert_eq!(s.language, LangChoice::Fixed(Lang::Ja));
+        assert_eq!(paths(&s), [Path::new("C:\\x\\a.dew.json")]);
+        assert_eq!(s.recent[0].name, "A");
+    }
+
+    #[test]
+    fn 更新欄位可以寫入再讀回() {
+        let t = Tmp::new("update-round");
+        let store = t.store();
+        let written = store
+            .update(|s| {
+                s.auto_update = true;
+                s.last_update_check = Some(1_700_000_000);
+            })
+            .unwrap();
+        assert!(written.auto_update);
+        assert_eq!(written.last_update_check, Some(1_700_000_000));
+        assert_eq!(store.load(), written);
+        let cleared = store
+            .update(|s| {
+                s.auto_update = false;
+                s.last_update_check = None;
+            })
+            .unwrap();
+        assert!(!cleared.auto_update);
+        assert_eq!(cleared.last_update_check, None);
+        assert_eq!(store.load(), cleared);
+    }
+
+    #[test]
+    fn 沒有上次的時間時不寫入鍵() {
+        let t = Tmp::new("update-key");
+        let store = t.store();
+        store
+            .update(|s| {
+                s.auto_update = false;
+                s.last_update_check = None;
+            })
+            .unwrap();
+        let value: Value = serde_json::from_slice(&std::fs::read(&store.path).unwrap()).unwrap();
+        assert_eq!(value["auto_update"], json!(false));
+        assert!(value.get("last_update_check").is_none());
+        store
+            .update(|s| {
+                s.auto_update = true;
+                s.last_update_check = Some(42);
+            })
+            .unwrap();
+        let value: Value = serde_json::from_slice(&std::fs::read(&store.path).unwrap()).unwrap();
+        assert_eq!(value["auto_update"], json!(true));
+        assert_eq!(value["last_update_check"], json!(42));
+    }
+
+    #[test]
+    fn 欄位型別不正確時只使用預設值() {
+        let t = Tmp::new("update-type");
+        let store = t.store();
+        std::fs::write(
+            &store.path,
+            r#"{"format":1,"language":"en","recent":[{"path":"C:\\x\\a.dew.json","name":"A"}],
+                "auto_update":"true","last_update_check":100}"#,
+        )
+        .unwrap();
+        let s = store.load();
+        assert!(!s.auto_update);
+        assert_eq!(s.last_update_check, Some(100));
+        assert_eq!(s.language, LangChoice::Fixed(Lang::En));
+        assert_eq!(s.recent.len(), 1);
+
+        for bad in ["-1", "1.5", "\"100\"", "null", "true"] {
+            std::fs::write(
+                &store.path,
+                format!(
+                    r#"{{"format":1,"language":"ja","recent":[{{"path":"C:\\x\\a.dew.json","name":"A"}}],
+                        "auto_update":true,"last_update_check":{bad}}}"#
+                ),
+            )
+            .unwrap();
+            let s = store.load();
+            assert!(s.auto_update, "{bad}");
+            assert_eq!(s.last_update_check, None, "{bad}");
+            assert_eq!(s.language, LangChoice::Fixed(Lang::Ja), "{bad}");
+            assert_eq!(s.recent.len(), 1, "{bad}");
+        }
+    }
+
+    #[test]
+    fn 現在要不要檢查更新的判斷() {
+        let now = 1_000_000;
+        let mut s = Settings::default();
+        assert!(!s.update_check_due(now));
+        s.auto_update = true;
+        assert!(s.update_check_due(now));
+        s.last_update_check = Some(now - 86_399);
+        assert!(!s.update_check_due(now));
+        s.last_update_check = Some(now - 86_400);
+        assert!(s.update_check_due(now));
+        s.last_update_check = Some(now + 1);
+        assert!(s.update_check_due(now));
+        s.last_update_check = Some(now);
+        assert!(!s.update_check_due(now));
+        s.auto_update = false;
+        s.last_update_check = None;
+        assert!(!s.update_check_due(now));
     }
 }

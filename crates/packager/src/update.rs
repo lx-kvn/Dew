@@ -1,0 +1,599 @@
+//! 查詢 GitHub 的發布清單，檢查有沒有新版本。
+
+use std::ffi::c_void;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use payload::version::{VersionOrder, compare};
+use serde_json::Value;
+use ui::product::PRODUCT_NAME;
+use windows::Win32::Networking::WinHttp::*;
+use windows::core::{Error, HSTRING, PCWSTR, w};
+
+const HOST: &str = "api.github.com";
+const PORT: u16 = 443;
+const PATH: &str = "/repos/lx-kvn/Dew/releases?per_page=30";
+const MAX_BODY: usize = 1024 * 1024;
+const STEP: Duration = Duration::from_secs(5);
+const TOTAL: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(12);
+
+/// 檢查的結果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checked {
+    /// 目前的版本已經是最新，或比發布的版本更新。
+    Latest,
+    /// 可以下載的新版本，內容不含開頭的 `v`。
+    Newer(String),
+}
+
+/// 檢查失敗的原因。畫面不顯示細節，只用於測試和除錯。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckError {
+    /// 無法連線、逾時或傳輸中斷，內容是 Windows 的錯誤代碼。
+    Network(u32),
+    /// 200 以外的狀態。
+    Status(u32),
+    TooLarge,
+    /// 超過整體的時間限制。
+    TimedOut,
+    /// 內容不是預期的格式，或清單中沒有可以使用的版本。
+    BadResponse,
+}
+
+/// 連線的目標和時間限制。正式的程式只使用 [`Target::github`]。
+struct Target {
+    host: String,
+    port: u16,
+    path: String,
+    tls: bool,
+    step: Duration,
+    total: Duration,
+}
+
+impl Target {
+    fn github() -> Self {
+        Self {
+            host: HOST.into(),
+            port: PORT,
+            path: PATH.into(),
+            tls: true,
+            step: STEP,
+            total: TOTAL,
+        }
+    }
+}
+
+/// 查詢 GitHub，會等到有結果為止，最多約 12 秒。必須在背景執行緒呼叫。
+pub fn check(current: &str) -> Result<Checked, CheckError> {
+    let (tx, rx) = mpsc::channel();
+    let target = Target::github();
+    let current = current.to_string();
+    let _worker = thread::Builder::new()
+        .spawn(move || {
+            let _ = tx.send(query(&target, &current));
+        })
+        .map_err(|_| CheckError::Network(0))?;
+    match rx.recv_timeout(WAIT) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(CheckError::TimedOut),
+        // 執行緒沒有送出結果就結束時，沒有 Windows 的錯誤代碼可以使用。
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(CheckError::Network(0)),
+    }
+}
+
+/// 連線取得內容，再從內容中選出版本。
+fn query(target: &Target, current: &str) -> Result<Checked, CheckError> {
+    let body = fetch(target)?;
+    pick(&body, current)
+}
+
+/// 離開範圍時關閉 WinHTTP 的 handle。
+struct Handle(*mut c_void);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: handle 由 WinHTTP 傳回，而且只在這裡關閉一次。
+            let _ = unsafe { WinHttpCloseHandle(self.0) };
+        }
+    }
+}
+
+fn handle(p: *mut c_void) -> Result<Handle, CheckError> {
+    if p.is_null() {
+        Err(win_error())
+    } else {
+        Ok(Handle(p))
+    }
+}
+
+/// 取得執行緒上最後一個 Windows 錯誤的代碼。
+fn win_error() -> CheckError {
+    CheckError::Network((Error::from_thread().code().0 & 0xffff) as u32)
+}
+
+/// 送出要求並讀取回應內容。狀態不是 200 時不讀取內容。
+fn fetch(target: &Target) -> Result<Vec<u8>, CheckError> {
+    let start = Instant::now();
+    let agent = format!("{PRODUCT_NAME}/{}", env!("CARGO_PKG_VERSION"));
+    let step = target.step.as_millis().min(i32::MAX as u128) as i32;
+    // 所有指標參數都指向這個函式內的區域變數。
+    // SAFETY: 字串在每一次呼叫期間都有效，handle 由 Handle 管理。
+    unsafe {
+        let session = handle(WinHttpOpen(
+            &HSTRING::from(&agent),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        ))?;
+        WinHttpSetTimeouts(session.0, step, step, step, step).map_err(|_| win_error())?;
+        let conn = handle(WinHttpConnect(
+            session.0,
+            &HSTRING::from(&target.host),
+            target.port,
+            0,
+        ))?;
+        let req = handle(WinHttpOpenRequest(
+            conn.0,
+            w!("GET"),
+            &HSTRING::from(&target.path),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            if target.tls {
+                WINHTTP_FLAG_SECURE
+            } else {
+                WINHTTP_OPEN_REQUEST_FLAGS(0)
+            },
+        ))?;
+        // 不跟隨轉址，也不傳送 cookie 和帳號。
+        let off =
+            (WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION)
+                .to_le_bytes();
+        WinHttpSetOption(Some(req.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off))
+            .map_err(|_| win_error())?;
+        let head: Vec<u16> = "Accept: application/vnd.github+json\r\n"
+            .encode_utf16()
+            .collect();
+        WinHttpSendRequest(req.0, Some(&head), None, 0, 0, 0).map_err(|_| win_error())?;
+        WinHttpReceiveResponse(req.0, std::ptr::null_mut()).map_err(|_| win_error())?;
+        let (mut status, mut len) = (0u32, 4u32);
+        WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&raw mut status).cast()),
+            &mut len,
+            std::ptr::null_mut(),
+        )
+        .map_err(|_| win_error())?;
+        if status != 200 {
+            return Err(CheckError::Status(status));
+        }
+        let mut body = Vec::new();
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            if start.elapsed() > target.total {
+                return Err(CheckError::TimedOut);
+            }
+            // 直接呼叫 `WinHttpReadData` 會等到緩衝區填滿。先查詢可以讀取的大小，
+            // 有資料時立即讀取，才能檢查整體的時間。
+            let mut n = 0u32;
+            WinHttpQueryDataAvailable(req.0, &mut n).map_err(|_| win_error())?;
+            let want = n.min(buf.len() as u32);
+            if want > 0 {
+                WinHttpReadData(req.0, buf.as_mut_ptr().cast(), want, &mut n)
+                    .map_err(|_| win_error())?;
+            }
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&buf[..n as usize]);
+            if body.len() > MAX_BODY {
+                return Err(CheckError::TooLarge);
+            }
+        }
+        Ok(body)
+    }
+}
+
+/// 從回應中選出最新的版本，再和 `current` 比較。不連線。
+fn pick(body: &[u8], current: &str) -> Result<Checked, CheckError> {
+    let value: Value = serde_json::from_slice(body).map_err(|_| CheckError::BadResponse)?;
+    let items = value.as_array().ok_or(CheckError::BadResponse)?;
+    let mut latest: Option<&str> = None;
+    for item in items {
+        if item["draft"].as_bool() == Some(true) {
+            continue;
+        }
+        let Some(tag) = item["tag_name"].as_str() else {
+            continue;
+        };
+        let Some(version) = version_of(tag) else {
+            continue;
+        };
+        match latest {
+            None => latest = Some(version),
+            Some(best) if compare(version, best) == VersionOrder::Newer => {
+                latest = Some(version);
+            }
+            Some(_) => {}
+        }
+    }
+    let Some(latest) = latest else {
+        return Err(CheckError::BadResponse);
+    };
+    match compare(latest, current) {
+        VersionOrder::Newer => Ok(Checked::Newer(latest.to_string())),
+        _ => Ok(Checked::Latest),
+    }
+}
+
+/// 標籤是 `v` 加上版本時傳回版本。
+fn version_of(tag: &str) -> Option<&str> {
+    let version = tag.strip_prefix('v')?;
+    let (core, suffix) = match version.split_once('-') {
+        Some((core, suffix)) => (core, Some(suffix)),
+        None => (version, None),
+    };
+    let mut parts = core.split('.');
+    for _ in 0..3 {
+        let part = parts.next()?;
+        if !(1..=6).contains(&part.len()) || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    if let Some(suffix) = suffix
+        && (!(1..=20).contains(&suffix.len())
+            || !suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.'))
+    {
+        return None;
+    }
+    Some(version)
+}
+
+/// 下載頁的網址。`version` 不符合 `version_of` 的格式時是 `None`。
+pub fn download_url(version: &str) -> Option<String> {
+    let tag = format!("v{version}");
+    version_of(&tag)?;
+    Some(format!(
+        "https://github.com/lx-kvn/Dew/releases/tag/v{version}"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::thread::JoinHandle;
+
+    fn local(port: u16) -> Target {
+        Target {
+            host: "127.0.0.1".into(),
+            port,
+            path: "/".into(),
+            tls: false,
+            step: Duration::from_secs(5),
+            total: Duration::from_secs(10),
+        }
+    }
+
+    /// 讀出要求的標頭。
+    fn read_head(stream: &mut TcpStream) -> String {
+        let mut bytes = Vec::new();
+        let mut buf = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buf[..n]);
+            if bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// 確認要求帶著預期的 User-Agent，而且沒有傳送 cookie 和帳號。
+    fn check_request(head: &str) {
+        let lower = head.to_ascii_lowercase();
+        let expected = format!("user-agent: {PRODUCT_NAME}/{}", env!("CARGO_PKG_VERSION"))
+            .to_ascii_lowercase();
+        let lines: Vec<&str> = lower.lines().map(str::trim).collect();
+        assert!(
+            lines.iter().any(|line| *line == expected),
+            "User-Agent 不正確：{head}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.starts_with("cookie:")),
+            "送出了 Cookie：{head}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.starts_with("authorization:")),
+            "送出了 Authorization：{head}"
+        );
+    }
+
+    /// 只接受一次連線的本機伺服器。每一個測試都經由這裡確認要求內容。
+    struct Server {
+        port: u16,
+        handle: JoinHandle<()>,
+    }
+
+    impl Server {
+        fn start(handler: impl FnOnce(TcpStream) + Send + 'static) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let handle = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let head = read_head(&mut stream);
+                check_request(&head);
+                handler(stream);
+            });
+            Self { port, handle }
+        }
+
+        fn wait(self) {
+            self.handle.join().unwrap();
+        }
+    }
+
+    fn respond(mut stream: TcpStream, status: &str, body: &str) {
+        let head = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(body.as_bytes());
+    }
+
+    #[test]
+    fn 版本標籤的格式() {
+        for tag in [
+            "v0.2.0",
+            "v10.20.30",
+            "v0.2.0-beta.1",
+            "v999999.999999.999999",
+            "v1.2.3-abcdefghij1234567890",
+        ] {
+            assert_eq!(version_of(tag), Some(&tag[1..]), "{tag}");
+        }
+        for tag in [
+            "0.2.0",
+            "v0.2",
+            "v0.2.0.1",
+            "v0.2.0-",
+            "v0.2.0/../x",
+            "v0.2.0 ",
+            "v0.2.0-a_b",
+            "V0.2.0",
+            "v1234567.0.0",
+            "v1.2.3-abcdefghij12345678901",
+            "v０.２.０",
+            "",
+        ] {
+            assert_eq!(version_of(tag), None, "{tag:?}");
+        }
+    }
+
+    #[test]
+    fn 選出最新的版本_不看順序() {
+        let body = r#"[
+            {"tag_name":"v0.9.0"},
+            {"tag_name":"v0.10.0"},
+            {"tag_name":"v0.2.0"},
+            {"tag_name":"v0.10.0-beta.1"}
+        ]"#;
+        assert_eq!(
+            pick(body.as_bytes(), "0.1.0"),
+            Ok(Checked::Newer("0.10.0".into()))
+        );
+        let reversed = r#"[
+            {"tag_name":"v0.2.0"},
+            {"tag_name":"v0.10.0"},
+            {"tag_name":"v0.9.0"}
+        ]"#;
+        assert_eq!(
+            pick(reversed.as_bytes(), "0.1.0"),
+            Ok(Checked::Newer("0.10.0".into()))
+        );
+    }
+
+    #[test]
+    fn 預先發布的版本也算() {
+        let body = r#"[
+            {"tag_name":"v0.1.0"},
+            {"tag_name":"v0.2.0-beta.1","prerelease":true}
+        ]"#;
+        assert_eq!(
+            pick(body.as_bytes(), "0.1.0"),
+            Ok(Checked::Newer("0.2.0-beta.1".into()))
+        );
+    }
+
+    #[test]
+    fn 草稿和格式不符的標籤略過() {
+        let body = r#"[
+            {"tag_name":"v0.9.0","draft":true},
+            {"tag_name":"nightly"},
+            {"tag_name":"v0.2"},
+            {"tag_name":5},
+            {"draft":false},
+            {"tag_name":"v0.2.0"}
+        ]"#;
+        assert_eq!(
+            pick(body.as_bytes(), "0.1.0"),
+            Ok(Checked::Newer("0.2.0".into()))
+        );
+    }
+
+    #[test]
+    fn 比較結果不明時略過後面的版本() {
+        let body = r#"[
+            {"tag_name":"v0.2.0-beta.1"},
+            {"tag_name":"v0.2.0-beta.2"}
+        ]"#;
+        assert_eq!(
+            pick(body.as_bytes(), "0.1.0"),
+            Ok(Checked::Newer("0.2.0-beta.1".into()))
+        );
+    }
+
+    #[test]
+    fn 目前版本相同或較新時是最新() {
+        let body = r#"[{"tag_name":"v0.2.0"}]"#;
+        assert_eq!(pick(body.as_bytes(), "0.2.0"), Ok(Checked::Latest));
+        assert_eq!(pick(body.as_bytes(), "0.3.0"), Ok(Checked::Latest));
+        let pre = r#"[{"tag_name":"v0.2.0-beta.1"}]"#;
+        assert_eq!(pick(pre.as_bytes(), "0.2.0"), Ok(Checked::Latest));
+    }
+
+    #[test]
+    fn 沒有可以使用的版本是壞回應() {
+        for body in [
+            "[]",
+            "{}",
+            r#"[{"tag_name":"v0.2.0""#,
+            r#"[{"tag_name":"nightly"},{"draft":true,"tag_name":"v0.9.0"}]"#,
+        ] {
+            assert_eq!(
+                pick(body.as_bytes(), "0.1.0"),
+                Err(CheckError::BadResponse),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn 下載頁的網址() {
+        assert_eq!(
+            download_url("0.2.0"),
+            Some("https://github.com/lx-kvn/Dew/releases/tag/v0.2.0".into())
+        );
+        assert_eq!(
+            download_url("0.2.0-beta.1"),
+            Some("https://github.com/lx-kvn/Dew/releases/tag/v0.2.0-beta.1".into())
+        );
+        assert_eq!(download_url("../x"), None);
+        assert_eq!(download_url("v0.2.0"), None);
+    }
+
+    #[test]
+    fn 連線_狀態_200() {
+        let server = Server::start(|stream| {
+            respond(stream, "200 OK", r#"[{"tag_name":"v0.2.0","draft":false}]"#);
+        });
+        let result = query(&local(server.port), "0.1.0");
+        server.wait();
+        assert_eq!(result, Ok(Checked::Newer("0.2.0".into())));
+    }
+
+    #[test]
+    fn 連線_狀態_404() {
+        let server = Server::start(|stream| respond(stream, "404 Not Found", "not json"));
+        let result = query(&local(server.port), "0.1.0");
+        server.wait();
+        assert_eq!(result, Err(CheckError::Status(404)));
+    }
+
+    #[test]
+    fn 連線_狀態_302_不跟隨轉址() {
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        target.set_nonblocking(true).unwrap();
+        let server = Server::start(move |mut stream| {
+            let head = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target_port}/\r\nContent-Length: 0\r\n\r\n"
+            );
+            let _ = stream.write_all(head.as_bytes());
+        });
+        let result = query(&local(server.port), "0.1.0");
+        server.wait();
+        assert_eq!(result, Err(CheckError::Status(302)));
+        match target.accept() {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            other => panic!("有連線到轉址的目標：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn 連線_回應超過上限() {
+        let server = Server::start(|mut stream| {
+            if stream
+                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                .is_err()
+            {
+                return;
+            }
+            let chunk = [b'x'; 65536];
+            for _ in 0..64 {
+                if stream.write_all(&chunk).is_err() {
+                    break;
+                }
+            }
+        });
+        let result = query(&local(server.port), "0.1.0");
+        server.wait();
+        assert_eq!(result, Err(CheckError::TooLarge));
+    }
+
+    #[test]
+    fn 連線_傳到一半中斷() {
+        let server = Server::start(|mut stream| {
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nhalf",
+            );
+        });
+        let result = query(&local(server.port), "0.1.0");
+        server.wait();
+        assert_eq!(result, Err(CheckError::BadResponse));
+    }
+
+    #[test]
+    fn 連線_連線之後不回應() {
+        let server = Server::start(|mut stream| {
+            let mut buf = [0u8; 64];
+            while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
+        });
+        let mut target = local(server.port);
+        target.step = Duration::from_millis(500);
+        target.total = Duration::from_millis(1000);
+        let result = query(&target, "0.1.0");
+        server.wait();
+        assert_eq!(result, Err(CheckError::Network(12002)));
+    }
+
+    #[test]
+    fn 連線_每次只傳少量資料超過整體限制() {
+        let server = Server::start(|mut stream| {
+            if stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+                .is_err()
+            {
+                return;
+            }
+            for _ in 0..20 {
+                if stream.write_all(b"x").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let mut target = local(server.port);
+        target.step = Duration::from_millis(500);
+        target.total = Duration::from_millis(1000);
+        let result = query(&target, "0.1.0");
+        server.wait();
+        assert_eq!(result, Err(CheckError::TimedOut));
+    }
+}

@@ -18,6 +18,9 @@ fn main() {
     }
     // 匯入表中的 DLL 只從 System32 載入。這個旗標只有 MSVC 連結器認得。
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    // WinHTTP 會再載入其他系統 DLL，所以要等到 main 限制載入位置之後才載入。
+    println!("cargo:rustc-link-arg-bins=/DELAYLOAD:winhttp.dll");
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
     let ico = std::fs::read("assets/dew.ico").expect("讀不到 assets/dew.ico");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("沒有 OUT_DIR")).join("dew.res");
     let version = std::env::var("CARGO_PKG_VERSION").expect("沒有 CARGO_PKG_VERSION");

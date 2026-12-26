@@ -10,6 +10,9 @@ mod form;
 mod make;
 mod settings;
 mod texts;
+// 任務單 167 會使用查詢更新的函式，在那之前先關閉未使用項目的警告。
+#[allow(dead_code)]
+mod update;
 mod view;
 mod welcome;
 mod window;
