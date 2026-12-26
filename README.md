@@ -91,10 +91,38 @@ Dew packages a Windows app into a single setup file. To install the app, people 
 2. Open `Dew.exe`, then drag in the folder that contains your app.
 3. Enter an app ID such as `com.example.myapp`, check the other details, and select **Create Installer**.
 
+The folder must contain an app that is ready to run, such as a built `.exe` and the files it needs. Dew does not compile source code.
+
+> [!WARNING]
+> Dew packages every file in the folder and cannot exclude individual files. Remove keys, passwords, and test data before you make an installer.
+
 Dew needs 64-bit Windows. It has been tested on Windows 11. It has not been tested on Windows 10.
 
 > [!IMPORTANT]
 > Dew and the installers it makes are not digitally signed, so Windows might show a security warning when they are opened. Dew does not sign installers for you.
+
+### Release a new version
+
+Make another installer with the same app ID and a new version. When people run the new installer, it updates the installed app.
+
+Apps do not update automatically. Dew and the installers it makes never connect to the internet.
+
+
+## What an installer changes
+
+| Item | Current user | All users |
+|---|---|---|
+| App files | `%LOCALAPPDATA%\Programs` | `%ProgramFiles%` |
+| Uninstaller and installation record | `%LOCALAPPDATA%\Installer Cache` | `%ProgramFiles%\Common Files\Installer Cache` |
+| Shortcut | The user's Start menu | The Start menu for all users |
+
+The installer also adds the app to **Installed apps** in Windows Settings. If you choose a command-line tool, its folder is added to PATH. The installer does not create a desktop shortcut.
+
+Uninstalling removes these items and keeps the following files:
+
+- Files that were modified after installation.
+- Files that the person or the app added to the installation folder.
+- Data that the app stores elsewhere, such as settings in `%APPDATA%`.
 
 ## Command line
 
@@ -121,8 +149,13 @@ Keep the configuration file with your source code, and use the same app ID for e
 - Dew cannot install dependencies such as the Visual C++ or .NET runtimes.
 - Dew cannot set up file associations, services, or scheduled tasks.
 - Installers have no silent mode.
+- Signing an installer with your own certificate has not been tested. The uninstaller stays unsigned even if you sign the installer.
 - Closing apps built with Electron during an update has not been tested.
 - When you uninstall an app that was installed for the current user, a copy of the uninstaller stays in the temporary folder. It is removed the next time any installer or uninstaller made with Dew runs.
+
+## Report a problem
+
+Report problems in [Issues](https://github.com/lx-kvn/Dew/issues). Include your Windows version, Dew version, and the steps to reproduce the problem.
 
 ## Build from source
 
