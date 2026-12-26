@@ -14,6 +14,11 @@ fn main() {
     // 有 `rerun-if` 之後 Cargo 不再監看其他檔案，所以要另外列出建置腳本。
     println!("cargo:rerun-if-changed=build.rs");
 
+    // 匯入表中的 DLL 只從 System32 載入。這個旗標只有 MSVC 連結器認得。
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
+
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo 一定會設定 OUT_DIR"));
     let path = match env::var(VAR) {
         Ok(v) => v,

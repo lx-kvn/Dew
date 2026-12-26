@@ -16,8 +16,24 @@ mod window;
 
 use settings::{LangChoice, Store};
 use ui::i18n::Lang;
+use windows::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
 
 fn main() {
+    // 第一件事：之後載入的 DLL 一律只從 System32 找（匯入表裡的 DLL 由連結參數
+    // /DEPENDENTLOADFLAG 負責，見 build.rs）。擋不住就不要繼續跑。
+    // SAFETY: 沒有指標參數，只改這個行程之後載 DLL 的搜尋範圍。
+    if let Err(e) = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } {
+        // 這時還不知道介面語言，所以使用系統的語言。
+        let lang = LangChoice::default().lang();
+        window::fatal(&format!(
+            "{} (0x{:08X})",
+            texts::FATAL_WINDOW.get(lang),
+            e.code().0 as u32
+        ));
+        return;
+    }
     let mut dark = None;
     let mut open = None;
     let mut out = None;

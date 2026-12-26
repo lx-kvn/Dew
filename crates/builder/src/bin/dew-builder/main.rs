@@ -27,6 +27,9 @@ use builder::{
 };
 use payload::InstallScope;
 use ui::i18n::{Lang, Text};
+use windows::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
 
 /// 清除進度那一行要寫的空格數。必須不小於四種語言中最長的進度文字所占的格數。
 const PROGRESS_CLEAR: usize = 20;
@@ -430,6 +433,13 @@ fn run(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
 }
 
 fn main() -> ExitCode {
+    // 第一件事：之後載入的 DLL 一律只從 System32 找（匯入表裡的 DLL 由連結參數
+    // /DEPENDENTLOADFLAG 負責，見 build.rs）。擋不住就不要繼續跑。
+    // SAFETY: 沒有指標參數，只改這個行程之後載 DLL 的搜尋範圍。
+    if let Err(e) = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } {
+        eprintln!("SetDefaultDllDirectories: 0x{:08X}", e.code().0 as u32);
+        return ExitCode::from(1);
+    }
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     // `--lang` 要最先處理，之後的每一則訊息才會使用指定的語言。
     let (lang, result) = match take_lang(&mut a) {

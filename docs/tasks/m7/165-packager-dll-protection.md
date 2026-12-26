@@ -1,6 +1,6 @@
 # 165：`Dew.exe` 和命令列只從 System32 載入 DLL
 
-- 狀態：待做
+- 狀態：完成（commit `fix(packager): 只從 System32 載入 DLL`）。以約 75 個假 DLL 測試，`Dew.exe` 可以開啟，命令列可以打包，都沒有載入假 DLL。還沒有在這個情況下開啟檔案對話框
 - 危險區：否
 - 建議模型：DeepSeek
 - 審查：Opus 審查，並以假 DLL 測試
