@@ -65,22 +65,25 @@ Dew 可以將 Windows 應用程式打包成單一安裝檔。安裝時，只要�
     <td align="center">製作安裝檔</td>
     <td align="center">解除安裝 App</td>
   </tr>
-</table>
-
-<div align="center">
-
-<table>
   <tr>
-    <td align="center"><img src="docs/images/icon-original.png" alt="填滿整張圖片的方形圖示" width="128"></td>
-    <td align="center"><img src="docs/images/icon-rounded.png" alt="套用圓角之後的同一個圖示" width="128"></td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/icon-original-zh-TW-dark.png">
+        <img src="docs/images/icon-original-zh-TW-light.png" alt="安裝檔的畫面，方形圖示比旁邊的資料夾大">
+      </picture>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/icon-rounded-zh-TW-dark.png">
+        <img src="docs/images/icon-rounded-zh-TW-light.png" alt="相同的安裝檔畫面，圖示套用圓角，四周留有邊距">
+      </picture>
+    </td>
   </tr>
   <tr>
-    <td align="center">原始圖片</td>
+    <td align="center">原始圖示</td>
     <td align="center">套用圓角</td>
   </tr>
 </table>
-
-</div>
 
 ## 開始使用
 

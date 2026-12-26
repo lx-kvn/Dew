@@ -65,22 +65,25 @@ Dew packages a Windows app into a single setup file. To install the app, people 
     <td align="center">Making an installer</td>
     <td align="center">Uninstalling an app</td>
   </tr>
-</table>
-
-<div align="center">
-
-<table>
   <tr>
-    <td align="center"><img src="docs/images/icon-original.png" alt="A square icon that fills the whole image" width="128"></td>
-    <td align="center"><img src="docs/images/icon-rounded.png" alt="The same icon with rounded corners" width="128"></td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/icon-original-en-dark.png">
+        <img src="docs/images/icon-original-en-light.png" alt="The installer showing a square icon that is larger than the folder next to it">
+      </picture>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/icon-rounded-en-dark.png">
+        <img src="docs/images/icon-rounded-en-light.png" alt="The same installer showing the icon with rounded corners and a margin around it">
+      </picture>
+    </td>
   </tr>
   <tr>
-    <td align="center">Original image</td>
+    <td align="center">Original icon</td>
     <td align="center">With rounded corners</td>
   </tr>
 </table>
-
-</div>
 
 ## Get started
 

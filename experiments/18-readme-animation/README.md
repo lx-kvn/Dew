@@ -27,6 +27,8 @@ python -X utf8 post.py zh-light.raw lossless.webp light 50 1100 1 webp 100
 
 打包工具的截圖用 `shot.ps1` 拍攝，它只擷取打包工具自己的視窗，也不讀寫任何設定。`frame.py` 替打包工具和 `ui_shots` 的截圖加上相同的圓角和陰影。
 
+圓角對比圖的圖示由 `roundicon.rs` 產生。它放在 `src/crates/builder/examples/`，呼叫正式的圓角功能。`ui_shots` 以兩種圖示畫出安裝畫面，再由 `still.py` 加上外框。
+
 ## 結果
 
 所有檔案都是 1100×805、8 秒、無限重複。
