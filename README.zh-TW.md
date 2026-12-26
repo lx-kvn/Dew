@@ -1,13 +1,28 @@
-# Dew
+<div align="center">
+
+<img src="docs/images/dew-icon.png" alt="" width="112">
+
+<h1>Dew</h1>
+
+將 Windows 應用程式打包成拖曳即可安裝的安裝檔。
+
+[![最新版本](https://img.shields.io/github/v/release/lx-kvn/Dew?include_prereleases&label=%E7%89%88%E6%9C%AC&color=1b9cc9)](https://github.com/lx-kvn/Dew/releases)
+[![測試狀態](https://img.shields.io/github/actions/workflow/status/lx-kvn/Dew/ci.yml?branch=main&label=%E8%87%AA%E5%8B%95%E6%B8%AC%E8%A9%A6)](https://github.com/lx-kvn/Dew/actions/workflows/ci.yml)
+[![平台：Windows 11](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2011-1b9cc9)](#開始使用)
+[![MIT 授權條款](https://img.shields.io/badge/%E6%8E%88%E6%AC%8A-MIT-1b9cc9)](LICENSE)
+
+[下載](https://github.com/lx-kvn/Dew/releases) • [開始使用](#開始使用) • [命令列](#命令列) • [已知限制](#已知限制)
 
 [English](README.md) | **繁體中文**
 
-Dew 可以將 Windows 應用程式打包成單一安裝檔。安裝時，只要將 App 圖示拖曳到資料夾，操作方式與 macOS 的磁碟映像檔相同。
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/install-zh-TW-dark.webp">
-  <img src="docs/images/install-zh-TW-light.webp" alt="將「My App」的圖示拖曳到安裝位置，接著顯示進度列和「已安裝」的訊息" width="640">
+  <img src="docs/images/install-zh-TW-light.webp" alt="將「My App」的圖示拖曳到安裝位置，接著顯示進度列和「已安裝」的訊息" width="680">
 </picture>
+
+</div>
+
+Dew 可以將 Windows 應用程式打包成單一安裝檔。安裝時，只要將 App 圖示拖曳到資料夾，操作方式與 macOS 的磁碟映像檔相同。
 
 > [!NOTE]
 > Dew 0.1.0 是早期版本。正式發布 App 之前，請先用測試的 App 試用。

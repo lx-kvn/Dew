@@ -1,13 +1,28 @@
-# Dew
+<div align="center">
+
+<img src="docs/images/dew-icon.png" alt="" width="112">
+
+<h1>Dew</h1>
+
+Package any Windows app into an installer that people simply drag to install.
+
+[![Latest release](https://img.shields.io/github/v/release/lx-kvn/Dew?include_prereleases&label=release&color=1b9cc9)](https://github.com/lx-kvn/Dew/releases)
+[![Test status](https://img.shields.io/github/actions/workflow/status/lx-kvn/Dew/ci.yml?branch=main&label=tests)](https://github.com/lx-kvn/Dew/actions/workflows/ci.yml)
+[![Platform: Windows 11](https://img.shields.io/badge/platform-Windows%2011-1b9cc9)](#get-started)
+[![MIT License](https://img.shields.io/badge/license-MIT-1b9cc9)](LICENSE)
+
+[Download](https://github.com/lx-kvn/Dew/releases) • [Get started](#get-started) • [Command line](#command-line) • [Known limitations](#known-limitations)
 
 **English** | [繁體中文](README.zh-TW.md)
 
-Dew packages a Windows app into a single setup file. To install the app, people drag its icon into a folder, the way they would with a macOS disk image.
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/install-en-dark.webp">
-  <img src="docs/images/install-en-light.webp" alt="Dragging the My App icon into the install folder, followed by a progress bar and a message that the app was installed" width="640">
+  <img src="docs/images/install-en-light.webp" alt="Dragging the My App icon into the install folder, followed by a progress bar and a message that the app was installed" width="680">
 </picture>
+
+</div>
+
+Dew packages a Windows app into a single setup file. To install the app, people drag its icon into a folder, the way they would with a macOS disk image.
 
 > [!NOTE]
 > Dew 0.1.0 is an early version. Try it with a test app before you use it for a release.
