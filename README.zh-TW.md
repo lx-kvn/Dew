@@ -1,0 +1,118 @@
+# Dew
+
+[English](README.md) | **繁體中文**
+
+Dew 可以將 Windows 應用程式打包成單一安裝檔。安裝時，只要將 App 圖示拖曳到資料夾，操作方式與 macOS 的磁碟映像檔相同。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/install-zh-TW-dark.webp">
+  <img src="docs/images/install-zh-TW-light.webp" alt="將「My App」的圖示拖曳到安裝位置，接著顯示進度列和「已安裝」的訊息" width="640">
+</picture>
+
+> [!NOTE]
+> Dew 0.1.0 是早期版本。正式發布 App 之前，請先用測試的 App 試用。
+
+## 功能
+
+**安裝 App 的人**
+
+- 拖曳圖示即可安裝，拖曳到資源回收筒即可解除安裝。兩者都可以用鍵盤操作。
+- 預設只為目前使用者安裝，不需要系統管理員權限。
+- 安裝失敗或取消時，會還原已經做的變更。
+- 更新時只取代有變更的檔案，並保留使用者修改過的檔案。
+- 更新或解除安裝時，如果 App 正在執行，畫面會提供結束 App 的按鈕。
+- 安裝檔會依照 Windows 的顯示語言，使用繁體中文、簡體中文、英文或日文，也支援淺色和深色模式。
+
+**打包 App 的人**
+
+- 可以用 Dew 的視窗或命令列製作安裝檔。
+- 可以選擇為目前使用者或所有使用者安裝，並決定安裝時能否變更。
+- 可以將 App 內的命令列工具加入 PATH。
+- 可以使用 App 內的圖示或自己的 PNG 圖片，也可以套用圓角。
+- 安裝檔比壓縮後的 App 約多 1.5 MB，安裝時不需要下載其他執行環境。
+
+<table>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/packager-zh-TW-dark.png">
+        <img src="docs/images/packager-zh-TW-light.png" alt="Dew 的視窗，已填入名稱、版本、發行者、可讀 ID 和主程式">
+      </picture>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/uninstall-zh-TW-dark.png">
+        <img src="docs/images/uninstall-zh-TW-light.png" alt="將「My App」的圖示拖曳到資源回收筒">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">製作安裝檔</td>
+    <td align="center">解除安裝 App</td>
+  </tr>
+</table>
+
+## 開始使用
+
+1. 從 [Releases](https://github.com/lx-kvn/Dew/releases) 下載 ZIP 檔並解壓縮。
+2. 開啟 `Dew.exe`，將 App 所在的資料夾拖曳到視窗中。
+3. 確認資料，然後按一下「製作安裝檔」。
+
+Dew 需要 64 位元的 Windows。目前已經在 Windows 11 測試，還沒有在 Windows 10 測試。
+
+> [!IMPORTANT]
+> Dew 和它製作的安裝檔都沒有數位簽章，因此開啟時 Windows 可能會顯示安全性警告。Dew 不會替安裝檔加上簽章。
+
+## 命令列
+
+命令列工具是 ZIP 檔中的 `bin\dew.exe`。將 `bin` 資料夾加入 PATH 之後，就可以用 `dew` 執行。
+
+第一次使用時，先建立設定檔：
+
+```powershell
+dew init .\MyApp -o myapp.dew.json --id com.example.myapp --name "My App"
+```
+
+之後每個版本都用這個設定檔製作安裝檔：
+
+```powershell
+dew build myapp.dew.json --version 1.0.0
+```
+
+安裝檔 `My App-1.0.0-setup.exe` 會儲存在設定檔所在的資料夾。
+
+建議將設定檔與原始碼放在一起，並且每個版本都使用相同的可讀 ID。ID 不同時，新版本會視為不同的 App。執行 `dew --help` 可以查看所有選項。
+
+## 已知限制
+
+- 無法安裝 Visual C++、.NET 等相依元件。
+- 無法設定檔案關聯、服務或排定的工作。
+- 安裝檔沒有無訊息安裝模式。
+- 還沒有測試更新時結束以 Electron 製作的 App。
+- 解除安裝只為目前使用者安裝的 App 之後，暫存資料夾會留下一份解除安裝程式。下次執行任何以 Dew 製作的安裝檔或解除安裝程式時，會移除這份檔案。
+
+## 從原始碼編譯
+
+需要 Rust 1.93 以上版本、Visual Studio 的 C++ 建置工具和 PowerShell 7。
+
+```powershell
+pwsh -File scripts/dist.ps1 -Out dist
+```
+
+`Dew.exe` 和 `bin\dew.exe` 會放在 `dist` 資料夾。執行測試的指令如下：
+
+```powershell
+cargo test --locked --workspace --exclude stub
+```
+
+```powershell
+cargo test --locked -p stub -- --test-threads=1
+```
+
+設計決策放在 [docs/adr](docs/adr)，路線圖是 [docs/roadmap.md](docs/roadmap.md)。
+
+## 授權條款
+
+Dew 採用 [MIT 授權條款](LICENSE)。以 Dew 打包的 App 要採用哪一種授權，由 App 的作者決定。
+
+每個安裝檔都含有 Dew 的一個小程式。這個程式已經附上 Dew 的授權條款和[第三方軟體聲明](THIRD-PARTY-LICENSES.txt)，不需要另外加入。
