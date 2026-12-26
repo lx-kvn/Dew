@@ -67,6 +67,21 @@ Dew packages a Windows app into a single setup file. To install the app, people 
   </tr>
 </table>
 
+<div align="center">
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/icon-original.png" alt="A square icon that fills the whole image" width="128"></td>
+    <td align="center"><img src="docs/images/icon-rounded.png" alt="The same icon with rounded corners" width="128"></td>
+  </tr>
+  <tr>
+    <td align="center">Original image</td>
+    <td align="center">With rounded corners</td>
+  </tr>
+</table>
+
+</div>
+
 ## Get started
 
 1. Download the ZIP file from [Releases](https://github.com/lx-kvn/Dew/releases) and extract it.

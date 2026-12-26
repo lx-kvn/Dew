@@ -67,6 +67,21 @@ Dew 可以將 Windows 應用程式打包成單一安裝檔。安裝時，只要�
   </tr>
 </table>
 
+<div align="center">
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/icon-original.png" alt="填滿整張圖片的方形圖示" width="128"></td>
+    <td align="center"><img src="docs/images/icon-rounded.png" alt="套用圓角之後的同一個圖示" width="128"></td>
+  </tr>
+  <tr>
+    <td align="center">原始圖片</td>
+    <td align="center">套用圓角</td>
+  </tr>
+</table>
+
+</div>
+
 ## 開始使用
 
 1. 從 [Releases](https://github.com/lx-kvn/Dew/releases) 下載 ZIP 檔並解壓縮。
