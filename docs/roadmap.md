@@ -368,9 +368,7 @@ Haiku 在 2026-12-19 翻過舊專案的 ADR、`CONTEXT.md` 和 `docs/investigati
 
 - 全部 405 個 commit 的內容和訊息都沒有搜尋到帳號、真實的 email、本機使用者資料夾或金鑰。作者欄位全部使用 GitHub 的隱藏信箱。
 - 使用到的套件都允許以 MIT 或 Apache 2.0 散布。散布執行檔時需要附上這些套件的授權聲明，由任務單 142 處理。
-- `experiments/08-g3-corners/results/` 有 56 張由 Windows 記事本圖示產生的圖片。圖示的著作權屬於 Microsoft，公開前要決定是否移除。
-
-還沒決定的事是上述記事本圖片的處理方式。
+- `experiments/08-g3-corners/results/` 有 56 張由 Windows 記事本圖示產生的圖片。圖示的著作權屬於 Microsoft，使用者在同一天決定移除，這些圖片已經從目前的檔案刪除。舊的 commit 仍然含有這些圖片，本專案不為此改寫歷史。
 
 ## 之後
 
