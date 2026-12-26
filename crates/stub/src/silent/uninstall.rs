@@ -14,7 +14,6 @@ use crate::end_apps;
 use crate::env::{Env, Scope};
 use crate::journal::{Op, RegRoot};
 use crate::ops::path_env;
-use crate::self_delete;
 use crate::undo::{Item, Outcome};
 use crate::uninstall::{self, UninstallError, UninstallReport};
 
@@ -59,13 +58,7 @@ pub fn run(req: &Request) -> Code {
 /// 清除暫存檔、處理正在使用檔案的程式，然後解除安裝。
 fn remove(req: &Request, log: &mut Log) -> Code {
     let env = req.env;
-    let swept = self_delete::sweep_trash(env);
-    for path in &swept.removed {
-        log.line(&format!("Removed leftover file: {}", path.display()));
-    }
-    for (path, _) in &swept.skipped {
-        log.line(&format!("Leftover file still in use: {}", path.display()));
-    }
+    super::sweep_trash(env, log);
 
     // 工作資料夾是解除安裝資料夾時，Windows 不允許刪除它。
     let _ = std::env::set_current_dir(&env.data_dir);

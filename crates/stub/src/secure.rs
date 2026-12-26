@@ -26,7 +26,8 @@ use windows::Win32::Security::{
     GetSecurityDescriptorOwner, GetTokenInformation, IsWellKnownSid, LUID_AND_ATTRIBUTES,
     LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
     PSECURITY_DESCRIPTOR, PSID, SE_PRIVILEGE_ENABLED, SECURITY_ATTRIBUTES, TOKEN_ADJUST_PRIVILEGES,
-    TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation, WinLocalSystemSid,
+    TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+    WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -118,6 +119,36 @@ pub fn elevation() -> io::Result<bool> {
         result.map_err(to_io)?;
     }
     Ok(elevation.TokenIsElevated != 0)
+}
+
+/// 目前行程的帳號是不是 `SYSTEM`。查不到時回傳 `false`。
+pub fn is_local_system() -> bool {
+    let mut token = HANDLE::default();
+    // SAFETY: token 是本地變數。
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+        return false;
+    }
+    // TOKEN_USER 後面接著 SID 的內容。SID 最長 68 bytes，這個大小足夠。
+    // 用 u64 配置，讓緩衝區的對齊符合 TOKEN_USER。
+    let mut buf = [0u64; 32];
+    let mut len = 0u32;
+    // SAFETY: 緩衝區是本地變數，大小一起傳入；token 在這裡用完就關閉。查詢成功時緩衝區的開頭
+    // 是 TOKEN_USER，裡面的 SID 指標指向同一個緩衝區，只在緩衝區存活期間使用。
+    unsafe {
+        let result = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr().cast()),
+            size_of_val(&buf) as u32,
+            &mut len,
+        );
+        let _ = CloseHandle(token);
+        if result.is_err() {
+            return false;
+        }
+        let user = &*buf.as_ptr().cast::<TOKEN_USER>();
+        IsWellKnownSid(user.User.Sid, WinLocalSystemSid).as_bool()
+    }
 }
 
 /// 只有正式的整台電腦範圍需要設定權限。
@@ -388,7 +419,6 @@ mod tests {
     use windows::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
     };
-    use windows::Win32::Security::{TOKEN_USER, TokenUser};
     use windows::core::PWSTR;
 
     use super::*;
@@ -520,6 +550,11 @@ mod tests {
         let mut env = t.env_all_users.clone();
         env.reg_root = RegRoot::Hklm;
         env
+    }
+
+    #[test]
+    fn 一般的測試行程不是_system() {
+        assert!(!is_local_system());
     }
 
     #[test]

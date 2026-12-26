@@ -28,7 +28,6 @@ const HOLD_TEST: &str = "擔任開著檔案的子行程";
 
 struct Fixture {
     t: TestEnv,
-    installer: PathBuf,
     install_dir: PathBuf,
     uninstall_dir: PathBuf,
     app_id: String,
@@ -134,7 +133,6 @@ impl Fixture {
         args.extend(test_env_args(&t));
         assert_eq!(run(&installer, &args), 0, "安裝失敗");
         let f = Fixture {
-            installer,
             install_dir,
             uninstall_dir: uninstall_dir(&t.env, &manifest.app_id),
             app_id: manifest.app_id.clone(),
@@ -326,16 +324,6 @@ fn 參數錯誤時什麼都不改變() {
         assert_eq!(f.uninstall(args), 2, "{args:?}");
         f.assert_unchanged(&before);
     }
-}
-
-#[test]
-fn 安裝檔的_quiet_傳回_2() {
-    let f = Fixture::installed();
-    let before = f.snapshot();
-    let mut args = vec!["/quiet".to_string()];
-    args.extend(test_env_args(&f.t));
-    assert_eq!(run(&f.installer, &args), 2);
-    f.assert_unchanged(&before);
 }
 
 #[test]

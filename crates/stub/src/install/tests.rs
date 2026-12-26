@@ -3660,6 +3660,40 @@ fn 安裝要檢查的檔案_不寫入任何東西() {
     assert!(s.marker());
 }
 
+/// 日誌列出的路徑經過 `..` 指到安裝資料夾以外時，清單不含那個檔案（任務單 157）。
+#[test]
+fn 安裝要檢查的檔案_不含允許的根以外的檔案() {
+    let s = installed_then_newer();
+    // 字面上在安裝資料夾底下，實際位置在上一層。
+    let outside = s.dir.join("..").join("outside.bin");
+    fs::write(&outside, b"outside").unwrap();
+    let journal_path = s.udir().join(journal::FILE_NAME);
+    let begin = journal::read(&journal_path).unwrap()[0].begin.clone();
+    let mut w = JournalWriter::append_run(&journal_path, begin).unwrap();
+    w.record(&[Op::CreateFile {
+        path: outside.clone(),
+        size: 7,
+        crc32: crc32fast::hash(b"outside"),
+    }])
+    .unwrap();
+    w.commit().unwrap();
+
+    // 沒有過濾的清單含有這個檔案。
+    let runs = journal::read(&journal_path).unwrap();
+    let prior = Prior {
+        total: runs.len(),
+        runs,
+    };
+    let payload = payload::open(&s.exe).unwrap().unwrap();
+    let all = in_use_targets(s.env(), &s.dir, payload.manifest(), &prior);
+    assert!(all.contains(&outside), "{all:?}");
+
+    let files = files_in_use_check(s.env(), &s.exe, &s.dir);
+    assert!(!files.contains(&outside), "{files:?}");
+    assert!(files.contains(&s.dir.join("app.exe")), "{files:?}");
+    assert!(files.contains(&s.udir().join(UNINSTALL_EXE)), "{files:?}");
+}
+
 // ---------- 154：安裝資料夾和解除安裝資料夾在不同的磁碟區 ----------
 
 /// 測試自己建立的資料夾，結束時（包含測試失敗時）刪除。

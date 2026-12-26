@@ -782,7 +782,12 @@ pub fn files_in_use_check(env: &Env, exe: &Path, install_dir: &Path) -> Vec<Path
                 runs: installed.runs,
                 total,
             };
-            in_use_targets(env, install_dir, payload.manifest(), &prior)
+            let mut files = in_use_targets(env, install_dir, payload.manifest(), &prior);
+            // 呼叫的人可能依照這份清單結束程式，所以只留下這次安裝可以變更的檔案。
+            // 日誌列出的路徑可能經過 `..` 或重新導向點指到其他位置。
+            files
+                .retain(|p| roots.check_path(p).is_ok() || roots.check_in_uninstall_dir(p).is_ok());
+            files
         }
         _ => Vec::new(),
     }

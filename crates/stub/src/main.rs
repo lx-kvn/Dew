@@ -10,12 +10,13 @@
 //! 解除安裝，開畫面測試：     uninstall.exe --test-env <暫存根目錄> <測試機碼> [--log <檔案>] [--lang <語言>]
 //! 解除安裝，沒有畫面（測試）：uninstall.exe --test-env <暫存根目錄> <測試機碼> [--log <檔案>] --no-ui
 //! 解除安裝，無訊息模式：     uninstall.exe /quiet [/closeapps] [/forcecloseapps] [--test-env <暫存根目錄> <測試機碼>]
+//! 安裝檔，無訊息模式：       stub.exe /quiet [/currentuser | /allusers] [/dir=<資料夾>] [/closeapps] [/forcecloseapps] [/allowdowngrade] [--test-env <暫存根目錄> <測試機碼>]
 //! ```
 //!
 //! 有任何以 `/` 開頭的參數時是無訊息模式（ADR-0019），不顯示任何視窗和訊息框，結果以結束代碼
 //! 和記錄檔回報。解除安裝由解除安裝資料夾裡的原檔在同一個行程完成，不複製到暫存資料夾。安裝檔
-//! 的無訊息模式還沒有實作，一律以結束代碼 2 結束。參數含有無法轉換成文字的內容時，也以結束
-//! 代碼 2 結束。
+//! 也在同一個行程安裝，不啟動寫檔程式，安裝完成後不開啟 App。第一次安裝目前不接受 `/dir`。
+//! 參數含有無法轉換成文字的內容時，以結束代碼 2 結束。
 //!
 //! 寫檔程式（任務單 095）：      stub.exe --worker <管道名稱> <畫面 pid> --install-to <資料夾> [--test-env <暫存根目錄> <測試機碼>] [--log <檔案>]
 //! 寫檔程式解除安裝（任務單 097）：uninstall.exe --worker <管道名稱> <畫面 pid> --uninstall [--test-env <暫存根目錄> <測試機碼>] [--log <檔案>]
@@ -641,7 +642,7 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
     }
 }
 
-/// 無訊息模式（任務單 156）。傳回 ADR-0019 的結束代碼。
+/// 無訊息模式（任務單 156、157）。傳回 ADR-0019 的結束代碼。
 ///
 /// 這個函式和它呼叫的函式不能使用 `show_error`、`machine_env` 或任何 `ui` 的視窗。
 fn run_silent(args: &[String], test: Option<&(PathBuf, String)>, say: &mut dyn FnMut(&str)) -> u8 {
@@ -678,8 +679,22 @@ fn run_silent(args: &[String], test: Option<&(PathBuf, String)>, say: &mut dyn F
     let journal = match role::detect(&exe) {
         Ok(Role::Uninstall { journal }) => journal,
         Ok(Role::Install) => {
-            say("安裝檔的無訊息模式還沒有實作");
-            return refused;
+            let parsed = match silent::args::parse(Job::Install, args) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    say(&format!("參數錯誤：{e}"));
+                    return refused;
+                }
+            };
+            return silent::install::run(&silent::install::Request {
+                user: &user,
+                machine: &machine,
+                exe: &exe,
+                args: &parsed,
+                elevated: secure::is_elevated(),
+                local_system: secure::is_local_system(),
+            })
+            .value();
         }
         Err(e) => {
             say(&format!("判斷不出身分：{e}"));
