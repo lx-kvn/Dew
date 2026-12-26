@@ -275,7 +275,8 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [155](m7/155-silent-args-codes-log.md) | 無訊息模式的參數、結束代碼和記錄檔 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [156](m7/156-silent-uninstall.md) | 無訊息解除安裝 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [157](m7/157-silent-install.md) | 無訊息安裝，使用預設位置 | 是 | Sonnet | Opus 逐行審查 | 完成 |
-| [158](m7/158-chosen-folder-checks.md) | 檢查和建立自訂的安裝資料夾 | 是 | Sonnet | Opus 逐行審查 | 進行中 |
+| [158](m7/158-chosen-folder-checks.md) | 檢查和建立自訂的安裝資料夾 | 是 | Sonnet | Opus 逐行審查 | 完成 |
+| [159](m7/159-chosen-folder-install.md) | 開放 `/dir` 並移除空的上層資料夾 | 是 | Sonnet | Opus 逐行審查 | 待做 |
 
 ## 全部單子共用的規定
 

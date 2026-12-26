@@ -6,30 +6,38 @@
 //!
 //! 解除安裝程式改名搬走時使用的暫存資料夾也用相同的方式處理（任務單 097，[`create_trash`]）。
 //! 無訊息模式的記錄檔資料夾也是如此（任務單 155，[`create_logs`]）。
+//! 自訂的安裝資料夾使用相同的權限建立，並檢查既有的上層是否受到保護（任務單 158，
+//! [`create_protected`]、[`is_protected`]）。
 
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_INVALID_ACL, ERROR_INVALID_OWNER, ERROR_SUCCESS,
-    GetLastError, HANDLE, HLOCAL, LUID, LocalFree,
+    GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, GetLastError, HANDLE, HLOCAL, LUID, LocalFree,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1,
-    SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
 use windows::Win32::Security::{
-    ACL, AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, EqualSid, GetSecurityDescriptorDacl,
-    GetSecurityDescriptorOwner, GetTokenInformation, IsWellKnownSid, LUID_AND_ATTRIBUTES,
-    LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SE_PRIVILEGE_ENABLED, SECURITY_ATTRIBUTES, TOKEN_ADJUST_PRIVILEGES,
-    TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
-    WinLocalSystemSid,
+    ACE_HEADER, ACL, AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation, INHERIT_ONLY_ACE,
+    IsValidSid, IsWellKnownSid, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SE_PRIVILEGE_ENABLED, SECURITY_ATTRIBUTES, TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION,
+    TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
-use windows::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT};
+use windows::Win32::Storage::FileSystem::{
+    CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE,
+    FILE_GENERIC_READ, WRITE_DAC, WRITE_OWNER,
+};
+use windows::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{BOOL, HSTRING, PCWSTR};
 
@@ -41,6 +49,9 @@ use crate::roots;
 
 /// 擁有者是 Administrators，不繼承上層。SYSTEM 和 Administrators 有完整權限，Users 只能讀取和執行。
 const SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+
+/// `NT SERVICE\TrustedInstaller` 的 SID。
+const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 
 /// 安裝開始、讀取任何既有的標記或日誌之前呼叫。只處理已經存在的資料夾，不建立任何東西。
 pub fn secure_existing(env: &Env, app_id: &str) -> io::Result<()> {
@@ -89,6 +100,171 @@ fn create_in_data_dir(env: &Env, name: &str) -> io::Result<()> {
     enable_privileges();
     let sd = Descriptor::parse(SDDL)?;
     create_with(&env.data_dir, &env.data_dir.join(name), &sd)
+}
+
+/// 以 `SDDL` 的權限建立資料夾，只建立最後一層。已經存在時傳回錯誤。
+///
+/// 不需要設定權限的環境（目前使用者範圍和測試環境）以一般方式建立。
+pub fn create_protected(env: &Env, dir: &Path) -> io::Result<()> {
+    if !applies(env) {
+        return fs::create_dir(dir);
+    }
+    enable_privileges();
+    Descriptor::parse(SDDL)?.create_dir(dir)
+}
+
+/// 資料夾在路徑中的位置，決定適用的規則。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    /// 磁碟機的根目錄。
+    Root,
+    /// 上層資料夾。
+    Parent,
+    /// 安裝資料夾本身。
+    Target,
+}
+
+/// 一般使用者不能修改或替換這個資料夾時是 `true`。`dir` 是已經開啟的資料夾，需要 `READ_CONTROL`。
+/// 只讀取，不改變任何東西。不需要設定權限的環境一律是 `true`。
+///
+/// 權限從呼叫的人確認過位置的同一個 handle 讀取。以路徑再開啟一次時，一般權限的程式可以在
+/// 兩次開啟之間替換資料夾。
+pub fn is_protected(env: &Env, dir: &File, level: Level) -> io::Result<bool> {
+    if !applies(env) {
+        return Ok(true);
+    }
+    let mut found = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: handle 在呼叫期間由 dir 持有；found 由系統配置，下面交給 Descriptor 釋放。
+    let status = unsafe {
+        GetSecurityInfo(
+            HANDLE(dir.as_raw_handle()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut found),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status.0 as i32));
+    }
+    descriptor_is_protected(&Descriptor(found), level)
+}
+
+/// [`is_protected`] 的判斷規則（任務單 158）。
+///
+/// 擁有者必須可以信任，其他帳號的允許項目只能包含讀取和執行。磁碟機根目錄不能刪除也不能改名，
+/// 所以只要求其他帳號不能刪除底下的項目，也不能修改權限和擁有者。安裝資料夾裡的檔案會繼承
+/// 只套用到下層的項目，所以 [`Level::Target`] 也檢查這種項目。
+fn descriptor_is_protected(sd: &Descriptor, level: Level) -> io::Result<bool> {
+    let installer = Descriptor::parse(&format!("O:{TRUSTED_INSTALLER}"))?;
+    let installer_sid = installer.owner()?;
+    // 呼叫時 sid 必須指向完整而且有效的 SID。
+    let trusted = |sid: PSID| {
+        // SAFETY: sid 由下面兩處確認過有效；installer_sid 指向的描述元在函式結束前都存在。
+        unsafe {
+            IsWellKnownSid(sid, WinLocalSystemSid).as_bool()
+                || IsWellKnownSid(sid, WinBuiltinAdministratorsSid).as_bool()
+                || EqualSid(sid, installer_sid).is_ok()
+        }
+    };
+
+    let mut owner = PSID::default();
+    let mut defaulted = BOOL::default();
+    // SAFETY: sd.0 是有效的描述元，其他是本地變數。
+    unsafe { GetSecurityDescriptorOwner(sd.0, &mut owner, &mut defaulted) }.map_err(to_io)?;
+    // 擁有者一定可以修改權限，所以也要可以信任。
+    if owner.0.is_null() || !trusted(owner) {
+        return Ok(false);
+    }
+
+    let mut present = BOOL::default();
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    // SAFETY: sd.0 是有效的描述元，其他是本地變數。
+    unsafe { GetSecurityDescriptorDacl(sd.0, &mut present, &mut dacl, &mut defaulted) }
+        .map_err(to_io)?;
+    // 沒有 DACL 代表任何人都有完整權限。
+    if !present.as_bool() || dacl.is_null() {
+        return Ok(false);
+    }
+
+    // 不是根目錄時，其他帳號只能有這些位元。
+    let read_only =
+        FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0 | GENERIC_READ.0 | GENERIC_EXECUTE.0;
+    // 根目錄上，其他帳號不能有這些位元。
+    let root_denied = FILE_DELETE_CHILD.0 | WRITE_DAC.0 | WRITE_OWNER.0 | GENERIC_ALL.0;
+    let malformed = || io::Error::from_raw_os_error(ERROR_INVALID_ACL.0 as i32);
+
+    // SAFETY: dacl 指向描述元內部，sd 存活期間有效。
+    let (count, size) = unsafe { ((*dacl).AceCount, (*dacl).AclSize) };
+    let end = dacl as usize + usize::from(size);
+    for index in 0..u32::from(count) {
+        let mut ace = std::ptr::null_mut();
+        // SAFETY: dacl 有效，index 小於項目數量，ace 是本地變數。
+        unsafe { GetAce(dacl, index, &mut ace) }.map_err(to_io)?;
+        let start = ace as usize;
+        if start < dacl as usize + size_of::<ACL>() || start + size_of::<ACE_HEADER>() > end {
+            return Err(malformed());
+        }
+        // SAFETY: 上面確認過項目的開頭在 DACL 的範圍裡。
+        let header = unsafe { ace.cast::<ACE_HEADER>().read_unaligned() };
+        let ace_size = usize::from(header.AceSize);
+        if ace_size < size_of::<ACE_HEADER>() || start + ace_size > end {
+            return Err(malformed());
+        }
+        // 只套用到下層的項目不影響這個資料夾，但是 App 的檔案會繼承安裝資料夾的項目。
+        if level != Level::Target && u32::from(header.AceFlags) & INHERIT_ONLY_ACE.0 != 0 {
+            continue;
+        }
+        match u32::from(header.AceType) {
+            // 拒絕的項目不用來抵銷允許的項目。
+            ACCESS_DENIED_ACE_TYPE => continue,
+            ACCESS_ALLOWED_ACE_TYPE => {}
+            _ => return Ok(false),
+        }
+
+        // 允許的項目依序是檔頭（4 bytes）、存取遮罩（4 bytes）、SID。
+        // SID 依序是版本、子項數量、識別碼授權單位（6 bytes），之後每個子項 4 bytes。
+        const SID_OFFSET: usize = 8;
+        const SID_HEADER: usize = 8;
+        if ace_size < SID_OFFSET + SID_HEADER {
+            return Err(malformed());
+        }
+        let bytes = ace.cast::<u8>();
+        // SAFETY: 項目至少有 16 bytes 而且整個在 DACL 的範圍裡，這三處都在項目內。
+        let (mask, sub_count) = unsafe {
+            (
+                bytes
+                    .add(size_of::<ACE_HEADER>())
+                    .cast::<u32>()
+                    .read_unaligned(),
+                bytes.add(SID_OFFSET + 1).read(),
+            )
+        };
+        if SID_OFFSET + SID_HEADER + 4 * usize::from(sub_count) > ace_size {
+            return Err(malformed());
+        }
+        // SAFETY: 上面確認過整個 SID 都在項目的範圍裡。
+        let sid = PSID(unsafe { bytes.add(SID_OFFSET) }.cast());
+        // SAFETY: sid 指向的內容長度已經確認過。
+        if !unsafe { IsValidSid(sid) }.as_bool() {
+            return Err(malformed());
+        }
+        if trusted(sid) {
+            continue;
+        }
+        let excess = if level == Level::Root {
+            mask & root_denied
+        } else {
+            mask & !read_only
+        };
+        if excess != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// 目前的行程是否已經有系統管理員權限（權杖已經提升）。查不到時回傳 `false`。
@@ -413,11 +589,15 @@ fn create_if_missing(dir: &Path, sd: &Descriptor) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
     use std::path::PathBuf;
     use std::process::Command;
 
     use windows::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, READ_CONTROL,
     };
     use windows::core::PWSTR;
 
@@ -720,6 +900,161 @@ mod tests {
         let data = parent.join("Cache");
         assert!(create_with(&data, &data.join(APP), &user_descriptor()).is_err());
         assert!(!parent.exists());
+    }
+
+    /// 以 SDDL 測試 [`descriptor_is_protected`]。
+    fn protected(sddl: &str, level: Level) -> bool {
+        descriptor_is_protected(&Descriptor::parse(sddl).unwrap(), level)
+            .unwrap_or_else(|e| panic!("{sddl}：{e}"))
+    }
+
+    /// 一般使用者帳號的 SID，只用在 SDDL 字串裡。
+    const SOMEONE: &str = "S-1-5-21-1-2-3-1001";
+
+    #[test]
+    fn 正式的權限受到保護() {
+        assert!(protected(SDDL, Level::Parent));
+        assert!(protected(SDDL, Level::Root));
+        assert!(protected(SDDL, Level::Target));
+    }
+
+    #[test]
+    fn program_files_的權限受到保護() {
+        // 實驗 19 的 results/raw.txt 裡，Program Files 底下以預設方式建立的資料夾。
+        let ti = TRUSTED_INSTALLER;
+        let sddl = format!(
+            "O:{ti}D:AI(A;;FA;;;{ti})(A;CIIO;GA;;;{ti})(A;;FA;;;SY)(A;OICIIO;GA;;;SY)\
+             (A;;FA;;;BA)(A;OICIIO;GA;;;BA)(A;;0x1200a9;;;BU)(A;OICIIO;GRGX;;;BU)\
+             (A;OICIIO;GA;;;CO)(A;;0x1200a9;;;AC)(A;OICIIO;GRGX;;;AC)\
+             (A;;0x1200a9;;;S-1-15-2-2)(A;OICIIO;GRGX;;;S-1-15-2-2)"
+        );
+        assert!(protected(&sddl, Level::Parent));
+    }
+
+    #[test]
+    fn 新磁碟機的根目錄只有當成根目錄時受到保護() {
+        let sddl = "O:SYD:(A;;FA;;;BA)(A;OICIIO;GA;;;BA)(A;;FA;;;SY)(A;OICIIO;GA;;;SY)\
+                    (A;;0x1301bf;;;AU)(A;OICIIO;SDGXGWGR;;;AU)(A;;0x1200a9;;;BU)\
+                    (A;OICIIO;GXGR;;;BU)";
+        assert!(protected(sddl, Level::Root));
+        assert!(!protected(sddl, Level::Parent));
+    }
+
+    #[test]
+    fn 磁碟機底下預設的資料夾不受保護() {
+        let sddl = "O:BAD:AI(A;ID;FA;;;BA)(A;OICIIOID;GA;;;BA)(A;ID;FA;;;SY)\
+                    (A;OICIIOID;GA;;;SY)(A;ID;0x1301bf;;;AU)(A;OICIIOID;SDGXGWGR;;;AU)\
+                    (A;ID;0x1200a9;;;BU)(A;OICIIOID;GXGR;;;BU)";
+        assert!(!protected(sddl, Level::Parent));
+    }
+
+    #[test]
+    fn 系統磁碟機的根目錄受到保護() {
+        let ti = TRUSTED_INSTALLER;
+        let sddl = format!(
+            "O:{ti}D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)\
+             (A;OICIIO;SDGXGWGR;;;AU)(A;;LC;;;AU)\
+             (A;;0x1000a1;;;S-1-15-3-65536-1888954469-739942743-1668119174-2468466756-\
+             4239452838-1296943325-355587736-700089176)"
+        );
+        assert!(protected(&sddl, Level::Root));
+    }
+
+    #[test]
+    fn 根目錄允許某個使用者完整控制_不受保護() {
+        for rights in ["FA", "GA"] {
+            let sddl = format!("O:BAD:(A;;FA;;;BA)(A;;{rights};;;{SOMEONE})");
+            assert!(!protected(&sddl, Level::Root), "{rights}");
+        }
+    }
+
+    #[test]
+    fn 根目錄不允許刪除下層和修改權限() {
+        for mask in ["0x40", "0x40000", "0x80000"] {
+            let sddl = format!("O:BAD:(A;;{mask};;;BU)");
+            assert!(!protected(&sddl, Level::Root), "{mask}");
+        }
+    }
+
+    #[test]
+    fn 擁有者是一般使用者_不受保護() {
+        let sddl = SDDL.replacen("O:BA", &format!("O:{SOMEONE}"), 1);
+        assert!(!protected(&sddl, Level::Parent));
+        assert!(!protected(&sddl, Level::Root));
+        // 沒有擁有者。
+        assert!(!protected("D:P(A;;FA;;;BA)", Level::Parent));
+    }
+
+    #[test]
+    fn 沒有_dacl_不受保護_空的_dacl_受到保護() {
+        for level in [Level::Root, Level::Parent, Level::Target] {
+            assert!(!protected("O:BA", level));
+            assert!(!protected("O:BAD:NO_ACCESS_CONTROL", level));
+            assert!(protected("O:BAD:P", level));
+        }
+    }
+
+    #[test]
+    fn users_有任何一項多餘的權限_不受保護() {
+        // 寫入檔案、新增資料夾、寫入屬性、刪除、刪除下層、修改權限、修改擁有者。
+        for mask in [
+            "0x2", "0x4", "0x100", "0x10000", "0x40", "0x40000", "0x80000",
+        ] {
+            let sddl = format!("O:BAD:P(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;;{mask};;;BU)");
+            assert!(!protected(&sddl, Level::Parent), "{mask}");
+        }
+    }
+
+    #[test]
+    fn 只套用到下層的完整控制_只有安裝資料夾不受保護() {
+        // 一般使用者群組和 CREATOR OWNER。
+        for sid in ["BU", "CO"] {
+            let sddl = format!("O:BAD:P(A;;FA;;;BA)(A;OICIIO;FA;;;{sid})");
+            assert!(protected(&sddl, Level::Parent), "{sid}");
+            assert!(protected(&sddl, Level::Root), "{sid}");
+            assert!(!protected(&sddl, Level::Target), "{sid}");
+        }
+        // 只能讀取和執行，或是 SID 可以信任時，安裝資料夾也受到保護。
+        let sddl = "O:BAD:P(A;OICIIO;GRGX;;;BU)(A;OICIIO;FA;;;BA)";
+        assert!(protected(sddl, Level::Target));
+    }
+
+    #[test]
+    fn 拒絕的項目不抵銷允許的項目() {
+        let sddl = format!("O:BAD:P(D;;0x2;;;{SOMEONE})(A;;0x2;;;{SOMEONE})");
+        assert!(!protected(&sddl, Level::Parent));
+    }
+
+    #[test]
+    fn 含有條件的允許項目_不受保護() {
+        let sddl = r#"O:BAD:P(XA;;FA;;;BU;(@User.Title=="PM"))"#;
+        assert!(!protected(sddl, Level::Parent));
+        assert!(!protected(sddl, Level::Root));
+    }
+
+    /// 以指定的存取權開啟資料夾。
+    fn open_dir(path: &Path, access: u32) -> File {
+        fs::OpenOptions::new()
+            .access_mode(access)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(path)
+            .unwrap()
+    }
+
+    /// 使用正式的所有使用者環境讀取真的資料夾。這裡只讀取，不需要系統管理員權限。
+    #[test]
+    fn 讀取真的資料夾() {
+        let env = Env::all_users().unwrap();
+        assert!(applies(&env));
+        let access = FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0;
+        let programs = open_dir(&env.programs_dir, access);
+        assert!(is_protected(&env, &programs, Level::Parent).unwrap());
+        let t = TestEnv::new();
+        let temp = open_dir(&t.root, access);
+        assert!(!is_protected(&env, &temp, Level::Parent).unwrap());
+        // 沒有 READ_CONTROL 時讀不到權限，要當成錯誤。
+        let blind = open_dir(&env.programs_dir, FILE_READ_ATTRIBUTES.0);
+        assert!(is_protected(&env, &blind, Level::Parent).is_err());
     }
 
     #[test]

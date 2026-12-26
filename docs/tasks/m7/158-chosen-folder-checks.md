@@ -1,6 +1,6 @@
 # 158：檢查和建立自訂的安裝資料夾
 
-- 狀態：進行中
+- 狀態：完成（commit `feat(stub): 新增自訂安裝資料夾的檢查和建立`）
 - 危險區：是。這張單決定系統管理員權限的行程可以在哪裡建立資料夾
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查
@@ -83,22 +83,33 @@ pub fn create(env: &Env, place: &Place, parents: &mut u32, created: &mut bool) -
 /// 以 `SDDL` 的權限建立資料夾，只建立最後一層。已經存在時傳回錯誤。
 pub fn create_protected(env: &Env, dir: &Path) -> io::Result<()>;
 
-/// 一般使用者不能修改或替換這個資料夾時是 `true`。`root` 代表它是磁碟機的根目錄。
-pub fn is_protected(env: &Env, dir: &Path, root: bool) -> io::Result<bool>;
+/// 資料夾在路徑中的位置，決定適用的規則。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    /// 磁碟機的根目錄。
+    Root,
+    /// 上層資料夾。
+    Parent,
+    /// 安裝資料夾本身。
+    Target,
+}
+
+/// 一般使用者不能修改或替換這個資料夾時是 `true`。`dir` 是已經開啟的資料夾，需要 `READ_CONTROL`。
+pub fn is_protected(env: &Env, dir: &File, level: Level) -> io::Result<bool>;
 ```
 
 - `applies(env)` 是 `false` 時，`create_protected` 使用 `fs::create_dir`，`is_protected` 傳回 `true`。測試沒有系統管理員權限，無法建立擁有者是 Administrators 的資料夾。
-- `is_protected` 以 `GetNamedSecurityInfoW` 讀取擁有者和 DACL，再交給私有的純函式 `descriptor_is_protected(sd: &Descriptor, root: bool) -> io::Result<bool>`。測試以 SDDL 字串直接測試這個函式。
+- `is_protected` 以 `GetSecurityInfo` 從已經開啟的 handle 讀取擁有者和 DACL，再交給私有的純函式 `descriptor_is_protected(sd: &Descriptor, level: Level) -> io::Result<bool>`。位置和權限必須取自同一個 handle。以路徑再開啟一次時，一般權限的程式可以在兩次開啟之間替換資料夾。測試以 SDDL 字串直接測試這個函式。
 
 `descriptor_is_protected` 的規則如下。
 
 - 可以信任的 SID 只有 `SYSTEM`、Administrators 和 `NT SERVICE\TrustedInstaller`（`S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464`）。
 - 擁有者必須是可以信任的 SID，因為擁有者一定可以修改權限。沒有擁有者時傳回 `false`。
 - 沒有 DACL，或 DACL 是空指標時傳回 `false`。DACL 存在但是沒有任何項目時傳回 `true`。
-- 逐一檢查每個項目。只套用到下層的項目（`INHERIT_ONLY_ACE`）略過，因為它不影響這個資料夾。Dew 建立的資料夾不繼承上層，所以也不影響下一層。
+- 逐一檢查每個項目。只套用到下層的項目（`INHERIT_ONLY_ACE`）在 `Root` 和 `Parent` 略過，因為它不影響這個資料夾，而且 Dew 建立的資料夾不繼承上層。`Target` 不略過，因為 App 的檔案會繼承它。Dew 建立的安裝資料夾沒有這種項目，所以中斷之後仍然可以繼續。
 - 拒絕存取的項目略過，不用它抵銷允許的項目。
 - 允許存取的項目，SID 可以信任時略過。
-- 其他 SID 的允許項目，不是根目錄時只能包含讀取和執行，也就是移除 `FILE_GENERIC_READ`、`FILE_GENERIC_EXECUTE`、`GENERIC_READ` 和 `GENERIC_EXECUTE` 的位元之後必須是 0。
+- 其他 SID 的允許項目，`Parent` 和 `Target` 只能包含讀取和執行，也就是移除 `FILE_GENERIC_READ`、`FILE_GENERIC_EXECUTE`、`GENERIC_READ` 和 `GENERIC_EXECUTE` 的位元之後必須是 0。
 - 根目錄不能刪除也不能改名，所以只拒絕 `FILE_DELETE_CHILD`、`WRITE_DAC`、`WRITE_OWNER` 和 `GENERIC_ALL`。一般使用者可以在根目錄建立資料夾，這不影響已經受到保護的資料夾。
 - 遇到其他種類的項目時傳回 `false`，例如含有條件的允許項目。
 
@@ -109,6 +120,15 @@ pub fn is_protected(env: &Env, dir: &Path, root: bool) -> io::Result<bool>;
 還沒有使用的公開函式如果讓 clippy 出現警告，停下來回報，不要加入 `#[allow]`。
 
 ## 測試
+
+以下的 `root` 是 `true` 代表 `Level::Root`，`false` 代表 `Level::Parent`。
+
+審查之後補上下列測試：
+
+- 只套用到下層的完整控制，`Parent` 是 `true`，`Target` 是 `false`。`CREATOR OWNER` 的同類項目在 `Target` 也是 `false`。
+- `SDDL` 常數在 `Target` 是 `true`。
+- 以正式的所有使用者環境呼叫 `place::check`。這個函式只讀取，不需要系統管理員權限。暫存資料夾底下的位置傳回 `NotProtected`。`%ProgramFiles%` 底下兩層不存在的資料夾傳回成功，`missing` 只有上面那一層，而且沒有建立任何東西。
+
 
 `secure.rs` 的 `descriptor_is_protected`，每一項都以 SDDL 測試：
 

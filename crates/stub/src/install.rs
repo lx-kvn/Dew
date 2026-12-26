@@ -65,6 +65,7 @@ use crate::version::{self, VersionOrder};
 mod desktop;
 mod finish;
 mod path;
+pub mod place;
 mod rewind;
 mod scope;
 mod state;
