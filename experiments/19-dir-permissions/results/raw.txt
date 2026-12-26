@@ -1,0 +1,128 @@
+ACL T:\
+T:\ BUILTIN\Administrators:(F)
+    BUILTIN\Administrators:(OI)(CI)(IO)(F)
+    NT AUTHORITY\SYSTEM:(F)
+    NT AUTHORITY\SYSTEM:(OI)(CI)(IO)(F)
+    NT AUTHORITY\Authenticated Users:(M)
+    NT AUTHORITY\Authenticated Users:(OI)(CI)(IO)(M)
+    BUILTIN\Users:(RX)
+    BUILTIN\Users:(OI)(CI)(IO)(GR,GE)
+
+ACL C:\
+C:\ BUILTIN\Administrators:(OI)(CI)(F)
+    NT AUTHORITY\SYSTEM:(OI)(CI)(F)
+    BUILTIN\Users:(OI)(CI)(RX)
+    NT AUTHORITY\Authenticated Users:(OI)(CI)(IO)(M)
+    NT AUTHORITY\Authenticated Users:(AD)
+    S-1-15-3-65536-1888954469-739942743-1668119174-2468466756-4239452838-1296943325-355587736-700089176:(S,RD,X,RA)
+    Mandatory Label\High Mandatory Level:(OI)(NP)(IO)(NW)
+
+ACL T:\DewLoose
+T:\DewLoose BUILTIN\Administrators:(I)(F)
+            BUILTIN\Administrators:(I)(OI)(CI)(IO)(F)
+            NT AUTHORITY\SYSTEM:(I)(F)
+            NT AUTHORITY\SYSTEM:(I)(OI)(CI)(IO)(F)
+            NT AUTHORITY\Authenticated Users:(I)(M)
+            NT AUTHORITY\Authenticated Users:(I)(OI)(CI)(IO)(M)
+            BUILTIN\Users:(I)(RX)
+            BUILTIN\Users:(I)(OI)(CI)(IO)(GR,GE)
+
+ACL C:\DewLoose
+C:\DewLoose BUILTIN\Administrators:(I)(OI)(CI)(F)
+            NT AUTHORITY\SYSTEM:(I)(OI)(CI)(F)
+            BUILTIN\Users:(I)(OI)(CI)(RX)
+            NT AUTHORITY\Authenticated Users:(I)(M)
+            NT AUTHORITY\Authenticated Users:(I)(OI)(CI)(IO)(M)
+
+ACL T:\DewMade
+T:\DewMade NT AUTHORITY\SYSTEM:(OI)(CI)(F)
+           BUILTIN\Administrators:(OI)(CI)(F)
+           BUILTIN\Users:(OI)(CI)(RX)
+
+ACL C:\DewMade
+C:\DewMade NT AUTHORITY\SYSTEM:(OI)(CI)(F)
+           BUILTIN\Administrators:(OI)(CI)(F)
+           BUILTIN\Users:(OI)(CI)(RX)
+
+ACL C:\Program Files\DewVendor
+C:\Program Files\DewVendor NT SERVICE\TrustedInstaller:(I)(F)
+                           NT SERVICE\TrustedInstaller:(I)(CI)(IO)(F)
+                           NT AUTHORITY\SYSTEM:(I)(F)
+                           NT AUTHORITY\SYSTEM:(I)(OI)(CI)(IO)(F)
+                           BUILTIN\Administrators:(I)(F)
+                           BUILTIN\Administrators:(I)(OI)(CI)(IO)(F)
+                           BUILTIN\Users:(I)(RX)
+                           BUILTIN\Users:(I)(OI)(CI)(IO)(GR,GE)
+                           CREATOR OWNER:(I)(OI)(CI)(IO)(F)
+                           APPLICATION PACKAGE AUTHORITY\ALL APPLICATION PACKAGES:(I)(RX)
+                           APPLICATION PACKAGE AUTHORITY\ALL APPLICATION PACKAGES:(I)(OI)(CI)(IO)(GR,GE)
+                           APPLICATION PACKAGE AUTHORITY\所以受限制的應用程式封包:(I)(RX)
+                           APPLICATION PACKAGE AUTHORITY\所以受限制的應用程式封包:(I)(OI)(CI)(IO)(GR,GE)
+
+ELEVATED=False
+LEVEL=S-1-16-8192
+RESULT|T:\DewLoose|讀取|yes
+RESULT|T:\DewLoose|覆寫檔案|no
+RESULT|T:\DewLoose|放入檔案|no
+RESULT|T:\DewLoose|修改權限|no
+RESULT|T:\DewLoose|刪除檔案|no
+RESULT|T:\DewLoose|安裝資料夾改名|no
+RESULT|T:\DewLoose|修改上層權限|no
+RESULT|T:\DewLoose|上層改名後替換|yes
+FINAL|T:\DewLoose|evil
+RESULT|T:\DewMade|讀取|yes
+RESULT|T:\DewMade|覆寫檔案|no
+RESULT|T:\DewMade|放入檔案|no
+RESULT|T:\DewMade|修改權限|no
+RESULT|T:\DewMade|刪除檔案|no
+RESULT|T:\DewMade|安裝資料夾改名|no
+RESULT|T:\DewMade|修改上層權限|no
+RESULT|T:\DewMade|上層改名後替換|no
+FINAL|T:\DewMade|original
+RESULT|T:\DewOuter\Made|讀取|yes
+RESULT|T:\DewOuter\Made|覆寫檔案|no
+RESULT|T:\DewOuter\Made|放入檔案|no
+RESULT|T:\DewOuter\Made|修改權限|no
+RESULT|T:\DewOuter\Made|刪除檔案|no
+RESULT|T:\DewOuter\Made|安裝資料夾改名|no
+RESULT|T:\DewOuter\Made|修改上層權限|no
+RESULT|T:\DewOuter\Made|上層改名後替換|yes
+FINAL|T:\DewOuter\Made|evil
+RESULT|C:\DewLoose|讀取|yes
+RESULT|C:\DewLoose|覆寫檔案|no
+RESULT|C:\DewLoose|放入檔案|no
+RESULT|C:\DewLoose|修改權限|no
+RESULT|C:\DewLoose|刪除檔案|no
+RESULT|C:\DewLoose|安裝資料夾改名|no
+RESULT|C:\DewLoose|修改上層權限|no
+RESULT|C:\DewLoose|上層改名後替換|yes
+FINAL|C:\DewLoose|evil
+RESULT|C:\DewMade|讀取|yes
+RESULT|C:\DewMade|覆寫檔案|no
+RESULT|C:\DewMade|放入檔案|no
+RESULT|C:\DewMade|修改權限|no
+RESULT|C:\DewMade|刪除檔案|no
+RESULT|C:\DewMade|安裝資料夾改名|no
+RESULT|C:\DewMade|修改上層權限|no
+RESULT|C:\DewMade|上層改名後替換|no
+FINAL|C:\DewMade|original
+RESULT|C:\DewOuter\Made|讀取|yes
+RESULT|C:\DewOuter\Made|覆寫檔案|no
+RESULT|C:\DewOuter\Made|放入檔案|no
+RESULT|C:\DewOuter\Made|修改權限|no
+RESULT|C:\DewOuter\Made|刪除檔案|no
+RESULT|C:\DewOuter\Made|安裝資料夾改名|no
+RESULT|C:\DewOuter\Made|修改上層權限|no
+RESULT|C:\DewOuter\Made|上層改名後替換|yes
+FINAL|C:\DewOuter\Made|evil
+RESULT|C:\Program Files\DewVendor|讀取|yes
+RESULT|C:\Program Files\DewVendor|覆寫檔案|no
+RESULT|C:\Program Files\DewVendor|放入檔案|no
+RESULT|C:\Program Files\DewVendor|修改權限|no
+RESULT|C:\Program Files\DewVendor|刪除檔案|no
+RESULT|C:\Program Files\DewVendor|安裝資料夾改名|no
+RESULT|C:\Program Files\DewVendor|修改上層權限|no
+RESULT|C:\Program Files\DewVendor|上層改名後替換|no
+FINAL|C:\Program Files\DewVendor|original
+RESULT|T:\|建立資料夾|yes
+RESULT|C:\|建立資料夾|yes
