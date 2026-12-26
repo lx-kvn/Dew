@@ -14,6 +14,7 @@ pub mod role;
 pub mod roots;
 pub mod secure;
 pub mod self_delete;
+pub mod silent;
 pub mod ui;
 pub mod undo;
 pub mod uninstall;

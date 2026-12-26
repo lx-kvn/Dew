@@ -13,6 +13,10 @@ pub const UNINSTALL_COPY_PREFIX: &str = "Uninstall-";
 /// 名稱含有底線，App ID 只有英數字，所以不會與某個程式的解除安裝資料夾同名。
 pub const TRASH_DIR_NAME: &str = "_trash";
 
+/// 無訊息模式的記錄檔所在的資料夾，在 `data_dir` 底下（ADR-0019 第 9 節）。
+/// 名稱含有底線的理由和 [`TRASH_DIR_NAME`] 相同。
+pub const LOGS_DIR_NAME: &str = "_logs";
+
 /// 升級時備份暫存資料夾的開頭（ADR-0013 第 3 點）：`<安裝目錄>\.dew-<run>\`。
 /// 就是 `.` + 小寫的 [`PRODUCT_NAME`] + `-`（常數沒辦法在編譯時轉小寫，測試確認兩個一致）。
 pub const BACKUP_PREFIX: &str = ".dew-";

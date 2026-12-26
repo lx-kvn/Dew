@@ -5,6 +5,7 @@
 //! 因此這裡自行設定擁有者和 DACL，不依賴上層資料夾的設定。
 //!
 //! 解除安裝程式改名搬走時使用的暫存資料夾也用相同的方式處理（任務單 097，[`create_trash`]）。
+//! 無訊息模式的記錄檔資料夾也是如此（任務單 155，[`create_logs`]）。
 
 use std::fs;
 use std::io;
@@ -34,7 +35,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR};
 use crate::env::{Env, Scope};
 use crate::journal::RegRoot;
 use crate::ops::remove::to_io;
-use crate::product::TRASH_DIR_NAME;
+use crate::product::{LOGS_DIR_NAME, TRASH_DIR_NAME};
 use crate::roots;
 
 /// 擁有者是 Administrators，不繼承上層。SYSTEM 和 Administrators 有完整權限，Users 只能讀取和執行。
@@ -68,12 +69,25 @@ pub fn create(env: &Env, app_id: &str) -> io::Result<()> {
 /// 搬不完時，這個資料夾裡的檔案會搬回受保護的解除安裝資料夾，之後以系統管理員權限執行。
 /// 一般權限的程式寫得進這個資料夾的話，可以先把檔案掉包。
 pub fn create_trash(env: &Env) -> io::Result<()> {
+    create_in_data_dir(env, TRASH_DIR_NAME)
+}
+
+/// 開啟 `<data_dir>\_logs` 裡的記錄檔之前呼叫。做法和 [`create_trash`] 相同。
+///
+/// 記錄檔由有系統管理員權限的行程寫入。一般權限的程式寫得進這個資料夾的話，
+/// 可以先在記錄檔的位置放置連結。
+pub fn create_logs(env: &Env) -> io::Result<()> {
+    create_in_data_dir(env, LOGS_DIR_NAME)
+}
+
+/// 建立 `data_dir` 底下名稱是 `name` 的資料夾並設定權限。
+fn create_in_data_dir(env: &Env, name: &str) -> io::Result<()> {
     if !applies(env) {
         return Ok(());
     }
     enable_privileges();
     let sd = Descriptor::parse(SDDL)?;
-    create_with(&env.data_dir, &env.data_dir.join(TRASH_DIR_NAME), &sd)
+    create_with(&env.data_dir, &env.data_dir.join(name), &sd)
 }
 
 /// 目前的行程是否已經有系統管理員權限（權杖已經提升）。查不到時回傳 `false`。
@@ -528,6 +542,7 @@ mod tests {
             create(env, APP).unwrap();
             secure_existing(env, APP).unwrap();
             create_trash(env).unwrap();
+            create_logs(env).unwrap();
             assert!(!env.data_dir.exists());
         }
     }
@@ -597,6 +612,20 @@ mod tests {
         create_with(&data, &trash, &sd).unwrap();
         assert!(!read_dacl(&trash).contains(";WD)"));
         assert_applied(&trash, &sd);
+    }
+
+    #[test]
+    fn 記錄檔資料夾原本寬鬆_重新設定() {
+        let t = TestEnv::new();
+        let data = t.root.join("Cache");
+        let logs = data.join(LOGS_DIR_NAME);
+        loose_dir(&data);
+        loose_dir(&logs);
+        assert!(read_dacl(&logs).contains(";WD)"));
+        let sd = user_descriptor();
+        create_with(&data, &logs, &sd).unwrap();
+        assert!(!read_dacl(&logs).contains(";WD)"));
+        assert_applied(&logs, &sd);
     }
 
     #[test]
