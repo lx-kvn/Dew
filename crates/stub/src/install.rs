@@ -73,7 +73,9 @@ mod state;
 use place::{Place, PlaceError};
 
 pub use desktop::DesktopShortcut;
-pub use scope::{BlockedWhy, FixedWhy, ScopeCheck, ScopeDecision, check_scopes};
+pub use scope::{
+    BlockedWhy, FixedWhy, ScopeCheck, ScopeDecision, check_machine_only, check_scopes,
+};
 
 #[cfg(test)]
 pub(crate) mod tests;

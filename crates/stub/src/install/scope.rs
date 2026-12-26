@@ -87,6 +87,30 @@ pub fn check_scopes(user: &Env, machine: &Env, exe: &Path) -> Result<ScopeCheck,
     })
 }
 
+/// 帳號是 `SYSTEM` 時使用。只檢查所有使用者範圍，並當成目前使用者範圍沒有安裝過。
+///
+/// `SYSTEM` 的使用者資料夾位於 Windows 資料夾底下，允許的根會拒絕目前使用者範圍，
+/// 而且這個帳號本來就不能安裝給目前使用者。和 [`check`] 一樣沒有任何副作用。
+///
+/// `machine` 必須是整台電腦範圍的環境，否則視為呼叫者的程式錯誤。
+pub fn check_machine_only(
+    machine: &Env,
+    exe: &Path,
+) -> Result<(Check, ScopeDecision), InstallError> {
+    assert!(
+        machine.scope == Scope::AllUsers,
+        "check_machine_only 的環境範圍不對"
+    );
+    let machine_check = check(machine, exe)?;
+    let decision = decide(
+        machine_check.manifest.scope_default,
+        machine_check.manifest.scope_locked,
+        false,
+        occupied(&machine_check),
+    );
+    Ok((machine_check, decision))
+}
+
 /// 這個範圍是否要當成已經安裝過：裝好的、上次沒裝完的、上次沒拆完的都算（ADR-0015 第 5 節）。
 fn occupied(c: &Check) -> bool {
     c.installed.is_some() || c.previous_unfinished || c.uninstall_unfinished

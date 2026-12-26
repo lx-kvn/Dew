@@ -20,8 +20,8 @@ use crate::end_apps;
 use crate::env::Env;
 use crate::install::place::PlaceError;
 use crate::install::{
-    self, BlockedWhy, Check, FixedWhy, InstallError, InstallReport, Kind, ScopeCheck,
-    ScopeDecision, check_scopes,
+    self, BlockedWhy, Check, FixedWhy, InstallError, InstallReport, Kind, ScopeDecision,
+    check_machine_only, check_scopes,
 };
 use crate::journal::RegRoot;
 use crate::ops::files::path_key;
@@ -49,10 +49,19 @@ pub fn run(req: &Request) -> Code {
     let app_id = payload.manifest().app_id.clone();
     drop(payload);
 
-    match check_scopes(req.user, req.machine, req.exe) {
-        Ok(scopes) => proceed(req, &app_id, &scopes),
+    // `SYSTEM` 的使用者資料夾位於 Windows 資料夾底下，檢查目前使用者範圍一定失敗，
+    // 所以這個帳號只檢查所有使用者範圍。
+    let checked = if req.local_system {
+        check_machine_only(req.machine, req.exe)
+            .map(|(machine, decision)| (None, machine, decision))
+    } else {
+        check_scopes(req.user, req.machine, req.exe)
+            .map(|scopes| (Some(scopes.user), scopes.machine, scopes.decision))
+    };
+    match checked {
+        Ok((user, machine, decision)) => proceed(req, &app_id, user.as_ref(), &machine, decision),
         Err(e) => {
-            let mut log = Log::open(req.user, &app_id, Job::Install);
+            let mut log = Log::open(early_log_env(req), &app_id, Job::Install);
             log_error(&e, &mut log);
             // 這時的檢查使用預設位置，所以和 `/dir` 無關。
             let code = code_of(&e, false);
@@ -62,23 +71,55 @@ pub fn run(req: &Request) -> Code {
     }
 }
 
-/// 兩種範圍檢查完之後的步驟：決定範圍、檢查權限和帳號，然後安裝。
-fn proceed(req: &Request, app_id: &str, scopes: &ScopeCheck) -> Code {
-    let scope = match choose_scope(scopes.decision, req.args.scope) {
+/// 開始安裝之前就結束時，記錄檔使用的環境。`SYSTEM` 一律使用所有使用者範圍，
+/// 這個帳號有系統管理員權限，所以可以寫入。
+fn early_log_env<'a>(req: &Request<'a>) -> &'a Env {
+    if req.local_system {
+        req.machine
+    } else {
+        req.user
+    }
+}
+
+/// 範圍檢查完之後的步驟：決定範圍、檢查權限和帳號，然後安裝。
+///
+/// 帳號是 `SYSTEM` 時沒有檢查目前使用者範圍，`user` 是 `None`。
+fn proceed(
+    req: &Request,
+    app_id: &str,
+    user: Option<&Check>,
+    machine: &Check,
+    decision: ScopeDecision,
+) -> Code {
+    let scope = match choose_scope(decision, req.args.scope) {
         Ok(scope) => scope,
         Err(code) => {
-            let mut log = Log::open(req.user, app_id, Job::Install);
-            log.line(&scope_reason(scopes.decision));
+            let mut log = Log::open(early_log_env(req), app_id, Job::Install);
+            log.line(&scope_reason(decision));
             log.finish(code);
             return code;
         }
     };
-    let env = match scope {
-        InstallScope::User => req.user,
-        InstallScope::Machine => req.machine,
+    let choosable = matches!(decision, ScopeDecision::Choosable { .. });
+    let selected = match scope {
+        InstallScope::User => user.map(|check| (req.user, check)),
+        InstallScope::Machine => Some((req.machine, machine)),
     };
-    let check = scopes.check_for(scope);
-    let choosable = matches!(scopes.decision, ScopeDecision::Choosable { .. });
+    // 只有 `SYSTEM` 沒有目前使用者範圍的檢查結果。沒有檢查結果就不知道安裝資料夾，
+    // 所以記錄檔不寫 `Folder:`。
+    let Some((env, check)) = selected else {
+        let reason = if choosable {
+            "The SYSTEM account cannot install for the current user. Use /allusers."
+        } else {
+            "The SYSTEM account cannot install for the current user."
+        };
+        let code = Code::WrongScope;
+        let mut log = Log::open(early_log_env(req), app_id, Job::Install);
+        log.line(scope_line(scope));
+        log.line(reason);
+        log.finish(code);
+        return code;
+    };
 
     let stopped = if check.kind == Kind::Unrecognized {
         Some((
@@ -92,18 +133,11 @@ fn proceed(req: &Request, app_id: &str, scopes: &ScopeCheck) -> Code {
             "Administrator rights are required. Run the installer as administrator."
         };
         Some((reason, Code::NeedsAdmin))
-    } else if scope == InstallScope::User && req.local_system {
-        let reason = if choosable {
-            "The SYSTEM account cannot install for the current user. Use /allusers."
-        } else {
-            "The SYSTEM account cannot install for the current user."
-        };
-        Some((reason, Code::WrongScope))
     } else {
         None
     };
     if let Some((reason, code)) = stopped {
-        let mut log = Log::open(req.user, app_id, Job::Install);
+        let mut log = Log::open(early_log_env(req), app_id, Job::Install);
         log_target(scope, check, req.args, &mut log);
         log.line(reason);
         log.finish(code);
@@ -186,11 +220,15 @@ fn chosen_dir<'a>(check: &Check, args: &'a Silent) -> Option<&'a Path> {
         .filter(|asked| path_key(asked) != path_key(&check.install_dir))
 }
 
-fn log_target(scope: InstallScope, check: &Check, args: &Silent, log: &mut Log) {
-    log.line(match scope {
+fn scope_line(scope: InstallScope) -> &'static str {
+    match scope {
         InstallScope::User => "Scope: current user",
         InstallScope::Machine => "Scope: all users",
-    });
+    }
+}
+
+fn log_target(scope: InstallScope, check: &Check, args: &Silent, log: &mut Log) {
+    log.line(scope_line(scope));
     let dir = chosen_dir(check, args).unwrap_or(&check.install_dir);
     log.line(&format!("Folder: {}", dir.display()));
 }
@@ -404,9 +442,11 @@ mod tests {
     use std::path::PathBuf;
 
     use payload::PayloadError;
+    use windows::Win32::UI::Shell::FOLDERID_Windows;
 
     use super::*;
     use crate::busy::BusyApp;
+    use crate::env::known_folder;
     use crate::env::testing::{TestEnv, fake_exe, hkcu_key_exists, manifest_for, write_installer};
     use crate::pending::PendingError;
     use crate::product::LOGS_DIR_NAME;
@@ -629,7 +669,9 @@ mod tests {
                 local_system: false,
             },
             APP,
-            &scopes,
+            Some(&scopes.user),
+            &scopes.machine,
+            scopes.decision,
         );
 
         assert_eq!(code, Code::NeedsAdmin);
@@ -660,9 +702,12 @@ mod tests {
         let t = TestEnv::new();
         assert_eq!(run_as_system(&t, InstallScope::User), Code::WrongScope);
         assert_nothing_installed(&t);
-        let log = log_of(&t.env);
+        let log = log_of(&t.env_all_users);
         assert!(log.contains("The SYSTEM account"), "{log}");
         assert!(log.contains("/allusers"), "{log}");
+        assert!(log.contains("Scope: current user"), "{log}");
+        assert!(!log.contains("Folder:"), "{log}");
+        assert!(!t.env.data_dir.exists());
     }
 
     #[test]
@@ -678,5 +723,160 @@ mod tests {
         assert!(app.is_file());
         assert!(log_of(&t.env_all_users).contains("Scope: all users"));
         assert!(!t.env.data_dir.exists());
+    }
+
+    /// 在測試資料夾寫一個指定範圍設定和版本的安裝檔。
+    fn installer_with(t: &TestEnv, default: InstallScope, locked: bool, version: &str) -> PathBuf {
+        let content: &[u8] = b"MZ fake app";
+        let mut manifest = manifest_for(&[("app.exe", content)]);
+        manifest.scope_default = default;
+        manifest.scope_locked = locked;
+        manifest.app_version = version.into();
+        let exe = t.root.join("setup.exe");
+        write_installer(
+            &exe,
+            &fake_exe(),
+            &manifest,
+            &[content],
+            payload::Codec::None,
+        );
+        exe
+    }
+
+    fn run_with(
+        user: &Env,
+        t: &TestEnv,
+        exe: &Path,
+        scope: Option<InstallScope>,
+        system: bool,
+    ) -> Code {
+        let args = Silent {
+            scope,
+            ..args(InstallScope::User)
+        };
+        run(&Request {
+            user,
+            machine: &t.env_all_users,
+            exe,
+            args: &args,
+            elevated: true,
+            local_system: system,
+        })
+    }
+
+    #[test]
+    fn system_帳號的每一種情況() {
+        use InstallScope::{Machine, User};
+        // (已安裝到所有使用者, 預設範圍, 鎖定, 參數, 代碼)
+        for (installed, default, locked, asked, expected) in [
+            (false, User, false, None, Code::WrongScope),
+            (false, User, false, Some(Machine), Code::Done),
+            (false, User, true, Some(Machine), Code::WrongScope),
+            (false, Machine, false, None, Code::Done),
+            (false, Machine, false, Some(User), Code::WrongScope),
+            (true, User, false, None, Code::Done),
+            (true, User, true, None, Code::WrongScope),
+        ] {
+            let row = format!("{installed} {default:?} {locked} {asked:?}");
+            let t = TestEnv::new();
+            if installed {
+                let exe = installer_with(&t, User, false, "1.2.3");
+                let code = run_with(&t.env, &t, &exe, Some(Machine), true);
+                assert_eq!(code, Code::Done, "{row}");
+            }
+            let exe = installer_with(&t, default, locked, "1.2.4");
+
+            let code = run_with(&t.env, &t, &exe, asked, true);
+
+            let log = log_of(&t.env_all_users);
+            assert_eq!(code, expected, "{row}\n{log}");
+            let last = format!("Exit code: {}", expected.value());
+            assert!(log.trim_end().ends_with(&last), "{row}\n{log}");
+            assert!(!t.env.data_dir.exists(), "{row}");
+            assert!(!t.env.programs_dir.exists(), "{row}");
+            if installed && expected == Code::Done {
+                assert!(
+                    log.contains("Updating from 1.2.3 to 1.2.4."),
+                    "{row}\n{log}"
+                );
+            }
+            if !installed {
+                let app = t.env_all_users.programs_dir.join("TestApp").join("app.exe");
+                assert_eq!(app.is_file(), expected == Code::Done, "{row}");
+            }
+        }
+    }
+
+    /// 重現 `SYSTEM` 的使用者資料夾：傳回 Windows 資料夾底下不存在的子資料夾，以及把它
+    /// 當成安裝位置上層的目前使用者環境。這些測試只讀取這個路徑。資料夾仍然放在暫存
+    /// 資料夾，所以記錄檔不會寫進 Windows 資料夾。
+    fn user_under_windows(t: &TestEnv) -> (PathBuf, Env) {
+        let windows = known_folder(&FOLDERID_Windows).unwrap();
+        let dir = windows.join(t.root.file_name().unwrap());
+        assert!(!dir.exists());
+        let user = Env {
+            programs_dir: dir.clone(),
+            ..t.env.clone()
+        };
+        (dir, user)
+    }
+
+    #[test]
+    fn system_帳號的使用者資料夾在_windows_底下仍然可以安裝給所有使用者() {
+        let t = TestEnv::new();
+        let exe = installer(&t);
+        let (dir, user) = user_under_windows(&t);
+
+        let code = run_with(&user, &t, &exe, None, true);
+        assert_eq!(code, Code::WrongScope, "{}", log_of(&t.env_all_users));
+        let code = run_with(&user, &t, &exe, Some(InstallScope::Machine), true);
+        assert_eq!(code, Code::Done, "{}", log_of(&t.env_all_users));
+
+        assert!(!t.env.data_dir.exists());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn 同樣的環境不是_system_帳號時仍然失敗() {
+        let t = TestEnv::new();
+        let exe = installer(&t);
+        let (dir, user) = user_under_windows(&t);
+
+        for asked in [None, Some(InstallScope::Machine)] {
+            let code = run_with(&user, &t, &exe, asked, false);
+            assert_eq!(code, Code::Failed, "{asked:?}");
+        }
+
+        assert!(log_of(&t.env).contains("The folder is not allowed."));
+        assert_nothing_installed(&t);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn system_帳號檢查失敗時記錄檔在所有使用者範圍() {
+        let t = TestEnv::new();
+        let exe = installer(&t);
+        let (dir, _) = user_under_windows(&t);
+        let machine = Env {
+            programs_dir: dir.clone(),
+            ..t.env_all_users.clone()
+        };
+        let args = args(InstallScope::Machine);
+
+        let code = run(&Request {
+            user: &t.env,
+            machine: &machine,
+            exe: &exe,
+            args: &args,
+            elevated: true,
+            local_system: true,
+        });
+
+        assert_eq!(code, Code::Failed);
+        let log = log_of(&t.env_all_users);
+        assert!(log.contains("The folder is not allowed."), "{log}");
+        assert!(log.trim_end().ends_with("Exit code: 1"), "{log}");
+        assert!(!t.env.data_dir.exists());
+        assert!(!dir.exists());
     }
 }

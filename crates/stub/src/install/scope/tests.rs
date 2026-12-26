@@ -231,6 +231,55 @@ fn 兩種都沒裝過_鎖定() {
     );
 }
 
+fn machine_only(s: &Setup) -> (Check, ScopeDecision) {
+    check_machine_only(&s.t.env_all_users, &s.exe).unwrap()
+}
+
+#[test]
+fn check_machine_only_沒有安裝() {
+    let s = Setup::new();
+    write_scoped(&s, User, false);
+    let before = look(&s);
+    let (c, decision) = machine_only(&s);
+    assert_eq!(decision, ScopeDecision::Choosable { initial: User });
+    assert!(matches!(c.kind, Kind::Fresh));
+    assert_eq!(look(&s), before);
+
+    // 目前使用者範圍裝過也當成沒有安裝。
+    install_in(&s, User);
+    let (_, decision) = machine_only(&s);
+    assert_eq!(decision, ScopeDecision::Choosable { initial: User });
+}
+
+#[test]
+fn check_machine_only_已經安裝() {
+    let s = Setup::new();
+    write_scoped(&s, User, false);
+    install_in(&s, Machine);
+    let (c, decision) = machine_only(&s);
+    assert_eq!(
+        decision,
+        ScopeDecision::Fixed {
+            scope: Machine,
+            why: FixedWhy::InstalledBefore
+        }
+    );
+    assert!(matches!(c.kind, Kind::Reinstall));
+}
+
+#[test]
+fn check_machine_only_鎖定目前使用者而且已經安裝到所有使用者() {
+    let s = Setup::new();
+    write_scoped(&s, User, false);
+    install_in(&s, Machine);
+    write_scoped(&s, User, true);
+    let (_, decision) = machine_only(&s);
+    assert_eq!(
+        decision,
+        ScopeDecision::Blocked(BlockedWhy::LockedToOther { installed: Machine })
+    );
+}
+
 #[test]
 fn 裝在目前使用者_沿用() {
     let s = Setup::new();
