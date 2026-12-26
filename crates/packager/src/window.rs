@@ -748,6 +748,9 @@ fn do_action(hwnd: HWND, hit: Hit) {
             with_app(|a| a.toggle_round());
             request_preview(hwnd);
         }
+        Hit::Desktop => {
+            with_app(|a| a.toggle_desktop());
+        }
         Hit::ScopeMachine => {
             with_app(|a| a.toggle_scope_machine());
         }

@@ -30,7 +30,7 @@ use crate::welcome::{self, RecentItem, Welcome};
 pub const W: f32 = 560.0;
 pub const H: f32 = 460.0;
 /// 填資料頁展開「進階」時多出來的高度。
-pub const ADV_EXTRA: f32 = 272.0;
+pub const ADV_EXTRA: f32 = 308.0;
 
 /// Tab 會走過的東西：系統的輸入框（第幾個），或自己畫的按鈕、開關、下拉。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,6 +67,8 @@ pub enum Hit {
     Advanced,
     /// 「加入 PATH 的執行檔」下拉（在「進階」裡）
     PathExe,
+    /// 「建立桌面捷徑」開關（在「進階」裡）
+    Desktop,
     /// 「供此電腦的所有使用者使用」開關（在「進階」裡）
     ScopeMachine,
     /// 「允許在安裝時變更安裝範圍」開關（在「進階」裡）
@@ -86,7 +88,7 @@ impl Hit {
     pub fn is_switch(self) -> bool {
         matches!(
             self,
-            Self::Round | Self::ScopeMachine | Self::ScopeChangeable
+            Self::Round | Self::Desktop | Self::ScopeMachine | Self::ScopeChangeable
         )
     }
 }
@@ -258,14 +260,19 @@ pub fn path_hint_rect() -> D2D_RECT_F {
     rect(FIELD_X, 556.0, FIELD_R, 588.0)
 }
 
+/// 「建立桌面捷徑」開關那一整列（點哪裡都算）。
+pub fn desktop_row() -> D2D_RECT_F {
+    rect(FIELD_X, 600.0, FIELD_R, 624.0)
+}
+
 /// 「供此電腦的所有使用者使用」開關那一整列（點哪裡都算）。
 pub fn scope_machine_row() -> D2D_RECT_F {
-    rect(FIELD_X, 600.0, FIELD_R, 624.0)
+    rect(FIELD_X, 636.0, FIELD_R, 660.0)
 }
 
 /// 「允許在安裝時變更安裝範圍」開關那一整列（點哪裡都算）。
 pub fn scope_changeable_row() -> D2D_RECT_F {
-    rect(FIELD_X, 636.0, FIELD_R, 660.0)
+    rect(FIELD_X, 672.0, FIELD_R, 696.0)
 }
 
 /// 從開關那一列的最左邊取出寬 40 的軌道。
@@ -273,7 +280,7 @@ fn switch_track_in(row: D2D_RECT_F) -> D2D_RECT_F {
     rect(row.left, row.top, row.left + 40.0, row.top + 24.0)
 }
 
-/// 填資料頁的內容高度：收起「進階」時 480，展開時 752。
+/// 填資料頁的內容高度：收起「進階」時 480，展開時 788。
 pub fn form_height(open: bool) -> f32 {
     H + form_dy(open)
 }
@@ -521,6 +528,7 @@ fn layout_with(
             ];
             if adv_open {
                 v.push((Hit::PathExe, path_box()));
+                v.push((Hit::Desktop, desktop_row()));
                 v.push((Hit::ScopeMachine, scope_machine_row()));
                 v.push((Hit::ScopeChangeable, scope_changeable_row()));
             }
@@ -690,6 +698,8 @@ pub struct App {
     lift_hit: Option<Hit>,
     /// 「套用圓角」開關的圓鈕位置（0～1）
     knob: Spring,
+    /// 「建立桌面捷徑」開關的圓鈕位置（0～1）
+    knob_desktop: Spring,
     /// 「供此電腦的所有使用者使用」開關的圓鈕位置（0～1）
     knob_machine: Spring,
     /// 「允許在安裝時變更安裝範圍」開關的圓鈕位置（0～1）
@@ -751,7 +761,7 @@ struct DropdownDraw<'a> {
     alpha: f32,
 }
 
-/// 畫一個開關需要的東西。三個開關共用 [`App::draw_switch`]。
+/// 畫一個開關需要的東西。四個開關共用 [`App::draw_switch`]。
 struct SwitchDraw {
     /// 軌道的位置（寬 40、高 24）
     track: D2D_RECT_F,
@@ -794,6 +804,7 @@ impl App {
             lift: Spring::new(0.0, 0.15, 1.0),
             lift_hit: None,
             knob: Spring::new(0.0, 0.25, 1.0),
+            knob_desktop: Spring::new(0.0, 0.25, 1.0),
             knob_machine: Spring::new(0.0, 0.25, 1.0),
             knob_changeable: Spring::new(1.0, 0.25, 1.0),
             last_tick: None,
@@ -884,6 +895,7 @@ impl App {
                 if self.adv_open {
                     v.extend(btns(&[
                         Hit::PathExe,
+                        Hit::Desktop,
                         Hit::ScopeMachine,
                         Hit::ScopeChangeable,
                     ]));
@@ -1065,7 +1077,7 @@ impl App {
     }
 
     /// 按住開關（而且還在開關上）時圓鈕拉長，移開或放開就縮回去。
-    /// 三個開關共用同一個 `lift`，因為同一時間只能按住一個。
+    /// 四個開關共用同一個 `lift`，因為同一時間只能按住一個。
     fn sync_lift(&mut self) {
         let want = if self.pressed == self.hover && self.pressed.is_some_and(Hit::is_switch) {
             1.0
@@ -1117,12 +1129,15 @@ impl App {
                     c.conflict_folder_name
                         .as_deref()
                         .is_some_and(|name| !name.trim().is_empty())
+                        || c.desktop_shortcut
                         || c.scope_default == InstallScope::Machine
                         || c.scope_locked
                         || c.path_exe.is_some()
                 });
                 let on = if form.round_icon { 1.0 } else { 0.0 };
                 self.knob = Spring::new(on, 0.25, 1.0);
+                let desktop = if form.desktop_shortcut() { 1.0 } else { 0.0 };
+                self.knob_desktop = Spring::new(desktop, 0.25, 1.0);
                 let machine = if form.scope_default() == InstallScope::Machine {
                     1.0
                 } else {
@@ -1305,6 +1320,17 @@ impl App {
         }
     }
 
+    /// 「建立桌面捷徑」開關按下去（或鍵盤按空白鍵）：切換是否建立，圓鈕開始動。
+    pub fn toggle_desktop(&mut self) {
+        let Some(f) = self.form.as_mut() else { return };
+        f.toggle_desktop_shortcut();
+        self.knob_desktop.target = if f.desktop_shortcut() { 1.0 } else { 0.0 };
+        self.kick();
+        if self.reduced {
+            self.knob_desktop.settle();
+        }
+    }
+
     /// 「供此電腦的所有使用者使用」開關按下去（或鍵盤按空白鍵）：切換預設範圍，圓鈕開始動。
     pub fn toggle_scope_machine(&mut self) {
         let Some(f) = self.form.as_mut() else { return };
@@ -1397,6 +1423,7 @@ impl App {
     /// 動畫一格，`dt` 秒。測試直接給時間。
     fn step_dt(&mut self, dt: f32, now: Instant) {
         let mut moving = self.knob.run(dt, 0.002, self.reduced);
+        moving |= self.knob_desktop.run(dt, 0.002, self.reduced);
         moving |= self.knob_machine.run(dt, 0.002, self.reduced);
         moving |= self.knob_changeable.run(dt, 0.002, self.reduced);
         moving |= self.lift.run(dt, 0.002, self.reduced);
@@ -1920,7 +1947,7 @@ impl App {
         }
     }
 
-    /// 這個開關現在圓鈕拉長多少。最近一次拉長的那一個在縮回時也有拉長量，其他兩個是 0。
+    /// 這個開關現在圓鈕拉長多少。最近一次拉長的那一個在縮回時也有拉長量，其他三個是 0。
     fn switch_stretch(&self, hit: Hit) -> f32 {
         if self.lift_hit == Some(hit) {
             self.lift.x
@@ -1929,7 +1956,7 @@ impl App {
         }
     }
 
-    /// 畫一個開關：軌道、圓鈕和鍵盤焦點框。三個開關共用。
+    /// 畫一個開關：軌道、圓鈕和鍵盤焦點框。四個開關共用。
     fn draw_switch(&self, g: &Gfx, t: &Theme, s: &SwitchDraw) {
         let rt = &g.rt;
         let brush = &g.brush;
@@ -2330,7 +2357,28 @@ impl App {
                 path_hint_rect(),
                 alpha(hint_color, adv),
             );
-            // 範圍的兩個開關，跟「備用資料夾名稱」一起淡入淡出
+            // 開關，跟「備用資料夾名稱」一起淡入淡出
+            let desktop = desktop_row();
+            self.draw_switch(
+                g,
+                &t,
+                &SwitchDraw {
+                    track: switch_track_in(desktop),
+                    on: self.knob_desktop.x,
+                    target: self.knob_desktop.target,
+                    hot: self.hover == Some(Hit::Desktop),
+                    stretch: self.switch_stretch(Hit::Desktop),
+                    focus: self.kfocus == Some(Hit::Desktop),
+                    focus_rect: desktop,
+                    alpha: adv,
+                },
+            );
+            draw_text(
+                texts::DESKTOP_SHORTCUT.get(lang),
+                &fonts.field,
+                rect(desktop.left + 50.0, desktop.top, FIELD_R, desktop.bottom),
+                alpha(t.text, adv),
+            );
             let machine_row = scope_machine_row();
             self.draw_switch(
                 g,
@@ -3035,6 +3083,7 @@ mod tests {
                 Stop::Btn(Hit::MainExe),
                 Stop::Btn(Hit::Advanced),
                 Stop::Btn(Hit::PathExe),
+                Stop::Btn(Hit::Desktop),
                 Stop::Btn(Hit::ScopeMachine),
                 Stop::Btn(Hit::ScopeChangeable),
                 Stop::Btn(Hit::Round),
@@ -3266,7 +3315,7 @@ mod tests {
     #[test]
     fn 進階_收起和展開的版面() {
         assert_eq!(form_height(false), 480.0);
-        assert_eq!(form_height(true), 752.0);
+        assert_eq!(form_height(true), 788.0);
         // 收起時底下那排往下移 20
         let closed = layout_with(Page::Form, 0, 1, false, Lang::ZhTw);
         assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 418.0, 155.0, 450.0]);
@@ -3512,12 +3561,30 @@ mod tests {
     }
 
     #[test]
+    fn 進階收起時點不到桌面捷徑開關() {
+        let app = app_with_form();
+        assert!(!app.adv_open);
+        assert!(app.layout().iter().all(|(h, _)| *h != Hit::Desktop));
+        assert!(!app.tab_stops().contains(&Stop::Btn(Hit::Desktop)));
+        let r = desktop_row();
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        assert_eq!(app.hit(cx, cy), None);
+    }
+
+    #[test]
     fn 進階展開時範圍開關在備用資料夾名稱下面() {
         let hits = layout_with(Page::Form, 0, 1, true, Lang::ZhTw);
+        let desktop = hit_rect(&hits, Hit::Desktop);
         let machine = hit_rect(&hits, Hit::ScopeMachine);
         let changeable = hit_rect(&hits, Hit::ScopeChangeable);
+        assert_eq!(desktop, desktop_row());
+        assert_eq!(desktop, rect(FIELD_X, 600.0, FIELD_R, 624.0));
         assert_eq!(machine, scope_machine_row());
+        assert_eq!(machine, rect(FIELD_X, 636.0, FIELD_R, 660.0));
         assert_eq!(changeable, scope_changeable_row());
+        assert_eq!(changeable, rect(FIELD_X, 672.0, FIELD_R, 696.0));
+        assert!(desktop.top > path_hint_rect().bottom);
+        assert!(machine.top > desktop.bottom);
         assert!(machine.top > adv_hint_rect().bottom);
         assert!(changeable.top > machine.bottom);
         assert!(make_rect(form_dy(true), Lang::ZhTw).top > scope_changeable_row().bottom + 12.0);
@@ -3537,9 +3604,10 @@ mod tests {
         };
         let advanced = pos(Hit::Advanced);
         assert_eq!(pos(Hit::PathExe), advanced + 1);
-        assert_eq!(pos(Hit::ScopeMachine), advanced + 2);
-        assert_eq!(pos(Hit::ScopeChangeable), advanced + 3);
-        assert_eq!(pos(Hit::Round), advanced + 4);
+        assert_eq!(pos(Hit::Desktop), advanced + 2);
+        assert_eq!(pos(Hit::ScopeMachine), advanced + 3);
+        assert_eq!(pos(Hit::ScopeChangeable), advanced + 4);
+        assert_eq!(pos(Hit::Round), advanced + 5);
     }
 
     #[test]
@@ -3576,6 +3644,70 @@ mod tests {
         app.toggle_scope_changeable();
         assert!(!app.form.as_ref().unwrap().scope_locked());
         assert_eq!(app.knob_changeable.target, 1.0);
+    }
+
+    #[test]
+    fn 點桌面捷徑開關會切換() {
+        let mut app = app_with_form();
+        app.adv_open = true;
+        let click = |app: &mut App, hit: Hit| {
+            let r = hit_rect(&app.layout(), hit);
+            let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            app.mouse_down(cx, cy);
+            assert_eq!(app.pressed, Some(hit));
+            assert_eq!(app.mouse_up(cx, cy), Some(hit));
+        };
+        click(&mut app, Hit::Desktop);
+        app.toggle_desktop();
+        assert!(app.form.as_ref().unwrap().desktop_shortcut());
+        assert_eq!(app.knob_desktop.target, 1.0);
+        click(&mut app, Hit::Desktop);
+        app.toggle_desktop();
+        assert!(!app.form.as_ref().unwrap().desktop_shortcut());
+        assert_eq!(app.knob_desktop.target, 0.0);
+    }
+
+    #[test]
+    fn 減少動態時桌面捷徑開關直接到位() {
+        let mut app = app_with_form();
+        app.read_reduced = || true;
+        app.toggle_desktop();
+        assert!(app.form.as_ref().unwrap().desktop_shortcut());
+        assert_eq!(app.knob_desktop.target, 1.0);
+        assert_eq!(app.knob_desktop.x, 1.0);
+        app.toggle_desktop();
+        assert!(!app.form.as_ref().unwrap().desktop_shortcut());
+        assert_eq!(app.knob_desktop.target, 0.0);
+        assert_eq!(app.knob_desktop.x, 0.0);
+    }
+
+    #[test]
+    fn 按住桌面捷徑開關時只有它拉長() {
+        let mut app = app_with_form();
+        app.adv_open = true;
+        let r = hit_rect(&app.layout(), Hit::Desktop);
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        app.mouse_move(cx, cy);
+        assert_eq!(app.hover, Some(Hit::Desktop));
+        assert_eq!(app.lift.target, 0.0, "只是滑過還不拉長");
+        app.mouse_down(cx, cy);
+        assert_eq!(app.pressed, Some(Hit::Desktop));
+        assert_eq!(app.lift.target, 1.0);
+        app.lift.settle();
+        assert_eq!(app.switch_stretch(Hit::Desktop), 1.0);
+        assert_eq!(app.switch_stretch(Hit::ScopeMachine), 0.0);
+        assert_eq!(app.switch_stretch(Hit::ScopeChangeable), 0.0);
+        assert_eq!(app.switch_stretch(Hit::Round), 0.0);
+        assert_eq!(app.mouse_up(cx, cy), Some(Hit::Desktop));
+        assert_eq!(app.lift.target, 0.0);
+        assert_eq!(
+            app.switch_stretch(Hit::Desktop),
+            1.0,
+            "放開後開始縮回，還沒跑彈簧前仍是拉長的"
+        );
+        assert_eq!(app.switch_stretch(Hit::ScopeMachine), 0.0);
+        assert_eq!(app.switch_stretch(Hit::ScopeChangeable), 0.0);
+        assert_eq!(app.switch_stretch(Hit::Round), 0.0);
     }
 
     #[test]
@@ -3679,6 +3811,50 @@ mod tests {
     }
 
     #[test]
+    fn 設定檔開桌面捷徑時一開始展開() {
+        use builder::ScanFile;
+        let scan = builder::Scan {
+            source: PathBuf::from("Nope").join("app"),
+            files: vec![ScanFile {
+                path: "App.exe".into(),
+                size: 1,
+            }],
+            total_bytes: 1,
+            exes: vec!["App.exe".into()],
+        };
+        let cfg = |desktop_shortcut: bool| builder::BuildConfig {
+            readable_id: "com.x.app".into(),
+            name: "App".into(),
+            publisher: String::new(),
+            copyright: String::new(),
+            folder_name: "App".into(),
+            conflict_folder_name: None,
+            main_exe: "App.exe".into(),
+            path_exe: None,
+            desktop_shortcut,
+            icon: IconSource::None,
+            round_icon: false,
+            scope_default: InstallScope::User,
+            scope_locked: false,
+            source: PathBuf::from("Nope").join("app"),
+        };
+        let mut app = new_app();
+        app.finish_loading(Loaded {
+            result: Ok((scan.clone(), Some((PathBuf::from("a.dew.json"), cfg(true))))),
+        });
+        assert!(app.adv_open);
+        assert_eq!(app.adv_progress(), 1.0);
+        assert_eq!(app.knob_desktop.x, 1.0);
+        app.reset();
+        app.finish_loading(Loaded {
+            result: Ok((scan, None)),
+        });
+        assert!(!app.adv_open);
+        assert_eq!(app.adv_progress(), 0.0);
+        assert_eq!(app.knob_desktop.x, 0.0);
+    }
+
+    #[test]
     fn 新的表單允許在安裝時變更範圍() {
         let app = app_with_form();
         assert!(!app.form.as_ref().unwrap().scope_locked());
@@ -3776,6 +3952,11 @@ mod tests {
                     width(&version_hint_rect()),
                 ),
                 (texts::ROUND, &fonts.field, ROUND_R - ROUND_X),
+                (
+                    texts::DESKTOP_SHORTCUT,
+                    &fonts.field,
+                    FIELD_R - FIELD_X - 50.0,
+                ),
                 (texts::SCOPE_MACHINE, &fonts.field, row(scope_machine_row())),
                 (
                     texts::SCOPE_CHANGE,
@@ -3861,6 +4042,7 @@ mod tests {
             ("提示", adv_hint_rect()),
             ("PATH 框", path_box()),
             ("PATH 提示", path_hint_rect()),
+            ("桌面捷徑", desktop_row()),
             ("所有使用者", scope_machine_row()),
             ("變更範圍", scope_changeable_row()),
         ]);

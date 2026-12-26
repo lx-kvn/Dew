@@ -187,6 +187,12 @@ ui::texts! {
         en: "Round corners",
         ja: "角丸にする",
     }
+    DESKTOP_SHORTCUT {
+        tw: "建立桌面捷徑",
+        cn: "创建桌面快捷方式",
+        en: "Create a desktop shortcut",
+        ja: "デスクトップのショートカットを作成",
+    }
     SCOPE_MACHINE {
         tw: "供此電腦的所有使用者使用",
         cn: "供此电脑的所有用户使用",

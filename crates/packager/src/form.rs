@@ -97,7 +97,7 @@ pub struct Form {
     path_exe: Option<String>,
     /// `path_exe` 是空的，或是掃描結果中的執行檔。
     path_ok: bool,
-    /// 安裝時要不要建立桌面捷徑（ADR-0020）。這張單還不顯示在畫面上。
+    /// 安裝時要不要建立桌面捷徑（ADR-0020）。
     desktop_shortcut: bool,
     pub icon: IconSource,
     pub round_icon: bool,
@@ -337,6 +337,16 @@ impl Form {
     /// 切換是否鎖定。
     pub fn toggle_scope_locked(&mut self) {
         self.scope_locked = !self.scope_locked;
+    }
+
+    /// 是否建立桌面捷徑。
+    pub fn desktop_shortcut(&self) -> bool {
+        self.desktop_shortcut
+    }
+
+    /// 切換是否建立桌面捷徑。
+    pub fn toggle_desktop_shortcut(&mut self) {
+        self.desktop_shortcut = !self.desktop_shortcut;
     }
 }
 
@@ -909,6 +919,19 @@ mod tests {
         f.toggle_scope_locked();
         assert!(!f.scope_locked());
         assert!(!f.build_config().unwrap().0.scope_locked);
+    }
+
+    #[test]
+    fn 切換桌面捷徑() {
+        let mut f = ready_form();
+        assert!(!f.desktop_shortcut());
+        assert!(!f.build_config().unwrap().0.desktop_shortcut);
+        f.toggle_desktop_shortcut();
+        assert!(f.desktop_shortcut());
+        assert!(f.build_config().unwrap().0.desktop_shortcut);
+        f.toggle_desktop_shortcut();
+        assert!(!f.desktop_shortcut());
+        assert!(!f.build_config().unwrap().0.desktop_shortcut);
     }
 
     #[test]
