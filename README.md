@@ -43,6 +43,7 @@ Dew packages a Windows app into a single setup file. To install the app, people 
 - Make installers in the Dew app or from the command line.
 - Install for the current user or for all users, and choose whether people can change this.
 - Add a command-line tool in your app to PATH.
+- Optionally create a desktop shortcut.
 - Use the icon in your app or your own PNG, with optional rounded corners.
 - Dew adds about 1.5 MB to your app. The installer has no runtime to download.
 
@@ -119,9 +120,10 @@ Apps do not update automatically. Dew and the installers it makes never connect 
 |---|---|---|
 | App files | `%LOCALAPPDATA%\Programs` | `%ProgramFiles%` |
 | Uninstaller and installation record | `%LOCALAPPDATA%\Installer Cache` | `%ProgramFiles%\Common Files\Installer Cache` |
-| Shortcut | The user's Start menu | The Start menu for all users |
+| Start menu shortcut | The user's Start menu | The Start menu for all users |
+| Desktop shortcut, if you turn it on | The user's desktop | The public desktop |
 
-The installer also adds the app to **Installed apps** in Windows Settings. If you choose a command-line tool, its folder is added to PATH. The installer does not create a desktop shortcut.
+The installer also adds the app to **Installed apps** in Windows Settings. If you choose a command-line tool, its folder is added to PATH.
 
 Uninstalling removes these items and keeps the following files:
 
