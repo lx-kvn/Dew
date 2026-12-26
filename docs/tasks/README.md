@@ -285,6 +285,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [165](m7/165-packager-dll-protection.md) | `Dew.exe` 和命令列只從 System32 載入 DLL | 否 | DeepSeek | Opus，並以假 DLL 測試 | 完成 |
 | [166](m7/166-update-check-core.md) | 檢查更新的查詢和設定 | 否 | DeepSeek | Opus 逐行審查 | 完成 |
 | [167](m7/167-update-check-ui.md) | 檢查更新的畫面 | 否 | DeepSeek | Opus 逐行審查，畫面由使用者確認 | 待做 |
+| [168](m7/168-ime-space-key.md) | 輸入法為中文模式時，空白鍵沒有作用 | 否 | DeepSeek | Opus，並在虛擬機測試 | 待做 |
 
 ## 全部單子共用的規定
 
