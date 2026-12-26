@@ -1,0 +1,325 @@
+diff --git a/crates/stub/examples/movie.rs b/crates/stub/examples/movie.rs
+new file mode 100644
+index 0000000..5860b5a
+--- /dev/null
++++ b/crates/stub/examples/movie.rs
+@@ -0,0 +1,32 @@
++//! 用法：movie <raw 檔> <圖示 PNG> <語言> <名稱> <light|dark> <fps>
++use std::io::Write;
++use stub::ui::{AppIcon, InstallKind, Lang, Mode, Screen, Shooter};
++
++fn main() {
++    let a: Vec<String> = std::env::args().skip(1).collect();
++    let lang = match a[2].as_str() {
++        "en" => Lang::En,
++        _ => Lang::ZhTw,
++    };
++    let screen = Screen {
++        mode: Mode::Install,
++        lang,
++        name: a[3].clone(),
++        version: "1.0".into(),
++        install_path: format!("C:\\Users\\x\\AppData\\Local\\Programs\\{}", a[3]),
++        icon: AppIcon::Png(std::fs::read(&a[1]).unwrap()),
++        already_installed: false,
++        kind: InstallKind::Fresh,
++        new_version: "1.0".into(),
++        conflict: None,
++        scope: None,
++        blocked: None,
++        elevated: false,
++    };
++    let s = Shooter::new(lang, 2.0).unwrap();
++    let mut f = std::io::BufWriter::new(std::fs::File::create(&a[0]).unwrap());
++    let p = s.movie(&screen, a[4] == "dark", a[5].parse().unwrap(), &mut f).unwrap();
++    f.flush().unwrap();
++    let text: String = p.iter().map(|(x, y)| format!("{x} {y}\n")).collect();
++    std::fs::write(format!("{}.txt", a[0]), text).unwrap();
++}
+diff --git a/crates/stub/src/ui/shots.rs b/crates/stub/src/ui/shots.rs
+index ef51f3c..08b8bf3 100644
+--- a/crates/stub/src/ui/shots.rs
++++ b/crates/stub/src/ui/shots.rs
+@@ -155,3 +155,92 @@ fn save_png(wic: &IWICImagingFactory, bmp: &IWICBitmap, path: &Path) -> Result<(
+     }
+     Ok(())
+ }
++
++thread_local! {
++    static CLOCK: (std::time::Instant, std::cell::Cell<f32>) =
++        (std::time::Instant::now(), std::cell::Cell::new(0.0));
++}
++
++/// 動畫用的時鐘：只在 `movie` 每畫一格時往前走，所以每次產生的內容都相同。
++pub(crate) fn fake_now() -> std::time::Instant {
++    CLOCK.with(|(base, t)| *base + std::time::Duration::from_secs_f32(t.get()))
++}
++
++/// 游標的路徑：時間、x、y。兩點之間以平滑的曲線移動。
++const PATH: [(f32, f32, f32); 8] = [
++    (0.0, 300.0, 345.0),
++    (0.5, 300.0, 345.0),
++    (1.15, 168.0, 214.0),
++    (1.45, 168.0, 214.0),
++    (2.55, 462.0, 212.0),
++    (3.0, 462.0, 212.0),
++    (3.6, 512.0, 330.0),
++    (99.0, 512.0, 330.0),
++];
++const DOWN: f32 = 1.35;
++const UP: f32 = 2.8;
++const WORK: (f32, f32) = (3.2, 5.0);
++const END: f32 = 8.0;
++
++fn cursor(t: f32) -> (f32, f32) {
++    let i = PATH.iter().rposition(|p| p.0 <= t).unwrap().min(PATH.len() - 2);
++    let (a, b) = (PATH[i], PATH[i + 1]);
++    let k = ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
++    let k = k * k * k * (k * (k * 6.0 - 15.0) + 10.0);
++    (a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k)
++}
++
++impl Shooter {
++    /// 模擬拖曳安裝，把每一格的 BGRA 像素依序寫到 `out`，傳回每一格的游標位置。
++    pub fn movie(
++        &self,
++        screen: &Screen,
++        dark: bool,
++        fps: u32,
++        out: &mut dyn std::io::Write,
++    ) -> Result<Vec<(f32, f32)>> {
++        let mut app = App::new(
++            96.0 * self.scale, self.dw.clone(), self.fonts.clone(), screen.clone(), dark, false,
++        );
++        let icons = IconSources::load(&self.wic, &screen.icon);
++        let (pw, ph) = ((W * self.scale) as u32, (H * self.scale) as u32);
++        let mut buf = vec![0u8; (pw * ph * 4) as usize];
++        let mut points = Vec::new();
++        let (mut down, mut up, mut done) = (false, false, false);
++        for i in 0..(END * fps as f32) as u32 {
++            let t = i as f32 / fps as f32;
++            CLOCK.with(|c| c.1.set(t));
++            let (x, y) = cursor(t);
++            if !down && t >= DOWN {
++                down = true;
++                assert!(app.mouse_down(x, y), "沒有按到圖示");
++            }
++            if !up && t >= UP {
++                up = true;
++                app.mouse_up(x, y, false);
++            }
++            app.mouse_move(x, y);
++            app.actions.clear();
++            if up && !done && t >= WORK.0 {
++                let p = (t - WORK.0) / (WORK.1 - WORK.0);
++                app.work_progress(p.min(1.0));
++                if p >= 1.0 {
++                    done = true;
++                    app.work_done(crate::ui::Outcome::Installed { kept: vec![], left_behind: false });
++                }
++            }
++            app.tick();
++            points.push((x, y));
++            let g = Gfx::new(&self.d2d, &self.wic, self.rt.clone(), &icons, ICON, 96.0 * self.scale)?;
++            // SAFETY: BeginDraw/EndDraw 成對；buf 的大小剛好是整張圖。
++            unsafe {
++                g.rt.BeginDraw();
++                app.draw(&g);
++                g.rt.EndDraw(None, None)?;
++                self.bmp.CopyPixels(std::ptr::null(), pw * 4, &mut buf)?;
++            }
++            out.write_all(&buf).expect("寫不出畫面");
++        }
++        Ok(points)
++    }
++}
+diff --git a/crates/stub/src/ui/view.rs b/crates/stub/src/ui/view.rs
+index cd3907e..1b52ce7 100644
+--- a/crates/stub/src/ui/view.rs
++++ b/crates/stub/src/ui/view.rs
+@@ -540,7 +540,7 @@ impl App {
+             scope_down: Spring::new(0.0, 0.15, 1.0),
+             focus: None,
+             tracking: false,
+-            last_tick: Instant::now(),
++            last_tick: crate::ui::shots::fake_now(),
+             s,
+             actions: Vec::new(),
+             quit: false,
+@@ -1131,12 +1131,12 @@ impl App {
+         let shown = self.shown_apps.iter().map(|a| a.name.clone()).collect();
+         self.actions.push(Action::EndApps { force, shown });
+         self.ending = Some(Ending {
+-            started: Instant::now(),
++            started: crate::ui::shots::fake_now(),
+             result: None,
+         });
+         let page = self.ending_info(force);
+         self.go_to(Page::Info(page));
+-        self.last_tick = Instant::now();
++        self.last_tick = crate::ui::shots::fake_now();
+     }
+ 
+     /// 處理結束程式的結果。只有 `AppsEnded` 會接著更新或解除安裝。
+@@ -1478,7 +1478,7 @@ impl App {
+     }
+ 
+     pub fn tick(&mut self) {
+-        let now = Instant::now();
++        let now = crate::ui::shots::fake_now();
+         let elapsed = (now - self.last_tick).as_secs_f32();
+         self.last_tick = now;
+         self.advance(elapsed);
+@@ -1487,7 +1487,7 @@ impl App {
+     /// 往前走 `elapsed` 秒。動畫一格最多算 1/30 秒（掉幀時不讓彈簧發散），
+     /// 但倒數是給人反悔的真實時間，用沒截過的 `elapsed` 累加。
+     fn advance(&mut self, elapsed: f32) {
+-        let now = Instant::now();
++        let now = crate::ui::shots::fake_now();
+         let dt = elapsed.min(1.0 / 30.0);
+         let instant = self.reduced;
+ 
+@@ -1592,7 +1592,7 @@ impl App {
+                                 d.bar.target = 1.0;
+                                 if d.bar.x > 0.995 || instant {
+                                     let t = *d.done_at.get_or_insert(now);
+-                                    if t.elapsed().as_millis() > 180 || instant {
++                                    if (crate::ui::shots::fake_now() - t).as_millis() > 180 || instant {
+                                         finish = Some(f.clone());
+                                     }
+                                 }
+@@ -1611,7 +1611,7 @@ impl App {
+         let ready = self
+             .ending
+             .as_ref()
+-            .is_some_and(|e| e.result.is_some() && e.started.elapsed() >= ENDING_MIN);
++            .is_some_and(|e| e.result.is_some() && (crate::ui::shots::fake_now() - e.started) >= ENDING_MIN);
+         if ready && let Some(result) = self.ending.take().and_then(|e| e.result) {
+             self.finish_ending(result);
+         }
+@@ -1659,7 +1659,7 @@ impl App {
+         {
+             d.bar.target = GRACE_BAR;
+         }
+-        self.last_tick = Instant::now();
++        self.last_tick = crate::ui::shots::fake_now();
+     }
+ 
+     pub fn work_progress(&mut self, p: f32) {
+@@ -1693,7 +1693,7 @@ impl App {
+         self.result = Some(o.clone());
+         d.done = Some(o);
+         self.focus = None;
+-        self.last_tick = Instant::now();
++        self.last_tick = crate::ui::shots::fake_now();
+     }
+ 
+     pub fn work_done(&mut self, o: Outcome) {
+@@ -1710,7 +1710,7 @@ impl App {
+             self.result = Some(Outcome::ElevationDenied);
+             self.denied = true;
+             self.go_to(Page::Drag(Drag::new(self.mode)));
+-            self.last_tick = Instant::now();
++            self.last_tick = crate::ui::shots::fake_now();
+             return;
+         }
+         self.result = Some(o.clone());
+@@ -1719,7 +1719,7 @@ impl App {
+         } else if let Page::Drag(d) = &mut self.page {
+             d.done = Some(o);
+         }
+-        self.last_tick = Instant::now();
++        self.last_tick = crate::ui::shots::fake_now();
+     }
+ 
+     /// 關閉鈕、Esc、系統的關閉（Alt+F4）都走這裡。
+@@ -1782,7 +1782,7 @@ impl App {
+             self.working = true;
+             self.push_start();
+         }
+-        self.last_tick = Instant::now();
++        self.last_tick = crate::ui::shots::fake_now();
+     }
+ 
+     /// 倒數期間按了「復原」：不開始，圖示從回收筒彈回原位，回到可以再拖的拖曳頁。
+@@ -1827,7 +1827,7 @@ impl App {
+         self.hover = Hit::None;
+         self.pressed = None;
+         self.update_scope_targets();
+-        self.last_tick = Instant::now();
++        self.last_tick = crate::ui::shots::fake_now();
+     }
+ 
+     /// 「復原」按鈕現在能不能按（倒數中、進度條已經出現）。
+@@ -1903,7 +1903,7 @@ impl App {
+         // 畫面睡著時 last_tick 是舊的，要把時間重設，避免第一格的時間太長。
+         // 正在動畫時不能重設，否則會把經過的時間吃掉，進行中的動畫和解除安裝倒數會停住。
+         if !was_animating && changed {
+-            self.last_tick = Instant::now();
++            self.last_tick = crate::ui::shots::fake_now();
+         }
+     }
+ 
+@@ -1984,7 +1984,7 @@ impl App {
+             d.path.target = 1.0;
+             d.x.v = 0.0;
+             d.y.v = 0.0;
+-            self.last_tick = Instant::now();
++            self.last_tick = crate::ui::shots::fake_now();
+             return true;
+         }
+         self.update_scope_targets();
+@@ -2001,7 +2001,7 @@ impl App {
+             return;
+         };
+         let raw = (x - d.grab.0, y - d.grab.1);
+-        let now = Instant::now();
++        let now = crate::ui::shots::fake_now();
+         d.samples.push((now, raw.0, raw.1));
+         d.samples.retain(|(t, _, _)| (now - *t).as_millis() < 80);
+         let dist = (TARGET.0 - raw.0).hypot(TARGET.1 - raw.1);
+@@ -2070,7 +2070,7 @@ impl App {
+                 d.path.target = 0.0;
+                 d.hovering = false;
+             }
+-            self.last_tick = Instant::now();
++            self.last_tick = crate::ui::shots::fake_now();
+         }
+         if let Some(v) = absorb {
+             self.start_absorb(v);
+@@ -2136,7 +2136,7 @@ impl App {
+         if let Page::Info(i) = &mut self.page {
+             let max = i.max_scroll();
+             i.scroll.target = (i.scroll.target - delta / 120.0 * LINE_H * 2.0).clamp(0.0, max);
+-            self.last_tick = Instant::now();
++            self.last_tick = crate::ui::shots::fake_now();
+         }
+     }
+ 
+@@ -2189,7 +2189,7 @@ impl App {
+             let target = if h == Hit::Target { 1.0 } else { 0.0 };
+             if d.path.target != target {
+                 d.path.target = target;
+-                self.last_tick = Instant::now();
++                self.last_tick = crate::ui::shots::fake_now();
+             }
+         }
+         self.update_scope_targets();
+@@ -3434,7 +3434,7 @@ mod grace_tests {
+     /// 讓「正在結束」的頁面看起來已經顯示了 `millis` 毫秒，再往前走一小段。
+     fn after(a: &mut App, millis: u64) {
+         a.ending.as_mut().expect("正在結束").started =
+-            Instant::now() - Duration::from_millis(millis);
++            crate::ui::shots::fake_now() - Duration::from_millis(millis);
+         run(a, 0.05);
+     }
+ 
+@@ -4525,7 +4525,7 @@ mod grace_tests {
+     #[test]
+     fn 勾選框_動畫中移動滑鼠不重設時間() {
+         let mut a = app_scope(switchable(false, "C:\\Program Files\\Haze", None));
+-        a.last_tick = Instant::now() - std::time::Duration::from_millis(50);
++        a.last_tick = crate::ui::shots::fake_now() - std::time::Duration::from_millis(50);
+         a.scope_hot.target = 1.0;
+         a.scope_hot.x = 0.0;
+         let before = a.last_tick;
