@@ -219,7 +219,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [117](m6/117-packager-texts.md) | 打包工具的文字改用翻譯表 | 否 | Sonnet | Opus＋使用者看截圖 | 完成 |
 | [118](m6/118-packager-settings.md) | 打包工具儲存語言和最近使用的設定檔 | 否 | Sonnet | Opus | 完成 |
 | [119](m6/119-welcome-window.md) | 打包工具的歡迎視窗和語言設定 | 否 | Sonnet | Opus＋使用者看實際視窗 | 完成 |
-| [120](m6/120-i18n-hand-test.md) | M6 第二項手測 | 否 | Opus | 使用者手動操作 | 進行中 |
+| [120](m6/120-i18n-hand-test.md) | M6 第二項手測 | 否 | Opus | 使用者手動操作 | 完成 |
 | [121](m6/121-japanese-font.md) | 日文文字使用 BIZ UDPGothic | 否 | Sonnet | Opus＋使用者看截圖 | 完成 |
 | [122](m6/122-break-at-punctuation.md) | 安裝畫面的說明文字優先在標點後面換行 | 否 | Sonnet | Opus＋使用者看截圖 | 完成 |
 | [123](m6/123-text-tweaks.md) | 檔案說明改用英文、更新畫面的進度往下移、縮短歡迎視窗的說明 | 否 | Sonnet | Opus＋使用者看截圖 | 完成 |
