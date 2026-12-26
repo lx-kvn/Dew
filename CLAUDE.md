@@ -97,7 +97,7 @@
 
 ## 自動檢查
 
-從第一天就開最嚴格的，有警告就算失敗。`.github/workflows/ci.yml` 已經寫好，會在 Windows 上跑同樣的檢查（測試和本機一樣拆成兩個指令，見下面），repo 在 GitHub 上是私人 repo，每次推送都會執行（只改文件時跳過）：
+從第一天就開最嚴格的，有警告就算失敗。`.github/workflows/ci.yml` 已經寫好，會在 Windows 上跑同樣的檢查（測試和本機一樣拆成兩個指令，見下面），repo 在 GitHub 上是公開的，每次推送都會執行（只改文件時跳過）：
 
 ```
 cargo fmt --check
@@ -169,6 +169,7 @@ Cargo workspace 有五個 crate。`experiments/` 不在 workspace 裡，每個�
 - 完成時，在 commit 內文寫 `Closes #編號`。推送之後 GitHub 會關閉這個 Issue。決定不做時，在 Issue 說明原因再關閉。
 - 功能完成時，同時檢查兩份 README 的「功能」「已知限制」「安裝檔會變更的項目」是否需要修改。
 - 每個里程碑規劃前和發布新版本前，用 `gh issue list` 核對 Issues、路線圖和 README 是否一致。
+- 新版本由 GitHub Actions 編譯並附上產出證明（任務單 148）。先更新版本號並寫好 `docs/releases/<版本>.md`，再推送 `v<版本>` 標籤。流程會建立草稿，草稿的檔案在虛擬機測試之後才發布。推送標籤和發布都要先取得使用者同意。已發布的檔案不可以替換，需要修正時發布新的版本。
 - Issue 會公開，不可以寫入本機路徑和個人資料。設計細節和內部的技術問題仍然寫在 ADR、任務單和路線圖。
 
 ## 文件和 commit 內文的寫法

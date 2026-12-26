@@ -245,7 +245,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [143](m6/143-version-0-1-0.md) | 版本 0.1.0 和下載用的壓縮檔 | 否 | Sonnet | Opus | 完成 |
 | [144](m6/144-readme-images.md) | README 的截圖和拖曳動畫 | 否 | Opus | 使用者看畫面 | 完成 |
 | [145](m6/145-readme.md) | 英文和繁體中文的 README | 否 | Opus | 使用者看文字 | 完成 |
-| [146](m6/146-go-public.md) | 公開前的最後檢查和發布 0.1.0 | 否 | Opus | 使用者逐項同意 | 進行中 |
+| [146](m6/146-go-public.md) | 公開前的最後檢查和發布 0.1.0 | 否 | Opus | 使用者逐項同意 | 完成 |
 | [147](m6/147-remove-local-paths.md) | 移除成品中的本機路徑 | 否 | Sonnet | Opus | 完成 |
 | [148](m6/148-release-workflow.md) | 由 GitHub Actions 編譯並發布 | 否 | Sonnet | Opus | 完成 |
 
