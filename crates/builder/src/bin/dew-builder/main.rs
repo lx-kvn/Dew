@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! dew init  <SOURCE> -o <CONFIG> [--id <ID>] [--name <NAME>] [--publisher <NAME>]
-//!           [--main <PATH>] [--path-exe <PATH>] [--desktop-shortcut] [--icon <PNG>] [--round-icon]
+//!           [--main <PATH>] [--path-exe <PATH>] [--no-desktop-shortcut] [--icon <PNG>] [--round-icon]
 //!           [--folder <NAME>] [--conflict-folder-name <NAME>] [--scope <user|machine>]
 //!           [--lock-scope]
 //! dew build <CONFIG> [--source <SOURCE>] [--version <VERSION>] [-o <EXE>] [--stub <EXE>]
@@ -168,7 +168,7 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
     let publisher_arg = take_opt(&mut a, &["--publisher"], lang)?;
     let main_arg = take_opt(&mut a, &["--main"], lang)?;
     let path_exe_arg = take_opt(&mut a, &["--path-exe"], lang)?;
-    let desktop_shortcut = take_flag(&mut a, "--desktop-shortcut");
+    let desktop_shortcut = !take_flag(&mut a, "--no-desktop-shortcut");
     let icon_arg = take_opt(&mut a, &["--icon"], lang)?;
     let folder_arg = take_opt(&mut a, &["--folder"], lang)?;
     let conflict_folder_arg = take_opt(&mut a, &["--conflict-folder-name"], lang)?;

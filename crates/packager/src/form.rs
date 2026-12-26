@@ -150,7 +150,7 @@ impl Form {
             main_ok,
             path_exe,
             path_ok,
-            desktop_shortcut: config.is_some_and(|c| c.desktop_shortcut),
+            desktop_shortcut: config.is_none_or(|c| c.desktop_shortcut),
             icon: config.map_or(IconSource::FromMainExe, |c| c.icon.clone()),
             round_icon: config.is_some_and(|c| c.round_icon),
             scope_default: config.map_or(InstallScope::User, |c| c.scope_default),
@@ -861,17 +861,27 @@ mod tests {
     }
 
     #[test]
+    fn 沒有設定檔時預設建立桌面捷徑() {
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        assert!(f.desktop_shortcut());
+        f.version = "1.0".into();
+        f.id.user_edit("com.lai.haze");
+        assert!(f.build_config().unwrap().0.desktop_shortcut);
+    }
+
+    #[test]
     fn 讀設定檔再存回保留桌面捷徑的設定() {
         let mut cfg = config("com.lai.haze");
+        let mut f = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+        f.version = "1.0".into();
+        assert!(!f.desktop_shortcut());
+        assert!(!f.build_config().unwrap().0.desktop_shortcut);
+
         cfg.desktop_shortcut = true;
         let mut f = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
         f.version = "1.0".into();
+        assert!(f.desktop_shortcut());
         assert!(f.build_config().unwrap().0.desktop_shortcut);
-
-        let mut f = Form::new(&scan(&["Haze.exe"]), None);
-        f.version = "1.0".into();
-        f.id.user_edit("com.lai.haze");
-        assert!(!f.build_config().unwrap().0.desktop_shortcut);
     }
 
     #[test]
@@ -924,14 +934,14 @@ mod tests {
     #[test]
     fn 切換桌面捷徑() {
         let mut f = ready_form();
-        assert!(!f.desktop_shortcut());
-        assert!(!f.build_config().unwrap().0.desktop_shortcut);
-        f.toggle_desktop_shortcut();
         assert!(f.desktop_shortcut());
         assert!(f.build_config().unwrap().0.desktop_shortcut);
         f.toggle_desktop_shortcut();
         assert!(!f.desktop_shortcut());
         assert!(!f.build_config().unwrap().0.desktop_shortcut);
+        f.toggle_desktop_shortcut();
+        assert!(f.desktop_shortcut());
+        assert!(f.build_config().unwrap().0.desktop_shortcut);
     }
 
     #[test]

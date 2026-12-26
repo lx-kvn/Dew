@@ -1129,7 +1129,6 @@ impl App {
                     c.conflict_folder_name
                         .as_deref()
                         .is_some_and(|name| !name.trim().is_empty())
-                        || c.desktop_shortcut
                         || c.scope_default == InstallScope::Machine
                         || c.scope_locked
                         || c.path_exe.is_some()
@@ -3659,12 +3658,12 @@ mod tests {
         };
         click(&mut app, Hit::Desktop);
         app.toggle_desktop();
-        assert!(app.form.as_ref().unwrap().desktop_shortcut());
-        assert_eq!(app.knob_desktop.target, 1.0);
-        click(&mut app, Hit::Desktop);
-        app.toggle_desktop();
         assert!(!app.form.as_ref().unwrap().desktop_shortcut());
         assert_eq!(app.knob_desktop.target, 0.0);
+        click(&mut app, Hit::Desktop);
+        app.toggle_desktop();
+        assert!(app.form.as_ref().unwrap().desktop_shortcut());
+        assert_eq!(app.knob_desktop.target, 1.0);
     }
 
     #[test]
@@ -3672,13 +3671,13 @@ mod tests {
         let mut app = app_with_form();
         app.read_reduced = || true;
         app.toggle_desktop();
-        assert!(app.form.as_ref().unwrap().desktop_shortcut());
-        assert_eq!(app.knob_desktop.target, 1.0);
-        assert_eq!(app.knob_desktop.x, 1.0);
-        app.toggle_desktop();
         assert!(!app.form.as_ref().unwrap().desktop_shortcut());
         assert_eq!(app.knob_desktop.target, 0.0);
         assert_eq!(app.knob_desktop.x, 0.0);
+        app.toggle_desktop();
+        assert!(app.form.as_ref().unwrap().desktop_shortcut());
+        assert_eq!(app.knob_desktop.target, 1.0);
+        assert_eq!(app.knob_desktop.x, 1.0);
     }
 
     #[test]
@@ -3811,7 +3810,7 @@ mod tests {
     }
 
     #[test]
-    fn 設定檔開桌面捷徑時一開始展開() {
+    fn 設定檔開桌面捷徑時進階仍收起_開關位置照設定() {
         use builder::ScanFile;
         let scan = builder::Scan {
             source: PathBuf::from("Nope").join("app"),
@@ -3842,16 +3841,26 @@ mod tests {
         app.finish_loading(Loaded {
             result: Ok((scan.clone(), Some((PathBuf::from("a.dew.json"), cfg(true))))),
         });
-        assert!(app.adv_open);
-        assert_eq!(app.adv_progress(), 1.0);
+        assert!(!app.adv_open);
+        assert_eq!(app.adv_progress(), 0.0);
         assert_eq!(app.knob_desktop.x, 1.0);
+        app.reset();
+        app.finish_loading(Loaded {
+            result: Ok((
+                scan.clone(),
+                Some((PathBuf::from("a.dew.json"), cfg(false))),
+            )),
+        });
+        assert!(!app.adv_open);
+        assert_eq!(app.adv_progress(), 0.0);
+        assert_eq!(app.knob_desktop.x, 0.0);
         app.reset();
         app.finish_loading(Loaded {
             result: Ok((scan, None)),
         });
         assert!(!app.adv_open);
         assert_eq!(app.adv_progress(), 0.0);
-        assert_eq!(app.knob_desktop.x, 0.0);
+        assert_eq!(app.knob_desktop.x, 1.0);
     }
 
     #[test]

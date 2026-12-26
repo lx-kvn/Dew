@@ -356,10 +356,10 @@ ui::texts! {
         ja: "この実行ファイルがあるフォルダーを PATH に追加。ソースフォルダーからの相対パスで指定",
     }
     H_DESKTOP {
-        tw: "安裝時建立桌面捷徑",
-        cn: "安装时创建桌面快捷方式",
-        en: "Create a desktop shortcut during installation",
-        ja: "インストール時にデスクトップのショートカットを作成",
+        tw: "安裝時不建立桌面捷徑",
+        cn: "安装时不创建桌面快捷方式",
+        en: "Do not create a desktop shortcut during installation",
+        ja: "インストール時にデスクトップのショートカットを作成しない",
     }
     H_ICON {
         tw: "PNG 格式的圖示。未指定時使用主程式圖示",

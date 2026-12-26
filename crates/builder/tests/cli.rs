@@ -251,7 +251,7 @@ fn help_印用法並成功() {
     let out = text(&o.stdout);
     assert!(out.contains("dew init"), "{out}");
     assert!(!out.contains("dew-builder"), "{out}");
-    assert!(out.contains("--desktop-shortcut"), "{out}");
+    assert!(out.contains("--no-desktop-shortcut"), "{out}");
 }
 
 // 這個測試假設編譯時沒有設定 `DEW_STUB`，也就是命令列沒有內嵌空殼。
@@ -794,19 +794,11 @@ fn init_沒有給_path_exe_設定檔不含這個欄位() {
 }
 
 #[test]
-fn init_desktop_shortcut_寫進設定檔和負載() {
+fn init_預設建立桌面捷徑() {
     let t = TempDir::new();
     let src = make_source(&t.0);
     let cfg = t.0.join("app.dew.json");
-    let o = cli(&[
-        &"init",
-        &src,
-        &"-o",
-        &cfg,
-        &"--id",
-        &"com.dewtest.myapp",
-        &"--desktop-shortcut",
-    ]);
+    let o = cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
     let out = text(&o.stdout);
     assert!(out.contains("桌面捷徑：開啟"), "{out}");
@@ -832,13 +824,59 @@ fn init_desktop_shortcut_寫進設定檔和負載() {
 }
 
 #[test]
-fn init_沒有給_desktop_shortcut_設定檔和輸出都不含它() {
+fn init_no_desktop_shortcut_不建立桌面捷徑() {
     let t = TempDir::new();
     let src = make_source(&t.0);
     let cfg = t.0.join("app.dew.json");
-    let o = cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+    let o = cli(&[
+        &"init",
+        &src,
+        &"-o",
+        &cfg,
+        &"--id",
+        &"com.dewtest.myapp",
+        &"--no-desktop-shortcut",
+    ]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
     assert!(!text(&o.stdout).contains("桌面捷徑"), "{}", text(&o.stdout));
     let body = fs::read_to_string(&cfg).unwrap();
     assert!(!body.contains("desktop_shortcut"), "{body}");
+    let loaded = builder::BuildConfig::load(&cfg).unwrap();
+    assert!(!loaded.desktop_shortcut);
+}
+
+#[test]
+fn init_desktop_shortcut_和其他不認得的選項相同() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let old_cfg = t.0.join("old.dew.json");
+    let bogus_cfg = t.0.join("bogus.dew.json");
+    let old = cli(&[
+        &"init",
+        &src,
+        &"-o",
+        &old_cfg,
+        &"--id",
+        &"com.dewtest.myapp",
+        &"--desktop-shortcut",
+    ]);
+    let bogus = cli(&[
+        &"init",
+        &src,
+        &"-o",
+        &bogus_cfg,
+        &"--id",
+        &"com.dewtest.myapp",
+        &"--bogus",
+    ]);
+    assert_eq!(old.status.code(), Some(2), "{}", text(&old.stderr));
+    assert_eq!(bogus.status.code(), Some(2), "{}", text(&bogus.stderr));
+    assert_eq!(text(&old.stdout), text(&bogus.stdout));
+    assert_eq!(
+        text(&old.stderr),
+        text(&bogus.stderr).replace("--bogus", "--desktop-shortcut")
+    );
+    assert!(text(&old.stderr).contains("無法辨識選項「--desktop-shortcut」"));
+    assert!(!old_cfg.exists());
+    assert!(!bogus_cfg.exists());
 }
