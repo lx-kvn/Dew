@@ -3,7 +3,7 @@
 //! 順序（ADR-0002、ADR-0007）：
 //! 1. 先收拾上次沒做完的（有未完成標記就照日誌還原）。
 //! 2. 已經裝過同一個程式就擋下來，什麼都不做。
-//! 3. 檢查安裝目錄。
+//! 3. 檢查安裝目錄。指定的資料夾另外依照 ADR-0019 第 5 節檢查每一層（見 [`check_place`]）。
 //! 4. 寫未完成標記。
 //! 5. 建安裝目錄（不存在的話）。
 //! 6. 建解除安裝資料夾（ADR-0009）。
@@ -46,14 +46,14 @@ use windows::Win32::System::Registry::{
 use windows::core::{HSTRING, PCWSTR};
 
 use crate::busy::{BusyApp, joined_names};
-use crate::env::Env;
+use crate::env::{Env, Scope};
 use crate::journal::{self, JournalWriter, Op, Run, RunBegin};
 use crate::ops::files::{self, Backups, FileInstaller, Recorded, Upgrade};
 use crate::ops::recorder::{RecordError, Recorder};
 use crate::ops::registry::{self, RegistryWriter};
 use crate::ops::shortcut::{create_shortcut, shortcut_path};
 use crate::pending::{self, Marker, PendingError};
-use crate::roots::{AllowedRoots, Reject, backup_dir_name, eq_ci, uninstall_dir};
+use crate::roots::{AllowedRoots, Reject, Rule, backup_dir_name, eq_ci, uninstall_dir};
 use crate::secure;
 use crate::undo::Report;
 // 測試用：`install/tests.rs` 透過 `super::*` 取用。
@@ -69,6 +69,8 @@ pub mod place;
 mod rewind;
 mod scope;
 mod state;
+
+use place::{Place, PlaceError};
 
 pub use scope::{BlockedWhy, FixedWhy, ScopeCheck, ScopeDecision, check_scopes};
 
@@ -126,6 +128,8 @@ pub enum InstallError {
     PreviousUninstallIncomplete(UninstallError),
     /// 安裝目錄不被允許。
     Roots(Reject),
+    /// 不能在指定的位置安裝，或建立指定位置的資料夾失敗。
+    Place(PlaceError),
     /// 安裝目錄已經存在而且不是空的（或根本不是資料夾）。
     DirNotEmpty { path: PathBuf },
     /// 某一步失敗。
@@ -170,6 +174,7 @@ impl fmt::Display for InstallError {
                 write!(f, "上次解除安裝沒做完，接著收拾也沒成功：{e}")
             }
             Self::Roots(r) => write!(f, "安裝位置不被允許：{r}"),
+            Self::Place(e) => e.fmt(f),
             Self::DirNotEmpty { path } => {
                 write!(f, "安裝資料夾不是空的或不是資料夾：{}", path.display())
             }
@@ -218,6 +223,7 @@ impl std::error::Error for InstallError {
             Self::Payload(e) => Some(e),
             Self::PendingCorrupt(e) => Some(e),
             Self::Roots(e) => Some(e),
+            Self::Place(e) => Some(e),
             Self::Step { source, .. } => Some(source.as_ref()),
             Self::RolledBack { cause, .. } | Self::RollbackIncomplete { cause, .. } => {
                 Some(cause.as_ref())
@@ -412,6 +418,8 @@ struct Ctx<'a> {
     prior: Option<&'a Prior>,
     /// 升級、重新安裝、降版時，安裝目錄不在（使用者自己刪掉），要先建立。第一次安裝一定是 `false`。
     recreate_dir: bool,
+    /// 要以 [`place::create`] 建立安裝目錄時才有（見 [`check_place`]）。
+    place: Option<Place>,
 }
 
 /// 升級開始前讀到的日誌。
@@ -507,6 +515,8 @@ impl Reporter<'_> {
 struct Made {
     /// 安裝目錄是這次建出來的（決定 `install_dir_created`）。升級時一定是 `false`，安裝資料夾被刪掉而重新建立時也是。
     created_dir: bool,
+    /// 這次在安裝目錄上面建立了幾層資料夾（決定 `parents_created`）。
+    parents: u32,
     /// 這次是升級、重新安裝或降版：值是開始前日誌裡的段數（見 [`Prior::total`]）。
     upgrade_base: Option<usize>,
 }
@@ -552,6 +562,28 @@ pub fn install_watched(
         env,
         exe,
         install_dir,
+        &Hooks::default(),
+        &mut |_| {},
+        progress,
+        cancel,
+    )
+}
+
+/// 安裝到使用者指定的資料夾（ADR-0019 第 5 節）。已經安裝時和 [`install_watched`] 相同。
+pub fn install_chosen(
+    env: &Env,
+    exe: &Path,
+    install_dir: &Path,
+    progress: &mut dyn FnMut(Progress),
+    cancel: &AtomicBool,
+) -> Result<InstallReport, InstallError> {
+    install_with(
+        env,
+        exe,
+        Dest {
+            dir: install_dir,
+            chosen: true,
+        },
         &Hooks::default(),
         &mut |_| {},
         progress,
@@ -819,15 +851,39 @@ fn in_use_targets(
     files
 }
 
-fn install_with(
+/// [`install_with`] 的安裝位置。直接傳入路徑時代表它不是使用者指定的資料夾。
+#[derive(Clone, Copy)]
+struct Dest<'a> {
+    dir: &'a Path,
+    /// `dir` 是使用者指定的資料夾。
+    chosen: bool,
+}
+
+impl<'a> From<&'a Path> for Dest<'a> {
+    fn from(dir: &'a Path) -> Self {
+        Dest { dir, chosen: false }
+    }
+}
+
+impl<'a> From<&'a PathBuf> for Dest<'a> {
+    fn from(dir: &'a PathBuf) -> Self {
+        Dest::from(dir.as_path())
+    }
+}
+
+fn install_with<'a>(
     env: &Env,
     exe: &Path,
-    install_dir: &Path,
+    dest: impl Into<Dest<'a>>,
     hooks: &Hooks,
     log: &mut dyn FnMut(&str),
     progress: &mut dyn FnMut(Progress),
     cancel: &AtomicBool,
 ) -> Result<InstallReport, InstallError> {
+    let Dest {
+        dir: install_dir,
+        chosen,
+    } = dest.into();
     // 還沒動手就取消：什麼都不做。
     if cancel.load(Ordering::Acquire) {
         return Err(InstallError::Cancelled);
@@ -962,6 +1018,15 @@ fn install_with(
         return Err(InstallError::Cancelled);
     }
 
+    // 指定的位置在寫入任何東西之前檢查（ADR-0019 第 5 節）。
+    let place = check_place(
+        env,
+        install_dir,
+        payload.manifest(),
+        chosen && prior.is_none(),
+        recreate_dir,
+    )?;
+
     // 整台電腦範圍：寫未完成標記之前，先建好只有系統管理員寫得進去的資料夾（ADR-0016）。
     // 這個呼叫不能放進 `run_steps`。`run_steps` 失敗時的回滾會讀取解除安裝資料夾裡的日誌並照著還原，
     // 而這個呼叫失敗代表資料夾可能不可信，回滾就會以系統管理員權限執行不可信的日誌。
@@ -987,6 +1052,7 @@ fn install_with(
         cancel,
         prior: prior.as_ref(),
         recreate_dir,
+        place,
     };
     let mut prog = Made {
         upgrade_base: prior.as_ref().map(|p| p.total),
@@ -1055,6 +1121,57 @@ fn install_with(
     }
 }
 
+/// 需要以 [`place::create`] 建立安裝目錄時，檢查位置並傳回結果。只讀取，不寫入任何東西。
+///
+/// - `first_chosen`：第一次安裝到指定的資料夾。另外檢查要加進 PATH 的資料夾。
+/// - `recreate`：升級時安裝目錄已經被刪除。只有所有使用者範圍、而且上層不是 `env.programs_dir`
+///   時檢查。上層不存在時不幫忙建立，和其他位置的限制相同。
+///
+/// 呼叫的人要先以 `AllowedRoots::for_run` 檢查過 `install_dir`，並確認資料夾是空的。
+fn check_place(
+    env: &Env,
+    install_dir: &Path,
+    manifest: &Manifest,
+    first_chosen: bool,
+    recreate: bool,
+) -> Result<Option<Place>, InstallError> {
+    if first_chosen {
+        let place = place::check(env, install_dir).map_err(InstallError::Place)?;
+        check_path_folder(install_dir, manifest)?;
+        return Ok(Some(place));
+    }
+    if recreate
+        && env.scope == Scope::AllUsers
+        && install_dir.parent() != Some(env.programs_dir.as_path())
+    {
+        let place = place::check(env, install_dir).map_err(InstallError::Place)?;
+        if let Some(parent) = place.missing_parent() {
+            return Err(InstallError::Place(PlaceError::ParentMissing(
+                parent.to_path_buf(),
+            )));
+        }
+        return Ok(Some(place));
+    }
+    Ok(None)
+}
+
+/// 這個 App 會加入 PATH 時，確認要加入的資料夾可以安全地放進 PATH。不提早檢查的話，
+/// 指定的資料夾名稱含有 `;` 之類的字元時，要到安裝的最後一步才發現。
+fn check_path_folder(install_dir: &Path, manifest: &Manifest) -> Result<(), InstallError> {
+    let Some(path_exe) = manifest.path_exe.as_deref() else {
+        return Ok(());
+    };
+    let exe = relative_path(install_dir, path_exe);
+    let dir: PathBuf = exe.parent().unwrap_or(install_dir).components().collect();
+    if dir.to_str().is_some_and(payload::path_dir_is_safe) {
+        return Ok(());
+    }
+    Err(InstallError::Roots(Reject {
+        rule: Rule::BadChar,
+        target: dir.display().to_string(),
+    }))
+}
+
 struct Done {
     main_exe: PathBuf,
     shortcut: PathBuf,
@@ -1073,6 +1190,7 @@ fn begin_info(ctx: &Ctx, prog: &Made) -> RunBegin {
         app_version: ctx.manifest().app_version.clone(),
         install_dir: ctx.install_dir.to_path_buf(),
         install_dir_created: prog.created_dir,
+        parents_created: prog.parents,
     }
 }
 
@@ -1214,7 +1332,16 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
 /// 規則與 `make_dirs` 建安裝目錄相同：上層是 `env.programs_dir` 時先 `create_dir_all` 它，
 /// 其他位置的上層必須已經存在。這個資料夾不記日誌，`install_dir_created` 也維持 `false`，
 /// 回滾時不刪。
+///
+/// 所有使用者範圍的自訂位置改用 [`place::create`]，建立時同時設定權限。
 fn recreate_install_dir(ctx: &mut Ctx) -> Result<(), InstallError> {
+    if let Some(place) = &ctx.place {
+        // `check_place` 已經確認上層都存在，這裡只會建立安裝資料夾。
+        let (mut parents, mut created) = (0, false);
+        place::create(ctx.env, place, &mut parents, &mut created).map_err(InstallError::Place)?;
+        ctx.say("已重新建立安裝資料夾");
+        return Ok(());
+    }
     if ctx.install_dir.parent() == Some(ctx.env.programs_dir.as_path()) {
         fs::create_dir_all(&ctx.env.programs_dir).map_err(step("建程式資料夾"))?;
     }
@@ -1229,7 +1356,25 @@ fn recreate_install_dir(ctx: &mut Ctx) -> Result<(), InstallError> {
 
 /// 全新安裝才有：建安裝資料夾和解除安裝資料夾。
 fn make_dirs(ctx: &mut Ctx, prog: &mut Made) -> Result<(), InstallError> {
-    // 建安裝目錄（只建最後一層）。
+    // 指定的資料夾：由 `place::create` 建立上層資料夾和安裝目錄。安裝目錄建立之前失敗時，
+    // `place::create` 自己刪除這次建立的上層資料夾。安裝目錄建立之後才失敗時，層數留在
+    // `prog`，由 `roll_back` 處理。安裝在建立資料夾之後、寫入日誌之前中斷時，資料夾會留下來。
+    // 再執行一次時 `place::check` 接受這些空的資料夾，但是 `parents_created` 是 0，之後解除安裝
+    // 不會刪除上層資料夾。這是可以接受的情況。
+    if let Some(place) = &ctx.place {
+        place::create(ctx.env, place, &mut prog.parents, &mut prog.created_dir)
+            .map_err(InstallError::Place)?;
+        ctx.say("安裝資料夾已準備好");
+    } else {
+        make_install_dir(ctx, prog)?;
+    }
+    ctx.stop_point("after_dir")?;
+
+    make_uninstall_dir(ctx)
+}
+
+/// 建安裝目錄（只建最後一層）。
+fn make_install_dir(ctx: &mut Ctx, prog: &mut Made) -> Result<(), InstallError> {
     // 例外：上層剛好是系統的「使用者程式」資料夾（%LOCALAPPDATA%\Programs）時，
     // 它在新電腦上可能還不存在（020 手動測試踩到），先把它建起來。它是系統資料夾，
     // 別的程式也會用，所以不記日誌、回滾也不刪；其他位置的上層照舊一定要已經存在。
@@ -1245,8 +1390,11 @@ fn make_dirs(ctx: &mut Ctx, prog: &mut Made) -> Result<(), InstallError> {
         }
         Err(e) => return Err(step("建安裝資料夾")(e)),
     }
-    ctx.stop_point("after_dir")?;
+    Ok(())
+}
 
+/// 建解除安裝資料夾。
+fn make_uninstall_dir(ctx: &mut Ctx) -> Result<(), InstallError> {
     // 解除安裝資料夾：上層是本程式自己的資料夾（create_dir_all、不記日誌），
     // `<App ID>` 這層也在日誌之前建，所以不記日誌；回滾時空了才刪。
     let udir = ctx.uninstall_dir();

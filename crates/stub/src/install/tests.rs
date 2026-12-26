@@ -952,6 +952,7 @@ fn 日誌裡有別的_run_不動() {
                 app_version: "1".into(),
                 install_dir: s.dir.clone(),
                 install_dir_created: true,
+                parents_created: 0,
             },
         )
         .unwrap();
@@ -1458,6 +1459,7 @@ fn next_run_in(s: &Setup, version: &str, dir: &Path) -> JournalWriter {
             app_version: version.into(),
             install_dir: dir.to_path_buf(),
             install_dir_created: false,
+            parents_created: 0,
         },
     )
     .unwrap()
@@ -3448,6 +3450,7 @@ fn prior_shortcuts_建立後搬走就不算() {
             app_version: "1.0".into(),
             install_dir: PathBuf::from(r"C:\x\Foo"),
             install_dir_created: false,
+            parents_created: 0,
         },
         ops,
         committed: true,
@@ -3910,4 +3913,199 @@ fn 同一個磁碟區_備份位置在安裝目錄的備份資料夾() {
     for b in backups {
         assert_eq!(b.parent().unwrap(), want);
     }
+}
+
+// ---- 指定安裝資料夾（任務單 159） ----
+
+/// 所有使用者的測試環境，安裝資料夾上面有兩層不存在的資料夾。
+fn chosen_setup() -> Setup {
+    let mut s = Setup::all_users();
+    s.dir = s.t.root.join("Chosen").join("Apps").join("Foo");
+    s
+}
+
+fn go_chosen(s: &Setup, hooks: &Hooks) -> Result<InstallReport, InstallError> {
+    let cancel = AtomicBool::new(false);
+    install_with(
+        s.env(),
+        &s.exe,
+        Dest {
+            dir: &s.dir,
+            chosen: true,
+        },
+        hooks,
+        &mut |_| {},
+        &mut |_| {},
+        &cancel,
+    )
+}
+
+fn parents_of(s: &Setup) -> u32 {
+    journal::read(&journal_path(s)).unwrap()[0]
+        .begin
+        .parents_created
+}
+
+/// 解除安裝之後，兩層上層資料夾和安裝資料夾都不存在。
+fn uninstall_removes_parents(s: &Setup) {
+    let report = uninstall::uninstall(s.env(), &journal_path(s)).unwrap();
+    assert!(report.kept_dirs.is_empty(), "{:?}", report.kept_dirs);
+    assert!(!s.t.root.join("Chosen").exists());
+    assert!(s.t.root.is_dir());
+}
+
+#[test]
+fn 指定資料夾_建立兩層_解除安裝後移除() {
+    let s = chosen_setup();
+    go_chosen(&s, &Hooks::default()).unwrap();
+    assert!(s.dir.join("app.exe").is_file());
+    assert_eq!(parents_of(&s), 2);
+    uninstall_removes_parents(&s);
+}
+
+#[test]
+fn 指定資料夾_失敗後還原_兩層都不存在() {
+    for point in ["after_dir", "after_begin", "after_files", "before_commit"] {
+        let s = chosen_setup();
+        let hooks = Hooks {
+            fail_point: Some(point),
+            ..Hooks::default()
+        };
+        match go_chosen(&s, &hooks) {
+            Err(InstallError::RolledBack { report, .. }) => assert!(report.is_clean()),
+            other => panic!("{point}：{other:?}"),
+        }
+        assert!(!s.t.root.join("Chosen").exists(), "{point}");
+        assert!(!s.udir().exists() && !s.marker(), "{point}");
+    }
+}
+
+#[test]
+fn 指定資料夾_建完資料夾就當機_下次裝得起來() {
+    let s = chosen_setup();
+    let hooks = Hooks {
+        fail_point: Some("after_dir"),
+        crash: true,
+        ..Hooks::default()
+    };
+    assert!(go_chosen(&s, &hooks).is_err());
+    assert!(s.dir.is_dir());
+    go_chosen(&s, &Hooks::default()).unwrap();
+    assert!(s.dir.join("app.exe").is_file());
+    // 這時資料夾原本就在，所以沒有記錄層數。
+    assert_eq!(parents_of(&s), 0);
+}
+
+#[test]
+fn 指定資料夾_開始日誌後當機_下次移除後重新建立() {
+    let s = chosen_setup();
+    let hooks = Hooks {
+        fail_point: Some("after_begin"),
+        crash: true,
+        ..Hooks::default()
+    };
+    assert!(go_chosen(&s, &hooks).is_err());
+    assert!(s.dir.is_dir() && s.marker());
+    let report = go_chosen(&s, &Hooks::default()).unwrap();
+    assert!(report.previous_cleanup.is_some());
+    assert_eq!(parents_of(&s), 2);
+    uninstall_removes_parents(&s);
+}
+
+#[test]
+fn 指定資料夾_更新後解除安裝_兩層仍然移除() {
+    let mut s = chosen_setup();
+    go_chosen(&s, &Hooks::default()).unwrap();
+    s.version = "2.0.0".into();
+    s.rebuild();
+    s.plain().unwrap();
+    let runs = journal::read(&journal_path(&s)).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[1].begin.parents_created, 0);
+    uninstall_removes_parents(&s);
+}
+
+#[test]
+fn 指定資料夾_上層有其他檔案_解除安裝後留下() {
+    let s = chosen_setup();
+    go_chosen(&s, &Hooks::default()).unwrap();
+    let apps = s.t.root.join("Chosen").join("Apps");
+    let other = apps.join("other.txt");
+    fs::write(&other, b"keep").unwrap();
+    let report = uninstall::uninstall(s.env(), &journal_path(&s)).unwrap();
+    assert!(report.kept_dirs.is_empty(), "{:?}", report.kept_dirs);
+    assert!(!s.dir.exists());
+    assert_eq!(fs::read(other).unwrap(), b"keep");
+}
+
+#[test]
+fn 指定資料夾_目前使用者的上層不存在_什麼都沒寫() {
+    let mut s = Setup::new();
+    s.dir = s.t.root.join("Chosen").join("Foo");
+    let before = look(&s);
+    let err = go_chosen(&s, &Hooks::default()).unwrap_err();
+    assert!(
+        matches!(&err, InstallError::Place(PlaceError::ParentMissing(p)) if *p == s.t.root.join("Chosen")),
+        "{err:?}"
+    );
+    assert_eq!(look(&s), before);
+    assert!(!s.udir().exists() && !s.marker());
+}
+
+#[test]
+fn 預設位置的安裝_日誌沒有層數() {
+    for s in [Setup::new(), Setup::all_users()] {
+        s.plain().unwrap();
+        let text = fs::read_to_string(journal_path(&s)).unwrap();
+        assert!(!text.contains("parents_created"), "{text}");
+    }
+}
+
+#[test]
+fn 指定資料夾_會加進_path_而名稱有分號_什麼都沒寫() {
+    let mut s = chosen_setup();
+    s.dir = s.t.root.join("Chosen").join("a;b");
+    let content: &[u8] = b"MZ fake app";
+    let mut manifest = manifest_for(&[("app.exe", content)]);
+    manifest.path_exe = Some("app.exe".into());
+    write_installer(
+        &s.exe,
+        &fake_exe(),
+        &manifest,
+        &[content],
+        payload::Codec::None,
+    );
+    let before = look(&s);
+    let err = go_chosen(&s, &Hooks::default()).unwrap_err();
+    assert!(
+        matches!(&err, InstallError::Roots(r) if r.rule == Rule::BadChar),
+        "{err:?}"
+    );
+    assert_eq!(look(&s), before);
+    assert!(!s.udir().exists() && !s.marker());
+}
+
+#[test]
+fn 指定資料夾_安裝資料夾被刪掉_在原位置重新建立() {
+    let s = chosen_setup();
+    go_chosen(&s, &Hooks::default()).unwrap();
+    fs::remove_dir_all(&s.dir).unwrap();
+    s.plain().unwrap();
+    assert!(s.dir.join("app.exe").is_file());
+    uninstall_removes_parents(&s);
+}
+
+#[test]
+fn 指定資料夾_上層也被刪掉_不幫忙建() {
+    let s = chosen_setup();
+    go_chosen(&s, &Hooks::default()).unwrap();
+    fs::remove_dir_all(s.t.root.join("Chosen")).unwrap();
+    let before = look(&s);
+    let err = s.plain().unwrap_err();
+    assert!(
+        matches!(err, InstallError::Place(PlaceError::ParentMissing(_))),
+        "{err:?}"
+    );
+    assert_eq!(look(&s), before);
+    assert!(!s.marker());
 }

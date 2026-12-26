@@ -276,7 +276,9 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [156](m7/156-silent-uninstall.md) | 無訊息解除安裝 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [157](m7/157-silent-install.md) | 無訊息安裝，使用預設位置 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [158](m7/158-chosen-folder-checks.md) | 檢查和建立自訂的安裝資料夾 | 是 | Sonnet | Opus 逐行審查 | 完成 |
-| [159](m7/159-chosen-folder-install.md) | 開放 `/dir` 並移除空的上層資料夾 | 是 | Sonnet | Opus 逐行審查 | 進行中 |
+| [159](m7/159-chosen-folder-install.md) | 開放 `/dir` 並移除空的上層資料夾 | 是 | Sonnet | Opus 逐行審查 | 完成 |
+| [160](m7/160-desktop-shortcut-default-on.md) | 新的設定預設建立桌面捷徑 | 否 | DeepSeek | Opus | 待做 |
+| [161](m7/161-desktop-shortcut-after-install.md) | 安裝完成之後移除或重新建立桌面捷徑 | 是 | Sonnet | Opus 逐行審查 | 待做 |
 
 ## 全部單子共用的規定
 

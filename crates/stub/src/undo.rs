@@ -16,7 +16,7 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
@@ -25,7 +25,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FILE_SHARE_WRITE, FileRenameInfo, SetFileInformationByHandle,
 };
 
-use crate::journal::{Op, Run, RunBegin};
+use crate::journal::{Op, Run, RunBegin, RunScope};
 pub use crate::ops::remove::{Outcome, Why};
 use crate::ops::remove::{delete_empty_dir, delete_file, final_path, to_io};
 use crate::ops::{desktop, path_env, registry};
@@ -281,6 +281,30 @@ pub fn remove_install_dir_if_ours(begin: &RunBegin, roots: &AllowedRoots) -> Out
         return Outcome::Refused(r);
     }
     delete_empty_dir(&begin.install_dir)
+}
+
+/// 安裝資料夾移除之後呼叫。刪除 Dew 建立而且已經清空的上層資料夾，由下往上，最多
+/// `begin.parents_created` 層。傳回沒有刪除而且不是正常情況的資料夾。
+///
+/// 路徑只由允許的根的安裝資料夾往上推算，不使用日誌裡的路徑。每一層只刪除空的資料夾。
+pub fn remove_parents_if_ours(begin: &RunBegin, roots: &AllowedRoots) -> Vec<PathBuf> {
+    if begin.scope != RunScope::Machine || !begin.install_dir_created {
+        return Vec::new();
+    }
+    let mut dir = roots.install_dir();
+    for _ in 0..begin.parents_created {
+        // 往上一層之後沒有上層資料夾，代表到了磁碟機根目錄，不處理它。
+        if !dir.pop() || dir.parent().is_none() {
+            break;
+        }
+        match delete_empty_dir(&dir) {
+            Outcome::Done | Outcome::Skipped(_) => {}
+            // 裡面還有其他內容，例如其他 App 也安裝在這裡。這是正常情況。
+            Outcome::Kept(_) => break,
+            Outcome::Refused(_) | Outcome::Failed(_) => return vec![dir],
+        }
+    }
+    Vec::new()
 }
 
 #[cfg(test)]

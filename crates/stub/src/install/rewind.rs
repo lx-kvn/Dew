@@ -11,7 +11,8 @@ use crate::journal::{self, Run, RunBegin};
 use crate::pending;
 use crate::roots::{AllowedRoots, Reject};
 use crate::undo::{
-    Mode, Outcome, Report, remove_install_dir_if_ours, remove_uninstall_dir_if_empty, undo,
+    Mode, Outcome, Report, remove_install_dir_if_ours, remove_parents_if_ours,
+    remove_uninstall_dir_if_empty, undo,
 };
 
 /// 要倒回的範圍。
@@ -91,6 +92,11 @@ pub(super) fn rewind(
                     report,
                     stop: Stop::InstallDir(dir),
                 });
+            }
+            // 安裝資料夾已經不在時，移除 Dew 建立的上層資料夾。上層資料夾沒有刪除時不讓
+            // 倒回失敗，因為 App 的內容已經清除。
+            if matches!(dir, Outcome::Done | Outcome::Skipped(_)) {
+                remove_parents_if_ours(begin, roots);
             }
             if let Err(e) = pending::remove_in(&roots.uninstall_dir()) {
                 return Err(Failed {

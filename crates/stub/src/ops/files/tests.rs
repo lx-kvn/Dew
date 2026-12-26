@@ -77,6 +77,7 @@ impl Setup {
                 app_version: "1.2.3".into(),
                 install_dir: self.dest.clone(),
                 install_dir_created: true,
+                parents_created: 0,
             },
         )
         .unwrap()

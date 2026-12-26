@@ -45,6 +45,7 @@ impl Fixture {
             app_version: "1.0".to_string(),
             install_dir: self.install_dir.clone(),
             install_dir_created: created,
+            parents_created: 0,
         }
     }
 

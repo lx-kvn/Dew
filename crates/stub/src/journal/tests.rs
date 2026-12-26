@@ -13,6 +13,7 @@ fn begin_info(dir: &Path) -> RunBegin {
         app_version: "1.0.0".into(),
         install_dir: dir.to_path_buf(),
         install_dir_created: true,
+        parents_created: 0,
     }
 }
 
@@ -638,6 +639,8 @@ fn 舊版寫的日誌照樣讀得懂() {
     assert_eq!(runs.len(), 1);
     assert!(runs[0].committed && !runs[0].aborted);
     assert_eq!(runs[0].ops.len(), 1);
+    // 沒有 `parents_created` 的日誌讀成 0。
+    assert_eq!(runs[0].begin.parents_created, 0);
 }
 
 // ---- 任務單 058：接在已經裝好的日誌後面 ----
@@ -1153,4 +1156,23 @@ fn owned_desktop_shortcut_的每一種情況() {
         owned_desktop_shortcut(&[run(vec![create("a.lnk")], true)]),
         None
     );
+}
+
+#[test]
+fn parents_created_是_0_時不寫入_其他值可以讀回() {
+    for parents_created in [0, 2] {
+        let f = fixture();
+        let begin = RunBegin {
+            parents_created,
+            ..begin_info(&f.dir)
+        };
+        let w = JournalWriter::begin(&f.path, begin).unwrap();
+        w.commit().unwrap();
+        let text = std::fs::read_to_string(&f.path).unwrap();
+        assert_eq!(text.contains("parents_created"), parents_created != 0);
+        assert_eq!(
+            read(&f.path).unwrap()[0].begin.parents_created,
+            parents_created
+        );
+    }
 }

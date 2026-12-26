@@ -368,31 +368,175 @@ fn 預設資料夾已經有其他檔案() {
     assert!(log.contains("The folder is already in use: "), "{log}");
 }
 
+/// `/dir=<資料夾>`。
+fn dir_arg(dir: &Path) -> String {
+    format!("/dir={}", dir.display())
+}
+
+/// 執行 `env` 的解除安裝程式。
+fn uninstall(f: &Fixture, env: &Env) {
+    let exe = uninstall_dir(env, APP_ID).join("uninstall.exe");
+    assert_eq!(f.run(&exe, &["/quiet"]), 0);
+}
+
+fn assert_app_in(dir: &Path) {
+    assert_eq!(fs::read(dir.join("app.exe")).unwrap(), APP_EXE);
+}
+
 #[test]
 fn 指定安裝資料夾() {
     let f = Fixture::new();
-    let elsewhere = f.t.root.join("Elsewhere");
-    let dir_arg = |p: &Path| format!("/dir={}", p.display());
-    assert_eq!(f.install(V1, &["/quiet", &dir_arg(&elsewhere)]), 14);
-    assert!(!elsewhere.exists());
-    f.assert_not_installed(&f.t.env);
-    // 第一次安裝時，和預設位置相同也不接受。
-    assert_eq!(f.install(V1, &["/quiet", &dir_arg(&f.install_dir())]), 14);
-    f.assert_not_installed(&f.t.env);
+    let parent = f.t.root.join("Elsewhere");
+    fs::create_dir(&parent).unwrap();
+    let dir = parent.join("App");
 
-    assert_eq!(f.install(V1, &["/quiet"]), 0);
-    let same = dir_arg(&f.install_dir());
-    assert_eq!(f.install(V1, &["/quiet", &same]), 0, "{}", f.log(&f.t.env));
-    let upper = format!(
-        "/dir={}\\",
-        f.install_dir().display().to_string().to_uppercase()
+    assert_eq!(
+        f.install(V1, &["/quiet", &dir_arg(&dir)]),
+        0,
+        "{}",
+        f.log(&f.t.env)
     );
-    assert_eq!(f.install(V1, &["/quiet", &upper]), 0, "{}", f.log(&f.t.env));
+    assert_app_in(&dir);
+    assert!(!f.install_dir().exists());
+    let log = f.log(&f.t.env);
+    assert!(log.contains(&format!("Folder: {}", dir.display())), "{log}");
 
-    let before = f.snapshot();
-    assert_eq!(f.install(V2, &["/quiet", &dir_arg(&elsewhere)]), 14);
-    f.assert_unchanged(&before);
-    assert!(!elsewhere.exists());
+    uninstall(&f, &f.t.env);
+    assert!(!dir.exists());
+    assert!(parent.is_dir());
+    f.assert_not_installed(&f.t.env);
+}
+
+#[test]
+fn 所有使用者指定兩層不存在的上層() {
+    let f = Fixture::new();
+    let top = f.t.root.join("Chosen");
+    let dir = top.join("Apps").join("TestApp");
+
+    assert_eq!(
+        f.install(V1, &["/quiet", "/allusers", &dir_arg(&dir)]),
+        0,
+        "{}",
+        f.log(&f.t.env_all_users)
+    );
+    assert_app_in(&dir);
+
+    uninstall(&f, &f.t.env_all_users);
+    assert!(!top.exists());
+}
+
+#[test]
+fn 指定位置的上層不存在() {
+    let f = Fixture::new();
+    let parent = f.t.root.join("Missing");
+
+    assert_eq!(
+        f.install(V1, &["/quiet", &dir_arg(&parent.join("App"))]),
+        14,
+        "{}",
+        f.log(&f.t.env)
+    );
+    assert!(!parent.exists());
+    f.assert_not_installed(&f.t.env);
+    let log = f.log(&f.t.env);
+    assert!(log.contains("The parent folder does not exist: "), "{log}");
+}
+
+#[test]
+fn 指定的資料夾含有檔案() {
+    let f = Fixture::new();
+    let dir = f.t.root.join("Used");
+    fs::create_dir(&dir).unwrap();
+    let other = dir.join("other.txt");
+    fs::write(&other, b"keep").unwrap();
+
+    assert_eq!(
+        f.install(V1, &["/quiet", &dir_arg(&dir)]),
+        13,
+        "{}",
+        f.log(&f.t.env)
+    );
+    assert_eq!(fs::read(&other).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    f.assert_not_installed(&f.t.env);
+}
+
+#[test]
+fn 指定的位置經過_junction() {
+    let f = Fixture::new();
+    let target = f.t.root.join("Target");
+    fs::create_dir(&target).unwrap();
+    let link = f.t.root.join("Link");
+    let made = Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(made.success(), "建立 junction 失敗");
+
+    assert_eq!(
+        f.install(V1, &["/quiet", &dir_arg(&link.join("App"))]),
+        14,
+        "{}",
+        f.log(&f.t.env)
+    );
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    f.assert_not_installed(&f.t.env);
+}
+
+#[test]
+fn 指定位置和預設位置相同() {
+    let f = Fixture::new();
+    assert_eq!(
+        f.install(V1, &["/quiet", &dir_arg(&f.install_dir())]),
+        0,
+        "{}",
+        f.log(&f.t.env)
+    );
+    f.assert_installed(&f.t.env, V1);
+}
+
+#[test]
+fn 預設位置已被使用時指定其他位置() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.install_dir()).unwrap();
+    let other = f.install_dir().join("other.txt");
+    fs::write(&other, b"keep").unwrap();
+    let dir = f.t.root.join("Elsewhere");
+
+    assert_eq!(
+        f.install(V1, &["/quiet", &dir_arg(&dir)]),
+        0,
+        "{}",
+        f.log(&f.t.env)
+    );
+    assert_app_in(&dir);
+    assert_eq!(fs::read(&other).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(f.install_dir()).unwrap().count(), 1);
+}
+
+#[test]
+fn 已經安裝在指定的位置() {
+    let f = Fixture::new();
+    let dir = f.t.root.join("Elsewhere");
+    assert_eq!(f.install(V1, &["/quiet", &dir_arg(&dir)]), 0);
+
+    assert_eq!(f.install(V2, &["/quiet"]), 0, "{}", f.log(&f.t.env));
+    assert_eq!(
+        fs::read(dir.join("data").join("readme.txt")).unwrap(),
+        V2.readme
+    );
+    let upper = format!("/dir={}\\", dir.display().to_string().to_uppercase());
+    assert_eq!(f.install(V2, &["/quiet", &upper]), 0, "{}", f.log(&f.t.env));
+
+    for other in [f.t.root.join("Other"), f.install_dir()] {
+        assert_eq!(f.install(V2, &["/quiet", &dir_arg(&other)]), 14);
+        assert!(!other.exists());
+    }
+    assert_app_in(&dir);
 }
 
 #[test]

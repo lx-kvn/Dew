@@ -62,6 +62,7 @@ impl Setup {
                 app_version: "1.0.0".into(),
                 install_dir: self.install_dir.clone(),
                 install_dir_created: false,
+                parents_created: 0,
             },
         )
         .unwrap()

@@ -176,21 +176,71 @@ fn 檢查之後上層被建立_create_失敗() {
         "{err:?}"
     );
     assert_eq!((parents, created), (0, false));
+    // 別的程式建立的資料夾不刪除。
+    assert!(a.is_dir());
     assert!(listing(&a).is_empty());
 }
 
 #[test]
-fn 檢查之後第二層被建立_第一層算在_parents() {
+fn 第二層建立失敗_第一層刪除() {
+    let t = TestEnv::new();
+    let env = &t.env_all_users;
+    let a = t.root.join("a");
+    let other = t.root.join("other");
+    let mut place = check(env, &a.join("b").join("App")).unwrap();
+    // 第二層換成別的程式已經建立的資料夾，讓它在第一層建立之後失敗。
+    fs::create_dir(&other).unwrap();
+    place.missing = vec![a.clone(), other.clone()];
+    let (result, parents, created) = run_create(env, &place);
+    let err = result.unwrap_err();
+    assert!(
+        matches!(&err, PlaceError::Io(p, e)
+            if *p == other && e.kind() == io::ErrorKind::AlreadyExists),
+        "{err:?}"
+    );
+    assert_eq!((parents, created), (0, false));
+    assert!(!a.exists());
+    assert!(other.is_dir());
+}
+
+#[test]
+fn 安裝資料夾被其他程式建立_刪除這次建立的上層() {
     let t = TestEnv::new();
     let env = &t.env_all_users;
     let a = t.root.join("a");
     let b = a.join("b");
+    let other = t.root.join("other");
     let mut place = check(env, &b.join("App")).unwrap();
-    // 讓同一層在清單裡出現兩次，模擬第二層在建立之前被別的程式建立。
-    place.missing = vec![a.clone(), a.clone()];
+    // 安裝資料夾換成別的程式在檢查之後建立的資料夾。
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("file"), b"x").unwrap();
+    place.dir = other.clone();
     let (result, parents, created) = run_create(env, &place);
-    assert!(matches!(result, Err(PlaceError::Io(..))));
-    assert_eq!((parents, created), (1, false));
+    let err = result.unwrap_err();
+    assert!(
+        matches!(&err, PlaceError::Io(p, e)
+            if *p == other && e.kind() == io::ErrorKind::AlreadyExists),
+        "{err:?}"
+    );
+    assert_eq!((parents, created), (0, false));
+    assert!(!a.exists());
+    assert_eq!(fs::read(other.join("file")).unwrap(), b"x");
+}
+
+#[test]
+fn 上層放入其他檔案_不刪除() {
+    let t = TestEnv::new();
+    let a = t.root.join("a");
+    let b = a.join("b");
+    fs::create_dir_all(&b).unwrap();
+    let file = a.join("file");
+    fs::write(&file, b"x").unwrap();
+    let mut parents = 2;
+    remove_made(&[a.clone(), b.clone()], &mut parents);
+    // 下層是空的，所以刪除；上層含有檔案，所以停止。
+    assert_eq!(parents, 1);
+    assert!(!b.exists());
+    assert_eq!(fs::read(&file).unwrap(), b"x");
 }
 
 #[test]

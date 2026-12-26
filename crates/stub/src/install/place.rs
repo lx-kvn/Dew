@@ -4,7 +4,8 @@
 //! 安裝資料夾只要有一層可以由一般使用者改名，App 就可以整個被替換，所以每一層都要檢查，
 //! 不存在的層在建立時就設定權限。
 //!
-//! 這個模組不修改既有資料夾的權限，也不刪除任何東西。失敗時已經建立的資料夾由呼叫的人還原。
+//! 這個模組不修改既有資料夾的權限。唯一的刪除是 [`create`] 在安裝資料夾建立之前失敗時，
+//! 刪除同一次呼叫建立而且仍然是空的上層資料夾。安裝資料夾建立之後的還原由呼叫的人處理。
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -24,7 +25,7 @@ use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::core::HSTRING;
 
 use crate::env::{Env, Scope};
-use crate::ops::remove::{final_path, to_io};
+use crate::ops::remove::{Outcome, delete_empty_dir, final_path, to_io};
 use crate::roots::opened_matches;
 use crate::secure::{self, Level};
 
@@ -77,6 +78,13 @@ impl std::error::Error for PlaceError {
             Self::Io(_, e) => Some(e),
             _ => None,
         }
+    }
+}
+
+impl Place {
+    /// 第一層還不存在的上層資料夾。上層都存在時是 `None`。
+    pub(super) fn missing_parent(&self) -> Option<&Path> {
+        self.missing.first().map(PathBuf::as_path)
     }
 }
 
@@ -137,22 +145,37 @@ pub fn check(env: &Env, dir: &Path) -> Result<Place, PlaceError> {
 }
 
 /// 建立不存在的上層資料夾和安裝資料夾。每建立一層上層資料夾就把 `parents` 加 1，
-/// 建立安裝資料夾之後把 `created` 設成 `true`。失敗時不刪除已經建立的資料夾，由呼叫的人還原。
+/// 建立安裝資料夾之後把 `created` 設成 `true`。
+///
+/// 在安裝資料夾建立之前失敗時，由下往上刪除這一次呼叫建立的上層資料夾，每刪除一層就把
+/// `parents` 減 1，遇到第一個沒有刪除的就停止，然後傳回原本的錯誤。呼叫的人只能從安裝資料夾
+/// 往上推算，只建立一部分時無法對應到正確的資料夾，所以在這裡處理。
+/// 安裝資料夾建立之後才失敗時不刪除任何資料夾，由呼叫的人還原。
 pub fn create(
     env: &Env,
     place: &Place,
     parents: &mut u32,
     created: &mut bool,
 ) -> Result<(), PlaceError> {
-    for level in &place.missing {
-        // 檢查之後才有別的程式建立時也會失敗，不沿用它。
-        create_level(env, level).map_err(|e| PlaceError::Io(level.clone(), e))?;
-        *parents += 1;
-    }
-    match create_level(env, &place.dir) {
-        Ok(()) => *created = true,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && place.existed => {}
-        Err(e) => return Err(PlaceError::Io(place.dir.clone(), e)),
+    // `missing` 的前 `made` 項是這一次呼叫建立的。
+    let mut made = 0;
+    let levels = (|| {
+        for level in &place.missing {
+            // 檢查之後才有別的程式建立時也會失敗，不沿用它。
+            create_level(env, level).map_err(|e| PlaceError::Io(level.clone(), e))?;
+            made += 1;
+            *parents += 1;
+        }
+        match create_level(env, &place.dir) {
+            Ok(()) => *created = true,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && place.existed => {}
+            Err(e) => return Err(PlaceError::Io(place.dir.clone(), e)),
+        }
+        Ok(())
+    })();
+    if let Err(e) = levels {
+        remove_made(&place.missing[..made], parents);
+        return Err(e);
     }
 
     // 再檢查一次，避免上層在兩次檢查之間被替換。
@@ -164,6 +187,17 @@ pub fn create(
         ));
     }
     Ok(())
+}
+
+/// 由下往上刪除 [`create`] 這一次建立的上層資料夾 `made`（由上往下排列）。只刪除空的資料夾，
+/// 每刪除一層就把 `parents` 減 1，遇到第一個沒有刪除的就停止。
+fn remove_made(made: &[PathBuf], parents: &mut u32) {
+    for dir in made.iter().rev() {
+        if !matches!(delete_empty_dir(dir), Outcome::Done) {
+            break;
+        }
+        *parents -= 1;
+    }
 }
 
 /// 只建立最後一層。已經存在時傳回錯誤。

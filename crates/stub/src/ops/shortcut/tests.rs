@@ -49,6 +49,7 @@ impl Setup {
                 app_version: "1.0.0".into(),
                 install_dir: self.t.env.programs_dir.join("Foo"),
                 install_dir_created: true,
+                parents_created: 0,
             },
         )
         .unwrap()

@@ -46,6 +46,14 @@ pub struct RunBegin {
     pub install_dir: PathBuf,
     /// 安裝目錄是不是這次建的。建目錄發生在日誌存在之前（ADR-0007）。
     pub install_dir_created: bool,
+    /// Dew 在安裝目錄上面建立了幾層資料夾（ADR-0019 第 5 節）。這裡只記層數，不記路徑，
+    /// 路徑一律由允許的根裡的安裝目錄往上推算。0 時不寫入，舊的日誌沒有這個欄位時讀成 0。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub parents_created: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// 登錄表的根。

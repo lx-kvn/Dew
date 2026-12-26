@@ -17,6 +17,7 @@ fn run(t: &TestEnv, id: &str, committed: bool, aborted: bool) -> Run {
             app_version: "1.0".to_string(),
             install_dir: t.env.programs_dir.join("Haze"),
             install_dir_created: true,
+            parents_created: 0,
         },
         ops: Vec::new(),
         committed,

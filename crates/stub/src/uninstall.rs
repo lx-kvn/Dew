@@ -39,8 +39,8 @@ use crate::pending;
 use crate::roots::{AllowedRoots, Reject, Rule};
 use crate::self_delete;
 use crate::undo::{
-    Item, Mode, Outcome, Report, Why, remove_install_dir_if_ours, remove_uninstall_dir_if_empty,
-    undo,
+    Item, Mode, Outcome, Report, Why, remove_install_dir_if_ours, remove_parents_if_ours,
+    remove_uninstall_dir_if_empty, undo,
 };
 
 pub(crate) mod in_use;
@@ -393,6 +393,12 @@ fn uninstall_with(
     let first = &runs[0].begin;
     match remove_install_dir_if_ours(first, &roots) {
         Outcome::Kept(Why::NotEmpty) => push(&mut kept_dirs, &first.install_dir),
+        Outcome::Done | Outcome::Skipped(_) => {
+            // 沒有刪除的上層資料夾列入保留的資料夾，解除安裝仍然算成功。
+            for parent in remove_parents_if_ours(first, &roots) {
+                push(&mut kept_dirs, &parent);
+            }
+        }
         o if o.is_problem() => {
             return Err(UninstallError::Cleanup(format!(
                 "安裝資料夾 {}：{o}",

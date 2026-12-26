@@ -18,6 +18,7 @@ use super::code::Code;
 use super::log::Log;
 use crate::end_apps;
 use crate::env::Env;
+use crate::install::place::PlaceError;
 use crate::install::{
     self, BlockedWhy, Check, FixedWhy, InstallError, InstallReport, Kind, ScopeCheck,
     ScopeDecision, check_scopes,
@@ -103,7 +104,7 @@ fn proceed(req: &Request, app_id: &str, scopes: &ScopeCheck) -> Code {
     };
     if let Some((reason, code)) = stopped {
         let mut log = Log::open(req.user, app_id, Job::Install);
-        log_target(scope, check, &mut log);
+        log_target(scope, check, req.args, &mut log);
         log.line(reason);
         log.finish(code);
         return code;
@@ -111,7 +112,7 @@ fn proceed(req: &Request, app_id: &str, scopes: &ScopeCheck) -> Code {
 
     // 從這裡開始寫入選定範圍的記錄檔。所有使用者範圍已經確認有權限。
     let mut log = Log::open(env, app_id, Job::Install);
-    log_target(scope, check, &mut log);
+    log_target(scope, check, req.args, &mut log);
     let code = install_checked(req, env, check, &mut log);
     log.finish(code);
     code
@@ -175,12 +176,23 @@ fn scope_reason(decision: ScopeDecision) -> String {
     }
 }
 
-fn log_target(scope: InstallScope, check: &Check, log: &mut Log) {
+/// 第一次安裝而且 `/dir` 和預設位置不同時傳回指定的資料夾。
+fn chosen_dir<'a>(check: &Check, args: &'a Silent) -> Option<&'a Path> {
+    if check.installed.is_some() {
+        return None;
+    }
+    args.dir
+        .as_deref()
+        .filter(|asked| path_key(asked) != path_key(&check.install_dir))
+}
+
+fn log_target(scope: InstallScope, check: &Check, args: &Silent, log: &mut Log) {
     log.line(match scope {
         InstallScope::User => "Scope: current user",
         InstallScope::Machine => "Scope: all users",
     });
-    log.line(&format!("Folder: {}", check.install_dir.display()));
+    let dir = chosen_dir(check, args).unwrap_or(&check.install_dir);
+    log.line(&format!("Folder: {}", dir.display()));
 }
 
 /// 檢查版本和安裝資料夾，處理正在使用檔案的程式，然後呼叫安裝核心。
@@ -195,8 +207,10 @@ fn install_checked(req: &Request, env: &Env, check: &Check, log: &mut Log) -> Co
         return Code::NewerInstalled;
     }
 
-    // 這張單只能安裝到已安裝的位置或預設位置，不採用撞名時的備用名稱。
-    let dir = &check.install_dir;
+    // 第一次安裝可以用 `/dir` 指定位置。其他情況使用已安裝的位置或預設位置，不採用撞名時的
+    // 備用名稱。指定的位置能不能使用由安裝核心檢查；`check.conflict` 只代表預設位置。
+    let chosen = chosen_dir(check, req.args);
+    let dir = chosen.unwrap_or(&check.install_dir);
     if check.installed.is_some() {
         if let Some(asked) = &req.args.dir
             && path_key(asked) != path_key(dir)
@@ -207,10 +221,7 @@ fn install_checked(req: &Request, env: &Env, check: &Check, log: &mut Log) -> Co
             ));
             return Code::BadDir;
         }
-    } else if req.args.dir.is_some() {
-        log.line("/dir cannot be used for a new installation. Omit /dir.");
-        return Code::BadDir;
-    } else if check.conflict.is_some() {
+    } else if chosen.is_none() && check.conflict.is_some() {
         log.line(&format!("The folder is already in use: {}", dir.display()));
         return Code::FolderTaken;
     }
@@ -247,7 +258,12 @@ fn install_checked(req: &Request, env: &Env, check: &Check, log: &mut Log) -> Co
         log.line("Apps using the files were closed.");
     }
 
-    let result = install::install_watched(env, req.exe, dir, &mut |_| {}, &AtomicBool::new(false));
+    let cancel = AtomicBool::new(false);
+    let result = if chosen.is_some() {
+        install::install_chosen(env, req.exe, dir, &mut |_| {}, &cancel)
+    } else {
+        install::install_watched(env, req.exe, dir, &mut |_| {}, &cancel)
+    };
     let code = match &result {
         Ok(report) => {
             log_report(report, log);
@@ -294,8 +310,8 @@ fn code_of(error: &InstallError, asked_dir: bool) -> Code {
         InstallError::PreviousUninstallIncomplete(UninstallError::InUse(_))
         | InstallError::InUse { .. } => Code::InUse,
         InstallError::PreviousUninstallIncomplete(_) => Code::Incomplete,
-        InstallError::Roots(_) if asked_dir => Code::BadDir,
-        InstallError::Roots(_) => Code::Failed,
+        InstallError::Roots(_) | InstallError::Place(_) if asked_dir => Code::BadDir,
+        InstallError::Roots(_) | InstallError::Place(_) => Code::Failed,
         InstallError::DirNotEmpty { .. } => Code::FolderTaken,
     }
 }
@@ -325,6 +341,7 @@ fn log_error(error: &InstallError, log: &mut Log) {
             }
         }
         InstallError::Roots(_) => log.line("The folder is not allowed."),
+        InstallError::Place(e) => log.line(&place_reason(e)),
         InstallError::DirNotEmpty { path } => {
             log.line(&format!("The folder is already in use: {}", path.display()));
         }
@@ -350,6 +367,33 @@ fn log_error(error: &InstallError, log: &mut Log) {
             for app in apps {
                 log.line(&format!("In use by: {}", app.name));
             }
+        }
+    }
+}
+
+/// 不能使用指定位置的原因。
+fn place_reason(error: &PlaceError) -> String {
+    match error {
+        PlaceError::NotFixedDrive => "The folder must be on a local fixed drive.".to_string(),
+        PlaceError::NoPermissions => {
+            "The drive does not support file permissions, which are required to install for all users."
+                .to_string()
+        }
+        PlaceError::ParentMissing(path) => {
+            format!("The parent folder does not exist: {}", path.display())
+        }
+        PlaceError::NotPlainFolder(path) => format!("Not a regular folder: {}", path.display()),
+        PlaceError::NotProtected(path) => format!(
+            "Standard users can change or replace this folder: {}. Choose a parent folder that does not exist yet, or one that only administrators can change.",
+            path.display()
+        ),
+        PlaceError::Io(path, e) => {
+            let mut line = format!("The folder cannot be used: {}", path.display());
+            // 不是由 Windows 傳回的錯誤沒有錯誤碼。
+            if let Some(code) = e.raw_os_error() {
+                line.push_str(&format!(" (os error {code})"));
+            }
+            line
         }
     }
 }
@@ -477,9 +521,46 @@ mod tests {
                 assert_eq!(code_of(&error, asked_dir), code, "{error:?}");
             }
         }
-        let roots = InstallError::Roots(reject());
-        assert_eq!(code_of(&roots, true), Code::BadDir);
-        assert_eq!(code_of(&roots, false), Code::Failed);
+        for error in [
+            InstallError::Roots(reject()),
+            InstallError::Place(PlaceError::NotFixedDrive),
+        ] {
+            assert_eq!(code_of(&error, true), Code::BadDir, "{error:?}");
+            assert_eq!(code_of(&error, false), Code::Failed, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn 每一種位置錯誤的記錄() {
+        let path = || PathBuf::from(r"D:\Apps");
+        for (error, text) in [
+            (
+                PlaceError::NotFixedDrive,
+                "The folder must be on a local fixed drive.",
+            ),
+            (
+                PlaceError::NoPermissions,
+                "The drive does not support file permissions, which are required to install for all users.",
+            ),
+            (
+                PlaceError::ParentMissing(path()),
+                r"The parent folder does not exist: D:\Apps",
+            ),
+            (
+                PlaceError::NotPlainFolder(path()),
+                r"Not a regular folder: D:\Apps",
+            ),
+            (
+                PlaceError::NotProtected(path()),
+                r"Standard users can change or replace this folder: D:\Apps. Choose a parent folder that does not exist yet, or one that only administrators can change.",
+            ),
+            (
+                PlaceError::Io(path(), io::Error::from_raw_os_error(5)),
+                r"The folder cannot be used: D:\Apps (os error 5)",
+            ),
+        ] {
+            assert_eq!(place_reason(&error), text);
+        }
     }
 
     /// 測試資料夾裡的安裝檔。

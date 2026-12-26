@@ -55,6 +55,7 @@ impl Setup {
                 app_version: "1.0".into(),
                 install_dir: self.dir.clone(),
                 install_dir_created: true,
+                parents_created: 0,
             },
         )
         .unwrap()
@@ -696,6 +697,7 @@ fn 安裝目錄不是這次建的就不刪() {
         app_version: "1".into(),
         install_dir: s.dir.clone(),
         install_dir_created: false,
+        parents_created: 0,
     };
     assert!(matches!(
         remove_install_dir_if_ours(&begin, &s.roots),
@@ -1211,4 +1213,103 @@ fn path_經過兩段安裝_解除安裝後值被刪除() {
     let r = undo(&s.runs(), Mode::Uninstall, &s.roots);
     assert!(r.is_clean(), "{:?}", outcomes(&r));
     assert_eq!(s.path_value(), None);
+}
+
+// ---- 移除 Dew 建立的上層資料夾（任務單 159） ----
+
+/// 整台電腦範圍、安裝資料夾由 Dew 建立的開始紀錄。
+fn parents_begin(app: &Path, parents_created: u32) -> RunBegin {
+    RunBegin {
+        scope: RunScope::Machine,
+        app_id: APP.into(),
+        app_version: "1".into(),
+        install_dir: app.to_path_buf(),
+        install_dir_created: true,
+        parents_created,
+    }
+}
+
+/// `<暫存根目錄>\P1\P2`，安裝資料夾 `P2\App` 已經移除。
+fn two_parents(s: &Setup) -> (PathBuf, PathBuf, AllowedRoots) {
+    let p1 = s.t.root.join("P1");
+    let p2 = p1.join("P2");
+    fs::create_dir_all(&p2).unwrap();
+    let roots = AllowedRoots::for_run(&s.t.env, &p2.join("App"), APP).unwrap();
+    (p1, p2, roots)
+}
+
+#[test]
+fn 兩層空的上層資料夾都刪除() {
+    let s = Setup::new();
+    let (p1, p2, roots) = two_parents(&s);
+    let begin = parents_begin(&p2.join("App"), 2);
+    assert!(remove_parents_if_ours(&begin, &roots).is_empty());
+    assert!(!p1.exists());
+    assert!(s.t.root.is_dir());
+}
+
+#[test]
+fn 上層資料夾含有檔案就停止() {
+    let s = Setup::new();
+    let (p1, p2, roots) = two_parents(&s);
+    let file = p2.join("other.txt");
+    fs::write(&file, b"keep").unwrap();
+    let begin = parents_begin(&p2.join("App"), 2);
+    assert!(remove_parents_if_ours(&begin, &roots).is_empty());
+    assert!(p1.is_dir());
+    assert_eq!(fs::read(file).unwrap(), b"keep");
+}
+
+#[test]
+fn 層數很大也只刪除空的資料夾() {
+    let s = Setup::new();
+    let (p1, p2, roots) = two_parents(&s);
+    // 讓移除停在暫存根目錄。
+    let file = s.t.root.join("keep.txt");
+    fs::write(&file, b"keep").unwrap();
+    let begin = parents_begin(&p2.join("App"), u32::MAX);
+    assert!(remove_parents_if_ours(&begin, &roots).is_empty());
+    assert!(!p1.exists());
+    assert_eq!(fs::read(file).unwrap(), b"keep");
+}
+
+#[test]
+fn 目前使用者範圍或安裝資料夾不是這次建的_不刪上層() {
+    let s = Setup::new();
+    let (_, p2, roots) = two_parents(&s);
+    let user = RunBegin {
+        scope: RunScope::User,
+        ..parents_begin(&p2.join("App"), 2)
+    };
+    let existing = RunBegin {
+        install_dir_created: false,
+        ..parents_begin(&p2.join("App"), 2)
+    };
+    for begin in [user, existing] {
+        assert!(remove_parents_if_ours(&begin, &roots).is_empty());
+        assert!(p2.is_dir());
+    }
+}
+
+#[test]
+fn 上層是_junction_就停止_目標沒有改變() {
+    // junction 是直接的上層；junction 在更上面一層。
+    for nested in [false, true] {
+        let s = Setup::new();
+        let target = s.t.root.join("Target");
+        fs::create_dir_all(target.join("P2")).unwrap();
+        let link = s.t.root.join("Link");
+        junction(&link, &target);
+        let parent = if nested {
+            link.join("P2")
+        } else {
+            link.clone()
+        };
+        let app = parent.join("App");
+        let roots = AllowedRoots::for_run(&s.t.env, &app, APP).unwrap();
+        let left = remove_parents_if_ours(&parents_begin(&app, 2), &roots);
+        assert_eq!(left, [parent]);
+        assert!(link.exists());
+        assert!(target.join("P2").is_dir());
+    }
 }
