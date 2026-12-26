@@ -1,6 +1,6 @@
 # 156：無訊息解除安裝
 
-- 狀態：待做
+- 狀態：完成（commit `feat(stub): 新增無訊息解除安裝`）
 - 危險區：是。`main.rs` 的解除安裝流程、`end_apps.rs`、`self_delete.rs`
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查
@@ -61,7 +61,7 @@ pub fn run(req: &Request) -> Code;
 3. 以 `env` 開啟記錄檔。
 4. 執行 `self_delete::sweep_trash(env)`，結果寫入記錄檔。
 5. 把目前的工作資料夾改成 `env.data_dir`，失敗時忽略。工作資料夾是解除安裝資料夾時，Windows 不允許刪除它。
-6. 以 `files_in_use_check` 取得檔案清單，再呼叫 `silent::apps::close`。結果是 `Err` 時記錄程式名稱，傳回 `InUse`。
+6. 以 `uninstall::checked_files` 取得檔案清單，再呼叫 `silent::apps::close`。`checked_files` 傳回錯誤時，記錄原因並依第 7 步的對應傳回代碼，不結束任何程式。`close` 的結果是 `Err` 時記錄程式名稱，傳回 `InUse`。
 7. 呼叫 `uninstall_running`，依照下表傳回代碼。
 8. 不論成功或失敗都執行 `path_env::notify`，和現有流程相同。這個函式如果只存在於 `main.rs` 引用的模組，確認 `lib` 可以使用它。
 
@@ -115,6 +115,16 @@ pub fn close(files: &[PathBuf], how: CloseApps) -> Result<(), Vec<BusyApp>>;
 | `Cleanup`、`MoveAway` | `Cleanup failed.`、`The uninstaller could not be moved.`，後者有系統代碼時加上代碼 |
 | `uninstall_running` 的 `log` 收到內容 | `Warning: the uninstaller file could not be fully cleaned up.` |
 | 完成 | `Uninstalled.` |
+
+## 6. 結束程式之前的檢查：`uninstall.rs`
+
+審查時發現，`files_in_use_check` 只確認日誌可以讀取。日誌不屬於這次的安裝時，無訊息模式會先結束日誌指到的程式，之後才傳回代碼 16。因此補上以下內容。
+
+- `uninstall_with` 第 1 步到第 3 步的檢查移到私有函式 `open_checked(env: &Env, journal_path: &Path, exe: Option<&Path>) -> Result<Installed, UninstallError>`。檢查的內容、順序和錯誤都不改變。`uninstall_with` 改為呼叫這個函式。
+- 新增 `pub fn checked_files(env: &Env, journal_path: &Path, exe: &Path) -> Result<Vec<PathBuf>, UninstallError>`。它先呼叫 `open_checked`，再以 `files_to_check` 取得清單，並移除 `exe` 本身和 `roots.check_path` 不允許的路徑。只讀取資料，不寫入任何東西。
+- 解除安裝核心之後仍然會重新檢查一次，因為等待程式結束的期間日誌可能改變。
+- `files_in_use_check` 和有畫面的流程不改變。
+- `check_path` 不包含解除安裝資料夾。其他程式開啟解除安裝資料夾裡的檔案時，無訊息模式不會結束那個程式，由解除安裝核心傳回代碼 11。
 
 ## 測試
 

@@ -1059,3 +1059,39 @@ fn 日誌沒有列出的_dew_檔案_不刪() {
     assert_eq!(fs::read_to_string(&other).unwrap(), "日誌沒有列出");
     assert_eq!(fs::read_dir(s.udir()).unwrap().count(), 1);
 }
+
+#[test]
+fn checked_files_傳回安裝的檔案_不含解除安裝程式() {
+    let (s, _before) = installed();
+    let exe = exe_of(&s);
+    let files = checked_files(&s.t.env, &journal_of(&s), &exe).unwrap();
+    assert!(!files.is_empty());
+    assert!(files.iter().all(|f| f.starts_with(&s.dir)), "{files:?}");
+    assert!(!files.contains(&exe), "{files:?}");
+}
+
+#[test]
+fn checked_files_日誌在別的資料夾時傳回錯誤() {
+    let (s, _before) = installed();
+    let other = s.t.root.join("elsewhere");
+    fs::create_dir_all(&other).unwrap();
+    let journal = other.join(journal::FILE_NAME);
+    fs::copy(journal_of(&s), &journal).unwrap();
+    let got = checked_files(&s.t.env, &journal, &exe_of(&s));
+    assert!(matches!(got, Err(UninstallError::Roots(_))), "{got:?}");
+}
+
+#[test]
+fn checked_files_不含允許的根以外的檔案() {
+    let (s, _before) = installed();
+    let outside = s.t.root.join("outside.bin");
+    fs::write(&outside, b"outside").unwrap();
+    let mut w = next_run(&s);
+    add_file(&mut w, &outside, b"outside");
+    w.commit().unwrap();
+    // 沒有檢查的清單含有這個檔案。
+    assert!(files_in_use_check(&journal_of(&s)).contains(&outside));
+    let files = checked_files(&s.t.env, &journal_of(&s), &exe_of(&s)).unwrap();
+    assert!(!files.is_empty());
+    assert!(!files.contains(&outside), "{files:?}");
+}

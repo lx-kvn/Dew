@@ -137,6 +137,23 @@ pub fn files_in_use_check(journal_path: &Path) -> Vec<PathBuf> {
     files_to_check(&live)
 }
 
+/// 無訊息模式在結束程式之前使用的檔案清單。先做解除安裝核心的檢查，日誌不屬於這次的安裝時
+/// 傳回錯誤。清單不含 `exe` 本身，也不含允許的根以外的路徑。只讀取資料，不寫入任何東西。
+///
+/// 解除安裝核心之後仍然會重新檢查一次，因為等待程式結束的期間日誌可能改變。
+pub fn checked_files(
+    env: &Env,
+    journal_path: &Path,
+    exe: &Path,
+) -> Result<Vec<PathBuf>, UninstallError> {
+    let Installed { runs, roots } = open_checked(env, journal_path, Some(exe))?;
+    let mut files = files_to_check(&runs);
+    files.retain(|f| {
+        !f.as_os_str().eq_ignore_ascii_case(exe.as_os_str()) && roots.check_path(f).is_ok()
+    });
+    Ok(files)
+}
+
 /// 日誌裡要拆的那幾段，和以最後一段建的允許的根（任務單 054）。
 pub struct Installed {
     /// 跳過已經回滾完的段，照日誌順序，至少一段，每一段都已經 commit。
@@ -206,12 +223,13 @@ struct Running<'a> {
     log: &'a mut dyn FnMut(&str),
 }
 
-fn uninstall_with(
+/// 解除安裝的第 1 到第 3 步：讀日誌、挑出要拆的段，並檢查日誌和 `exe` 的位置。只讀取資料，
+/// 不寫入任何東西。`exe` 是正在執行的解除安裝程式，不是由它自己拆的時候是 `None`。
+fn open_checked(
     env: &Env,
     journal_path: &Path,
-    hooks: &Hooks,
-    mut running: Option<Running<'_>>,
-) -> Result<UninstallReport, UninstallError> {
+    exe: Option<&Path>,
+) -> Result<Installed, UninstallError> {
     // 1. 讀日誌：跳過回滾完的段，剩下的每一段都 commit 了，而且是同一次安裝。
     match fs::symlink_metadata(journal_path) {
         Ok(m) if m.is_file() => {}
@@ -245,21 +263,33 @@ fn uninstall_with(
         )));
     }
     // 自己拆的時候，搬走的一定要是這個程式的解除安裝程式。
-    if let Some(r) = &running {
+    if let Some(exe) = exe {
         roots
-            .check_in_uninstall_dir(r.exe)
+            .check_in_uninstall_dir(exe)
             .map_err(UninstallError::Roots)?;
-        let is_uninstaller = r
-            .exe
+        let is_uninstaller = exe
             .file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case(UNINSTALL_EXE));
         if !is_uninstaller {
             return Err(UninstallError::Mismatch(format!(
                 "{} 不是解除安裝程式",
-                r.exe.display()
+                exe.display()
             )));
         }
     }
+
+    Ok(Installed { runs, roots })
+}
+
+fn uninstall_with(
+    env: &Env,
+    journal_path: &Path,
+    hooks: &Hooks,
+    mut running: Option<Running<'_>>,
+) -> Result<UninstallReport, UninstallError> {
+    // 1 到 3. 讀日誌並檢查（見 `open_checked`）。
+    let exe = running.as_ref().map(|r| r.exe);
+    let Installed { runs, roots } = open_checked(env, journal_path, exe)?;
 
     // 4. 有程式開著會被刪的檔案：什麼都不動。
     //    問不到（Restart Manager 自己失敗）就照常拆：入口最後才拆，拆不掉也還能再拆一次。

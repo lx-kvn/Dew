@@ -563,10 +563,14 @@ fn 清除暫存資料夾_是重新導向點_不進去() {
 }
 
 #[test]
-fn 清除暫存資料夾_目前使用者範圍不處理() {
+fn 清除暫存資料夾_目前使用者範圍也處理() {
     let t = TestEnv::new();
     let a = trash_file(&t.env, HEX_A);
+    let keep = trash(&t.env).join("keep.txt");
+    fs::write(&keep, b"x").unwrap();
     let rep = sweep_trash(&t.env);
-    assert!(rep.removed.is_empty() && rep.skipped.is_empty(), "{rep:?}");
-    assert!(a.is_file());
+    assert_eq!(rep.removed, std::slice::from_ref(&a), "{rep:?}");
+    assert!(rep.skipped.is_empty(), "{rep:?}");
+    assert!(!a.exists());
+    assert!(keep.is_file());
 }

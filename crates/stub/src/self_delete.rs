@@ -463,12 +463,11 @@ fn register_delete(p: &Path) -> io::Result<()> {
     .map_err(to_io)
 }
 
-/// 刪除 `<data_dir>\_trash` 裡之前留下的檔案，資料夾空了就一起刪除。
+/// 刪除 `<data_dir>\_trash` 裡之前留下的檔案，資料夾空了就一起刪除。兩種範圍都處理：
+/// 目前使用者範圍的無訊息解除安裝也會把 `uninstall.exe` 搬到這裡（ADR-0019 第 7 節）。
+/// 正在執行的檔案刪不掉，列在 `skipped`。
 pub fn sweep_trash(env: &Env) -> SweepReport {
     let mut rep = SweepReport::default();
-    if env.scope != Scope::AllUsers {
-        return rep;
-    }
     let trash = env.data_dir.join(TRASH_DIR_NAME);
     if let Err(e) = check_trash_dir(&trash) {
         if e.kind() != io::ErrorKind::NotFound {

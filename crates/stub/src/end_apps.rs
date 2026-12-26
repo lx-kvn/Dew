@@ -2,6 +2,7 @@
 //!
 //! 只結束畫面上列出的程式。清單和畫面不同，或含有檔案總管、沒有權限結束的 App、系統程式時，
 //! 不結束任何程式。
+//! 無訊息模式沒有畫面，清單由 [`crate::silent::apps`] 在同一個行程查詢（ADR-0019 第 8 節）。
 //! [`ask`] 和 [`force`] 會等待，呼叫端必須在背景執行緒呼叫。
 
 use std::io;
@@ -272,7 +273,7 @@ fn terminate(pid: u32, started: u64) -> Option<Process> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::os::windows::process::CommandExt;
     use std::path::Path;
@@ -301,7 +302,7 @@ mod tests {
 
     /// 測試 App 的行為。
     #[derive(Clone, Copy)]
-    enum Role {
+    pub(crate) enum Role {
         /// 一般視窗。
         Window,
         /// 拒絕關閉和結束工作階段。
@@ -331,10 +332,10 @@ mod tests {
     }
 
     /// 測試開啟的行程。丟棄時結束並等待它，測試失敗時也一樣。
-    struct App(Child);
+    pub(crate) struct App(Child);
 
     impl App {
-        fn running(&mut self) -> bool {
+        pub(crate) fn running(&mut self) -> bool {
             self.0.try_wait().unwrap().is_none()
         }
     }
@@ -393,15 +394,15 @@ mod tests {
     }
 
     /// 暫存資料夾裡的測試 App。欄位的順序讓行程在暫存資料夾刪除之前結束。
-    struct Fixture {
-        apps: Vec<App>,
-        files: Vec<PathBuf>,
+    pub(crate) struct Fixture {
+        pub(crate) apps: Vec<App>,
+        pub(crate) files: Vec<PathBuf>,
         /// 畫面上列出的名稱，只取自測試開啟的行程。
         shown: Vec<String>,
         _env: TestEnv,
     }
 
-    fn fixture(role: Role, count: usize) -> Fixture {
+    pub(crate) fn fixture(role: Role, count: usize) -> Fixture {
         let env = TestEnv::new();
         let exe = env.root.join("dew136-app.exe");
         copy_app(&exe, role);

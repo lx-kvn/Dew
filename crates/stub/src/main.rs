@@ -9,7 +9,13 @@
 //! 解除安裝，雙擊（沒有參數）：正式環境
 //! 解除安裝，開畫面測試：     uninstall.exe --test-env <暫存根目錄> <測試機碼> [--log <檔案>] [--lang <語言>]
 //! 解除安裝，沒有畫面（測試）：uninstall.exe --test-env <暫存根目錄> <測試機碼> [--log <檔案>] --no-ui
+//! 解除安裝，無訊息模式：     uninstall.exe /quiet [/closeapps] [/forcecloseapps] [--test-env <暫存根目錄> <測試機碼>]
 //! ```
+//!
+//! 有任何以 `/` 開頭的參數時是無訊息模式（ADR-0019），不顯示任何視窗和訊息框，結果以結束代碼
+//! 和記錄檔回報。解除安裝由解除安裝資料夾裡的原檔在同一個行程完成，不複製到暫存資料夾。安裝檔
+//! 的無訊息模式還沒有實作，一律以結束代碼 2 結束。參數含有無法轉換成文字的內容時，也以結束
+//! 代碼 2 結束。
 //!
 //! 寫檔程式（任務單 095）：      stub.exe --worker <管道名稱> <畫面 pid> --install-to <資料夾> [--test-env <暫存根目錄> <測試機碼>] [--log <檔案>]
 //! 寫檔程式解除安裝（任務單 097）：uninstall.exe --worker <管道名稱> <畫面 pid> --uninstall [--test-env <暫存根目錄> <測試機碼>] [--log <檔案>]
@@ -25,7 +31,7 @@
 //! 暫存那份依照日誌的位置選擇範圍。範圍是整台電腦時，畫面以系統管理員權限啟動解除安裝
 //! 資料夾裡的寫檔程式（任務單 106）。
 //!
-//! 除了暫存那份的那兩個參數，有參數就一定要 `--test-env`，測試機碼一定要在
+//! 除了暫存那份的那兩個參數和無訊息模式的參數，有參數就一定要 `--test-env`，測試機碼一定要在
 //! `Software\DewTest\` 底下，安裝資料夾一定要在暫存根目錄底下。結果寫進 `--log`（視窗程式沒有主控台）。
 //!
 //! `--lang <zh-TW|zh-CN|en|ja>` 指定畫面和訊息框的語言（任務單 116），只能和 `--test-env` 一起
@@ -83,6 +89,7 @@ use stub::role::{self, Role};
 use stub::roots::{self, AllowedRoots};
 use stub::secure;
 use stub::self_delete::{self, ARG_FROM, ARG_PARENT};
+use stub::silent::{self, args::Job, code::Code};
 use stub::ui::{
     self, AppIcon, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Mode as UiMode, Notifier,
     Outcome as UiOutcome, ScopeOption, ScopeTarget, Screen, Worker, texts,
@@ -244,6 +251,13 @@ enum Launch {
     Headless(Args),
     /// `--worker`：以系統管理員權限執行的寫檔程式（任務單 095）。
     Worker(WorkerArgs),
+    /// 有以 `/` 開頭的參數：無訊息模式（任務單 156）。
+    Silent {
+        /// 以 `/` 開頭的參數，還沒有解析。
+        args: Vec<String>,
+        /// `--test-env` 的兩個值。沒有時是正式環境。
+        test: Option<(PathBuf, String)>,
+    },
 }
 
 /// 寫檔程式的參數。
@@ -365,12 +379,40 @@ fn launch(argv: &[String]) -> Result<Launch, String> {
             parent: parent.clone(),
         });
     }
+    if silent::args::is_silent(argv) {
+        return parse_silent(argv);
+    }
     let args = parse(argv)?;
     Ok(if args.install_to.is_some() || args.no_ui {
         Launch::Headless(args)
     } else {
         Launch::TestUi(args)
     })
+}
+
+/// 分開無訊息模式的參數和測試環境。以 `/` 開頭的參數之外，只接受一組 `--test-env`。
+fn parse_silent(argv: &[String]) -> Result<Launch, String> {
+    let mut args = Vec::new();
+    let mut test: Option<(PathBuf, String)> = None;
+    let mut it = argv.iter();
+    while let Some(a) = it.next() {
+        if a == "--test-env" {
+            if test.is_some() {
+                return Err("--test-env 只能出現一次".into());
+            }
+            let root = it.next().ok_or("--test-env 後面要接暫存根目錄和測試機碼")?;
+            let reg = it.next().ok_or("--test-env 後面要接暫存根目錄和測試機碼")?;
+            test = Some((PathBuf::from(root), reg.clone()));
+        } else if a.starts_with('/') {
+            args.push(a.clone());
+        } else {
+            return Err(format!("不認得的參數：{a}"));
+        }
+    }
+    if let Some((root, reg)) = &test {
+        check_test_env(root, reg)?;
+    }
+    Ok(Launch::Silent { args, test })
 }
 
 /// 這個身分該有哪些參數、不該有哪些。
@@ -433,7 +475,15 @@ fn main() -> ExitCode {
     // SAFETY: 沒有指標參數，只改這個行程之後載 DLL 的搜尋範圍。
     let lockdown = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
 
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    // 參數含有無法轉換成文字的內容時直接結束，不寫入任何檔案。`std::env::args` 遇到這種
+    // 參數時會 panic，所以使用 `args_os`。
+    let argv: Result<Vec<String>, OsString> = std::env::args_os()
+        .skip(1)
+        .map(OsString::into_string)
+        .collect();
+    let Ok(argv) = argv else {
+        return ExitCode::from(Code::BadArgs.value());
+    };
     // 這項檢查要在建立或開啟任何檔案之前執行。拒絕時不寫記錄、不顯示訊息框，也不寫入任何
     // 檔案或登錄表，因為寫記錄本身就會寫入呼叫者指定的位置。
     if refuses_test_args(&argv, cfg!(debug_assertions), secure::elevation) {
@@ -492,6 +542,8 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
         },
         // 寫檔程式不清殘留、不開視窗，也不建立一般的環境。
         Launch::Worker(args) => return run_worker(args, say),
+        // 無訊息模式在這裡分開，因為下面的流程失敗時會顯示訊息框。
+        Launch::Silent { args, test } => return run_silent(args, test.as_ref(), say),
         Launch::TestUi(args) | Launch::Headless(args) => {
             let env = Env::for_test(&args.test_root, &args.reg_root);
             if let Err(e) = install::prepare_test_env(&env, &args.reg_root) {
@@ -516,11 +568,13 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
     for (p, why) in &swept.skipped {
         say(&format!("  沒刪 {}：{why}", p.display()));
     }
+    // 目前使用者範圍的無訊息解除安裝會把 uninstall.exe 留在 `_trash`。
+    sweep_trash(&env, say);
 
     // 暫存那份是從暫存資料夾啟動的，旁邊沒有日誌，不能用 detect 判斷。
     let test_args = match &launch {
         // 寫檔程式在上面已經回傳，不會走到這裡。
-        Launch::Production | Launch::Worker(_) => None,
+        Launch::Production | Launch::Worker(_) | Launch::Silent { .. } => None,
         Launch::ProductionCopy { from, parent } => {
             let Some(machine) = machine_env(None, say) else {
                 return 2;
@@ -585,6 +639,70 @@ fn run(argv: &[String], say: &mut dyn FnMut(&str)) -> u8 {
             2
         }
     }
+}
+
+/// 無訊息模式（任務單 156）。傳回 ADR-0019 的結束代碼。
+///
+/// 這個函式和它呼叫的函式不能使用 `show_error`、`machine_env` 或任何 `ui` 的視窗。
+fn run_silent(args: &[String], test: Option<&(PathBuf, String)>, say: &mut dyn FnMut(&str)) -> u8 {
+    let refused = Code::BadArgs.value();
+    let (user, machine) = match test {
+        Some((root, reg)) => {
+            let user = Env::for_test(root, reg);
+            let machine = Env::for_test_all_users(root, reg);
+            if let Err(e) = install::prepare_test_env(&user, reg)
+                .and_then(|()| install::prepare_test_env(&machine, reg))
+            {
+                say(&format!("準備測試環境失敗：{e}"));
+                return refused;
+            }
+            (user, machine)
+        }
+        None => match (Env::current_user(), Env::all_users()) {
+            (Ok(user), Ok(machine)) => (user, machine),
+            (Err(e), _) | (_, Err(e)) => {
+                say(&format!("取得系統資料夾失敗：{e}"));
+                return refused;
+            }
+        },
+    };
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            say(&format!("找不到自己的位置：{e}"));
+            return refused;
+        }
+    };
+    let swept = self_delete::sweep(&user, &exe);
+    say(&format!("清殘留：刪掉 {} 個", swept.removed.len()));
+    let journal = match role::detect(&exe) {
+        Ok(Role::Uninstall { journal }) => journal,
+        Ok(Role::Install) => {
+            say("安裝檔的無訊息模式還沒有實作");
+            return refused;
+        }
+        Err(e) => {
+            say(&format!("判斷不出身分：{e}"));
+            return refused;
+        }
+    };
+    let parsed = match silent::args::parse(Job::Uninstall, args) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            say(&format!("參數錯誤：{e}"));
+            return refused;
+        }
+    };
+    silent::uninstall::run(&silent::uninstall::Request {
+        user: &user,
+        machine: &machine,
+        env: uninstall_env(&user, &machine, &journal),
+        journal: &journal,
+        exe: &exe,
+        close_apps: parsed.close_apps,
+        elevated: secure::is_elevated(),
+    })
+    .value()
 }
 
 /// 建立畫面行程使用的整台電腦範圍環境。`test` 是 `None` 時是正式環境。
@@ -2758,6 +2876,57 @@ mod tests {
             argv.push(p.into_string().unwrap());
         }
         launch(&argv).unwrap()
+    }
+
+    fn silent_launch(args: &[&str], test: bool) -> Launch {
+        Launch::Silent {
+            args: args.iter().map(|a| a.to_string()).collect(),
+            test: test.then(|| (PathBuf::from(r"C:\t"), r"Software\DewTest\x".to_string())),
+        }
+    }
+
+    const SILENT_ENV: [&str; 3] = ["--test-env", r"C:\t", r"Software\DewTest\x"];
+
+    #[test]
+    fn 無訊息模式() {
+        assert_eq!(
+            launch(&v(&["/quiet"])),
+            Ok(silent_launch(&["/quiet"], false))
+        );
+        let [flag, root, reg] = SILENT_ENV;
+        for argv in [
+            ["/quiet", "/closeapps", flag, root, reg],
+            [flag, root, reg, "/quiet", "/closeapps"],
+            ["/quiet", flag, root, reg, "/closeapps"],
+        ] {
+            assert_eq!(
+                launch(&v(&argv)),
+                Ok(silent_launch(&["/quiet", "/closeapps"], true)),
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn 無訊息模式不接受其他參數() {
+        let [flag, root, reg] = SILENT_ENV;
+        for argv in [
+            &["/quiet", "--log", r"C:\t\x.log"][..],
+            &["/quiet", "--no-ui"],
+            &["/quiet", "--install-to", r"C:\t\a"],
+            &["/quiet", "--lang", "en"],
+            &["/quiet", "quiet"],
+            &["/quiet", flag, root],
+            &["/quiet", flag, root, reg, flag, root, reg],
+            &["/quiet", flag, root, r"Software\Other"],
+            &["/quiet", flag, "relative", reg],
+        ] {
+            assert!(launch(&v(argv)).is_err(), "{argv:?}");
+        }
+        // 寫檔程式不接受無訊息模式的參數。
+        let mut argv = worker_ok();
+        argv.push("/quiet".to_string());
+        assert!(launch(&argv).is_err());
     }
 
     #[test]
