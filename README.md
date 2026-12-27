@@ -114,6 +114,8 @@ gh attestation verify Dew-0.1.0-setup.exe -R lx-kvn/Dew
 
 Make another installer with the same app ID and a new version. When people run the new installer, it updates the installed app.
 
+Open the `.dew.json` configuration file from the previous version, and click **Change** to choose the folder of the new version. Dew keeps your other settings.
+
 Apps do not update automatically. The installers that Dew makes never connect to the internet.
 
 The Dew app connects to the internet only to check for a new version of Dew. It gets the list of releases from GitHub and sends no information about you or your apps. The automatic check is off by default. You can turn it on or check manually in **Settings**. Dew does not download updates. It only opens the download page.
