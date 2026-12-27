@@ -25,7 +25,7 @@
 Dew 可以將 Windows 應用程式打包成單一安裝檔。安裝時，只要將 App 圖示拖曳到資料夾，操作方式與 macOS 的磁碟映像檔相同。
 
 > [!NOTE]
-> Dew 0.1.0 是早期版本。正式發布 App 之前，請先用測試的 App 試用。
+> Dew 0.2.0 是早期版本。正式發布 App 之前，請先用測試的 App 試用。
 
 ## 功能
 
@@ -107,7 +107,7 @@ Dew 需要 64 位元的 Windows。目前已經在 Windows 11 測試，還沒有�
 Releases 頁面的檔案由 GitHub Actions 編譯。使用 [GitHub CLI](https://cli.github.com) 可以確認檔案是由這個 repo 編譯：
 
 ```powershell
-gh attestation verify Dew-0.1.0-setup.exe -R lx-kvn/Dew
+gh attestation verify Dew-0.2.0-setup.exe -R lx-kvn/Dew
 ```
 
 ### 發布新版本
