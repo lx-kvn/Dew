@@ -157,6 +157,12 @@ ui::texts! {
         en: "Change",
         ja: "変更",
     }
+    MAIN_MISSING {
+        tw: "資料夾中沒有「{p}」。請重新選擇主程式。",
+        cn: "文件夹中没有“{p}”。请重新选择主程序。",
+        en: "“{p}” isn’t in this folder. Choose the main program again.",
+        ja: "「{p}」がありません。メインプログラムを選択し直してください。",
+    }
     SOURCE_MISSING {
         tw: "找不到資料夾「{p}」。請選擇 App 目前所在的資料夾。",
         cn: "找不到文件夹“{p}”。请选择应用当前所在的文件夹。",

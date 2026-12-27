@@ -288,7 +288,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [168](m7/168-ime-space-key.md) | 輸入法為中文模式時，空白鍵沒有作用 | 否 | Sonnet | Opus，並在虛擬機測試 | 完成 |
 | [169](m7/169-download-page-button.md) | 設定面板以按鈕開啟下載頁 | 否 | Sonnet | Opus 逐行審查，畫面由使用者確認 | 完成 |
 | [170](m7/170-change-source-folder.md) | 更換要打包的資料夾並保留其他資料 | 否 | Sonnet | Opus 逐行審查，畫面由使用者確認 | 完成 |
-| [171](m7/171-folder-error-text.md) | 來源資料夾的錯誤文字 | 否 | Sonnet | Opus 逐行審查 | 進行中 |
+| [171](m7/171-folder-error-text.md) | 來源資料夾的錯誤文字 | 否 | Sonnet | Opus 逐行審查 | 完成 |
 
 ## 全部單子共用的規定
 

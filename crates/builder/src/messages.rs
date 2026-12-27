@@ -18,7 +18,13 @@ pub fn build_message(e: &BuildError, lang: Lang) -> String {
             with_path(texts::ERR_OUT_IN_SOURCE, last_part(source))
         }
         E::ReadSource { path, source } => {
-            with_reason(with_path(texts::ERR_READ_SOURCE, path), source, lang)
+            // 路徑是空字串代表讀不到的是來源資料夾本身，沒有名稱可以顯示
+            let what = if path.is_empty() {
+                plain(texts::ERR_READ_ROOT)
+            } else {
+                with_path(texts::ERR_READ_SOURCE, path)
+            };
+            with_reason(what, source, lang)
         }
         E::Link { path } => with_path(texts::ERR_LINK, path),
         E::PathExeNotFound { path } => with_path(texts::ERR_PATH_EXE, path),
@@ -513,6 +519,30 @@ mod tests {
             build_message(&e, Lang::ZhTw),
             "無法讀取來源資料夾中的「a.dll」。"
         );
+    }
+
+    #[test]
+    fn 讀不到來源資料夾本身時不顯示空的名稱() {
+        let read = |path: &str| BuildError::ReadSource {
+            path: path.into(),
+            source: denied(),
+        };
+        assert_eq!(
+            build_message(&read(""), Lang::ZhTw),
+            "無法讀取此資料夾。沒有存取權限。"
+        );
+        for lang in Lang::ALL {
+            let root = build_message(&read(""), lang);
+            assert!(root.starts_with(texts::ERR_READ_ROOT.get(lang)), "{root}");
+            assert!(root.ends_with(io_reason(&denied(), lang)), "{root}");
+            let inside = build_message(&read("sub/a.dll"), lang);
+            assert!(inside.contains("sub/a.dll"), "{inside}");
+            for text in [root, inside] {
+                for empty in ["「」", "“”"] {
+                    assert!(!text.contains(empty), "{lang:?}：{text}");
+                }
+            }
+        }
     }
 
     #[test]

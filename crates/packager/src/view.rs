@@ -1479,6 +1479,26 @@ impl App {
         self.preview_version += 1;
     }
 
+    /// 填資料頁底下的紅字。依序是操作的錯誤、預覽的錯誤、主程式不存在。
+    /// 主程式不存在的訊息由目前的狀態算出，選擇新的主程式之後就會消失。
+    /// 資料夾中沒有任何執行檔時無法重新選擇，所以不顯示。
+    pub fn form_error(&self) -> Option<String> {
+        if let Some(e) = &self.error {
+            return Some(e.clone());
+        }
+        if let Preview::Failed(e) = &self.preview {
+            return Some(e.clone());
+        }
+        let form = self.form.as_ref()?;
+        let has_exe = self.source.as_ref().is_some_and(|s| !s.exes.is_empty());
+        if form.main.is_empty() || form.main_ok || !has_exe {
+            return None;
+        }
+        // 主程式是用 `/` 分隔的相對路徑
+        let name = form.main.rsplit('/').next().unwrap_or(&form.main);
+        Some(texts::MAIN_MISSING.fill(self.lang, &[("p", name)]))
+    }
+
     /// 畫預覽要用哪張圖。
     pub fn preview_source(&self) -> PreviewSource {
         match &self.preview {
@@ -2696,11 +2716,7 @@ impl App {
         button(Hit::ChangeFolder, texts::CHANGE_FOLDER.get(lang), false);
         button(Hit::Make, texts::MAKE.get(lang), true);
 
-        let error = self.error.clone().or(match &self.preview {
-            Preview::Failed(e) => Some(e.clone()),
-            _ => None,
-        });
-        if let Some(e) = error {
+        if let Some(e) = self.form_error() {
             draw_text(&e, &fonts.error, form_error_rect(dy), t.danger_text);
         }
     }
@@ -3341,6 +3357,64 @@ mod tests {
         app.finish_change(Ok(moved_scan()));
         assert_eq!(app.page, Page::Empty);
         assert!(app.source.is_none());
+    }
+
+    #[test]
+    fn 紅字的順序和主程式不存在的訊息() {
+        let mut app = app_with_form();
+        assert_eq!(app.form_error(), None);
+        let mut scan = moved_scan();
+        scan.files[0].path = "bin/New.exe".into();
+        scan.exes = vec!["bin/New.exe".into()];
+        app.begin_change("moved".into());
+        app.finish_change(Ok(scan));
+        let missing = texts::MAIN_MISSING.fill(app.lang, &[("p", "App.exe")]);
+        assert_eq!(app.form_error(), Some(missing.clone()));
+
+        app.preview = Preview::Failed("預覽".into());
+        assert_eq!(app.form_error().as_deref(), Some("預覽"));
+        app.error = Some("操作".into());
+        assert_eq!(app.form_error().as_deref(), Some("操作"));
+        app.error = None;
+        app.preview = Preview::NoIcon;
+        assert_eq!(app.form_error(), Some(missing));
+
+        app.choose_main(0);
+        assert_eq!(app.form_error(), None);
+    }
+
+    #[test]
+    fn 主程式訊息只顯示檔名_沒有執行檔時不顯示() {
+        let mut app = app_with_form();
+        app.form.as_mut().unwrap().main = "bin/Old.exe".into();
+        app.form.as_mut().unwrap().main_ok = false;
+        assert_eq!(
+            app.form_error(),
+            Some(texts::MAIN_MISSING.fill(app.lang, &[("p", "Old.exe")]))
+        );
+        app.source.as_mut().unwrap().exes.clear();
+        assert_eq!(app.form_error(), None);
+
+        // 原本就沒有主程式時也不顯示
+        app.source.as_mut().unwrap().exes = vec!["App.exe".into()];
+        app.form.as_mut().unwrap().main.clear();
+        assert_eq!(app.form_error(), None);
+    }
+
+    #[test]
+    fn 主程式不存在的訊息一行放得下() {
+        let dw = factory();
+        let mut bad = Vec::new();
+        for lang in Lang::ALL {
+            let fonts = Fonts::new(&dw, lang).unwrap();
+            let s = texts::MAIN_MISSING.fill(lang, &[("p", "DewTestEnd.exe")]);
+            let need = text::measure(&dw, &s, &fonts.error, 10_000.0).0;
+            let room = width(&form_error_rect(0.0));
+            if need > room {
+                bad.push(format!("{lang:?} {s}：需要 {need}，只有 {room}"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]

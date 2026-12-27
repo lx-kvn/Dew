@@ -79,6 +79,12 @@ ui::texts! {
         en: "“{p}” in the source folder couldn’t be read.",
         ja: "ソースフォルダー内の「{p}」を読み込めませんでした。",
     }
+    ERR_READ_ROOT {
+        tw: "無法讀取此資料夾。",
+        cn: "无法读取此文件夹。",
+        en: "This folder couldn’t be read.",
+        ja: "このフォルダーを読み込めませんでした。",
+    }
     ERR_LINK {
         tw: "來源資料夾中的「{p}」是符號連結或目錄連接，無法打包。請改用實際的檔案或資料夾。",
         cn: "源文件夹中的“{p}”是符号链接或目录联接，无法打包。请改用实际的文件或文件夹。",
