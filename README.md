@@ -43,8 +43,10 @@ Dew packages a Windows app into a single setup file. To install the app, people 
 - Make installers in the Dew app or from the command line.
 - Install for the current user or for all users, and choose whether people can change this.
 - Add a command-line tool in your app to PATH.
-- Optionally create a desktop shortcut.
+- Create a desktop shortcut. People can clear the check box after the installation to remove it.
+- Install and uninstall silently from a script or a deployment tool.
 - Use the icon in your app or your own PNG, with optional rounded corners.
+- Check for new versions of Dew, manually or automatically.
 - Dew adds about 1.5 MB to your app. The installer has no runtime to download.
 
 <table>
@@ -112,7 +114,9 @@ gh attestation verify Dew-0.1.0-setup.exe -R lx-kvn/Dew
 
 Make another installer with the same app ID and a new version. When people run the new installer, it updates the installed app.
 
-Apps do not update automatically. Dew and the installers it makes never connect to the internet.
+Apps do not update automatically. The installers that Dew makes never connect to the internet.
+
+The Dew app connects to the internet only to check for a new version of Dew. It gets the list of releases from GitHub and sends no information about you or your apps. The automatic check is off by default. You can turn it on or check manually in **Settings**. Dew does not download updates. It only opens the download page.
 
 ## What an installer changes
 
@@ -121,7 +125,7 @@ Apps do not update automatically. Dew and the installers it makes never connect 
 | App files | `%LOCALAPPDATA%\Programs` | `%ProgramFiles%` |
 | Uninstaller and installation record | `%LOCALAPPDATA%\Installer Cache` | `%ProgramFiles%\Common Files\Installer Cache` |
 | Start menu shortcut | The user's Start menu | The Start menu for all users |
-| Desktop shortcut, if you turn it on | The user's desktop | The public desktop |
+| Desktop shortcut, unless you turn it off | The user's desktop | The public desktop |
 
 The installer also adds the app to **Installed apps** in Windows Settings. If you choose a command-line tool, its folder is added to PATH.
 
@@ -130,6 +134,52 @@ Uninstalling removes these items and keeps the following files:
 - Files that were modified after installation.
 - Files that the person or the app added to the installation folder.
 - Data that the app stores elsewhere, such as settings in `%APPDATA%`.
+
+## Silent installation
+
+To install without any windows, for example from a script or a deployment tool, run the setup file with `/quiet`:
+
+```powershell
+& ".\My App-1.0.0-setup.exe" /quiet | Out-Null; $LASTEXITCODE
+```
+
+PowerShell does not wait for the setup file by itself. `| Out-Null` makes it wait, and `$LASTEXITCODE` then shows the exit code.
+
+| Option | Description |
+|---|---|
+| `/quiet` | Required. Shows no windows |
+| `/currentuser` | Installs for the current user |
+| `/allusers` | Installs for all users. Run it as an administrator |
+| `"/dir=D:\Apps\My App"` | Installs in this folder. The first installation only |
+| `/closeapps` | Asks the app to close if it is running, and waits up to 10 seconds |
+| `/forcecloseapps` | Same as `/closeapps`, but ends the app if it does not close. Unsaved changes are lost |
+| `/allowdowngrade` | Allows an older version to replace a newer one |
+
+If you do not choose a scope, an installed app keeps its scope, and a new app uses the scope you set when you made the installer.
+
+With `/allusers`, Dew creates any missing folders in the path so that only administrators can change them. If a folder in the path already exists and standard users can change it, the installer stops.
+
+If your deployment tool runs the installer as the `SYSTEM` account, use `/allusers`. In that case, `/closeapps` can't close an app that a user is running, so use `/forcecloseapps` instead.
+
+To uninstall without any windows, run the command in the `QuietUninstallString` value of the app's uninstall entry in the registry. It also accepts `/closeapps` and `/forcecloseapps`.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Completed |
+| 1 | Failed. All changes were rolled back |
+| 2 | An option is not valid, or the program could not start |
+| 10 | Administrator rights are required |
+| 11 | The app is running, or its files are in use |
+| 12 | A newer version is installed |
+| 13 | The installation folder is already in use |
+| 14 | The folder in `/dir` cannot be used |
+| 15 | The app cannot be installed in this scope |
+| 16 | The app is installed, but its installation record cannot be read |
+| 20 | Not completed. Some changes remain. Run it again to finish |
+
+More codes might be added later, so treat any other nonzero code as a failure.
+
+Each run replaces a log file in `Installer Cache\_logs`, in the location shown in the table above. The log file stays after the app is uninstalled.
 
 ## Command line
 
@@ -155,10 +205,10 @@ Keep the configuration file with your source code, and use the same app ID for e
 
 - Dew cannot install dependencies such as the Visual C++ or .NET runtimes.
 - Dew cannot set up file associations, services, or scheduled tasks.
-- Installers have no silent mode.
+- Apps installed with an installer made by Dew 0.1.0 cannot be uninstalled silently until they are updated with an installer made by Dew 0.2.0 or later.
 - Signing an installer with your own certificate has not been tested. The uninstaller stays unsigned even if you sign the installer.
 - Closing apps built with Electron during an update has not been tested.
-- When you uninstall an app that was installed for the current user, a copy of the uninstaller stays in the temporary folder. It is removed the next time any installer or uninstaller made with Dew runs.
+- When you uninstall an app that was installed for the current user, a copy of the uninstaller stays in the temporary folder. If you uninstall silently, the copy stays in `Installer Cache` instead. It is removed the next time any installer or uninstaller made with Dew runs.
 
 Features under consideration are listed in [Issues](https://github.com/lx-kvn/Dew/labels/enhancement).
 

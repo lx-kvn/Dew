@@ -261,7 +261,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [150](m7/150-desktop-shortcut-journal.md) | 桌面的位置、兩種日誌項目、允許的根和還原 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [151](m7/151-desktop-shortcut-install.md) | 安裝和更新時處理桌面捷徑 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [152](m7/152-packager-desktop-switch.md) | 打包工具的「建立桌面捷徑」開關 | 否 | DeepSeek | Opus，畫面由使用者確認 | 完成 |
-| [153](m7/153-desktop-shortcut-test.md) | 虛擬機測試、畫面確認和 README | 否 | Opus | 畫面由使用者確認 | 進行中 |
+| [153](m7/153-desktop-shortcut-test.md) | 虛擬機測試、畫面確認和 README | 否 | Opus | 畫面由使用者確認 | 完成 |
 
 依賴關係是 149 → 150 → 151。149 → 152。153 依賴 151 和 152。
 
@@ -280,7 +280,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [160](m7/160-desktop-shortcut-default-on.md) | 新的設定預設建立桌面捷徑 | 否 | DeepSeek | Opus | 完成 |
 | [161](m7/161-desktop-shortcut-after-install.md) | 安裝完成之後移除或重新建立桌面捷徑 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [162](m7/162-desktop-shortcut-checkbox.md) | 安裝完成畫面的「建立桌面捷徑」勾選框 | 否 | Sonnet | Opus 逐行審查 | 完成 |
-| [163](m7/163-silent-vm-test-and-readme.md) | 無訊息安裝的虛擬機測試和 README | 否 | Opus | README 由使用者確認 | 進行中 |
+| [163](m7/163-silent-vm-test-and-readme.md) | 無訊息安裝的虛擬機測試和 README | 否 | Opus | README 由使用者確認 | 完成 |
 | [164](m7/164-silent-system-account.md) | 以 `SYSTEM` 帳號執行無訊息安裝 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [165](m7/165-packager-dll-protection.md) | `Dew.exe` 和命令列只從 System32 載入 DLL | 否 | DeepSeek | Opus，並以假 DLL 測試 | 完成 |
 | [166](m7/166-update-check-core.md) | 檢查更新的查詢和設定 | 否 | DeepSeek | Opus 逐行審查 | 完成 |

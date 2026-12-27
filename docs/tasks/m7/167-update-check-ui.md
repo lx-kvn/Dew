@@ -1,6 +1,6 @@
 # 167：檢查更新的畫面
 
-- 狀態：完成（commit `feat(packager): 新增檢查更新的畫面`）。畫面和 README 還沒有由使用者確認
+- 狀態：完成（commit `feat(packager): 新增檢查更新的畫面`）。使用者在 2026-12-27 確認了畫面和 README
 - 危險區：否
 - 建議模型：DeepSeek
 - 審查：Opus 逐行審查，畫面由使用者確認
