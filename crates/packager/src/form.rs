@@ -207,6 +207,19 @@ impl Form {
         self.id.follow(&self.publisher, &self.name);
     }
 
+    /// 把要打包的資料夾換成 `scan` 掃描的那一個，使用者填寫的資料保留。
+    /// 找不到原本的主程式時不自動選擇其他檔案，也不重新推測名稱。
+    pub fn change_source(&mut self, scan: &Scan) {
+        self.source = scan.source.clone();
+        self.main_ok = scan.files.iter().any(|f| f.path == self.main);
+        self.version = guess_version(scan, &self.main, self.main_ok);
+        if !self.name_touched && self.main_ok {
+            self.name = guess_name(scan, &self.main);
+            self.id.follow(&self.publisher, &self.name);
+        }
+        self.path_ok = self.path_exe.as_ref().is_none_or(|p| scan.exes.contains(p));
+    }
+
     /// 實際會用的安裝資料夾名：自己指定過的照留，不然跟著現在的名稱和可讀 ID 算。
     pub fn folder_name(&self) -> String {
         self.folder_custom
@@ -412,6 +425,70 @@ mod tests {
             scope_locked: false,
             source: PathBuf::from("Nope"),
         }
+    }
+
+    /// 另一個資料夾的掃描結果。
+    fn other_scan(exes: &[&str]) -> Scan {
+        Scan {
+            source: PathBuf::from("Nope").join("other-folder"),
+            ..scan(exes)
+        }
+    }
+
+    #[test]
+    fn 換到有相同主程式的資料夾只改來源和版本() {
+        let mut f = Form::new(&scan(&["Haze.exe"]), Some(&config("com.lai.haze")));
+        f.version = "1.2.3".into();
+        let before = f.clone();
+        let next = other_scan(&["Haze.exe"]);
+        f.change_source(&next);
+        assert_eq!(f.source_dir(), next.source);
+        assert_eq!(f.version, "", "版本重新讀取，假的檔案讀不到");
+        assert!(f.main_ok);
+        let want = Form {
+            source: next.source.clone(),
+            version: String::new(),
+            ..before
+        };
+        assert_eq!(format!("{f:?}"), format!("{want:?}"));
+    }
+
+    #[test]
+    fn 換到沒有主程式的資料夾不改主程式() {
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        f.set_publisher("Lai");
+        f.version = "1.0.0".into();
+        assert!(f.can_make());
+        f.change_source(&other_scan(&["Other.exe"]));
+        assert_eq!(f.main, "Haze.exe");
+        assert!(!f.main_ok);
+        assert_eq!(f.name, "Haze", "找不到主程式時不重新推測名稱");
+        f.version = "1.0.0".into();
+        assert!(!f.can_make());
+    }
+
+    #[test]
+    fn 換資料夾後重新檢查加入_path_的執行檔() {
+        let first = scan(&["Haze.exe", "tool.exe"]);
+        let mut f = Form::new(&first, None);
+        f.set_path_exe(Some("tool.exe"));
+        f.change_source(&other_scan(&["Haze.exe"]));
+        assert_eq!(f.path_exe(), Some("tool.exe"));
+        assert_eq!(f.path_error(), Some(PathError::Missing));
+        f.change_source(&first);
+        assert_eq!(f.path_error(), None);
+    }
+
+    #[test]
+    fn 換資料夾後只有沒改過的名稱會重新推測() {
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        f.name = "舊的推測".into();
+        f.change_source(&other_scan(&["Haze.exe"]));
+        assert_eq!(f.name, "Haze");
+
+        f.set_name("My App");
+        f.change_source(&other_scan(&["Haze.exe"]));
+        assert_eq!(f.name, "My App");
     }
 
     #[test]

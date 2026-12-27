@@ -151,11 +151,17 @@ ui::texts! {
         en: "Use App’s Icon",
         ja: "アプリから取得",
     }
-    RESET {
-        tw: "選擇其他資料夾",
-        cn: "选择其他文件夹",
-        en: "Change Folder",
-        ja: "フォルダーを変更",
+    CHANGE_FOLDER {
+        tw: "變更資料夾",
+        cn: "更改文件夹",
+        en: "Change",
+        ja: "変更",
+    }
+    SOURCE_MISSING {
+        tw: "找不到資料夾「{p}」。請選擇 App 目前所在的資料夾。",
+        cn: "找不到文件夹“{p}”。请选择应用当前所在的文件夹。",
+        en: "The folder “{p}” can’t be found. Choose the folder that contains the app.",
+        ja: "フォルダー「{p}」が見つかりません。アプリのあるフォルダーを選択してください。",
     }
     MAKE {
         tw: "製作安裝檔",
@@ -310,8 +316,8 @@ ui::texts! {
     SOURCE_STATS {
         tw: "{count} 個檔案，共 {size}",
         cn: "{count} 个文件，共 {size}",
-        en: "Files: {count}, total size: {size}",
-        ja: "ファイル数: {count}、合計: {size}",
+        en: "Files: {count} ({size})",
+        ja: "{count} ファイル（{size}）",
     }
     NO_ICON {
         tw: "沒有圖示",

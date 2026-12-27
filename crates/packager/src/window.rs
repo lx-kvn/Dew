@@ -27,6 +27,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 
+use builder::Scan;
+
 use crate::dialog;
 use crate::make;
 use crate::settings::{LangChoice, Store};
@@ -55,6 +57,10 @@ const WM_BUILT: u32 = WM_APP + 4;
 const WM_RECENT_ICON: u32 = WM_APP + 5;
 /// 背景查完有沒有新版本，結果放在 [`UPDATE_INBOX`]。
 const WM_UPDATE: u32 = WM_APP + 6;
+/// 設定檔記錄的資料夾不存在，畫面更新之後開啟選擇資料夾的對話框。設定檔放在 [`MISSING_SOURCE`]。
+const WM_PICK_SOURCE: u32 = WM_APP + 7;
+/// 背景掃描完要換上的資料夾，結果放在 [`CHANGE_INBOX`]。
+const WM_CHANGED: u32 = WM_APP + 8;
 /// 動畫中一格從開始算起，最多花多久處理訊息（ms）。照空殼的做法：剩下的留到下一格。
 const MSG_BUDGET_MS: f64 = 2.5;
 /// 打字欄位的控制項 ID 從這個開始（名稱、版本、發行者、可讀 ID、撞名時的名稱）。
@@ -65,7 +71,11 @@ const BASE_EDIT_COUNT: usize = 4;
 
 /// 背景執行緒把結果放這裡，再用 `PostMessageW` 叫視窗來拿。
 /// 讀取中不收新的東西，所以同時最多只有一份。
-static INBOX: Mutex<Option<Loaded>> = Mutex::new(None);
+static INBOX: Mutex<Option<LoadResult>> = Mutex::new(None);
+/// 更換資料夾的掃描結果。和 [`INBOX`] 分開，才不會被當成開啟新的資料夾。
+static CHANGE_INBOX: Mutex<Option<std::result::Result<Scan, String>>> = Mutex::new(None);
+/// 來源資料夾不存在的那一個設定檔，等 `WM_PICK_SOURCE` 處理。
+static MISSING_SOURCE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// 預覽算好的結果：第幾次要的，加上 PNG（沒圖示是 `None`）或錯誤訊息。
 type IconResult = (u64, std::result::Result<Option<Vec<u8>>, String>);
@@ -373,7 +383,20 @@ fn open_download(hwnd: HWND) {
 enum Dropped {
     Folder(PathBuf),
     Config(PathBuf),
+    /// 設定檔，來源資料夾改用使用者選擇的位置
+    ConfigAt {
+        config: PathBuf,
+        source: PathBuf,
+    },
     Other,
+}
+
+/// 背景讀取的結果。
+enum LoadResult {
+    /// 裝箱是因為它比另一個變體大很多
+    Done(Box<Loaded>),
+    /// 設定檔讀取成功，但是它記錄的來源資料夾不存在
+    SourceMissing { config: PathBuf, source: PathBuf },
 }
 
 fn classify(path: &Path) -> Dropped {
@@ -391,21 +414,46 @@ fn classify(path: &Path) -> Dropped {
 }
 
 /// 在背景執行緒跑的事：掃資料夾，或先讀設定檔再掃它指的資料夾。
-fn load(target: Dropped, lang: Lang) -> Loaded {
+fn load(target: Dropped, lang: Lang) -> LoadResult {
     let result = match target {
         Dropped::Folder(p) => builder::scan(&p)
             .map(|s| (s, None))
             .map_err(|e| builder::build_message(&e, lang)),
-        Dropped::Config(p) => builder::BuildConfig::load(&p)
-            .map_err(|e| builder::config_message(&e, lang))
-            .and_then(|cfg| {
-                let scan =
-                    builder::scan(&cfg.source).map_err(|e| builder::build_message(&e, lang))?;
-                Ok((scan, Some((p, cfg))))
-            }),
+        Dropped::Config(p) => return load_config(p, None, lang),
+        Dropped::ConfigAt { config, source } => return load_config(config, Some(source), lang),
         Dropped::Other => Err(texts::DROP_REJECTED.get(lang).to_string()),
     };
-    Loaded { result }
+    LoadResult::Done(Box::new(Loaded { result }))
+}
+
+/// 讀設定檔再掃描來源資料夾。`source` 有值時用它取代設定檔記錄的資料夾。
+/// 這裡不寫入設定檔，新的位置在製作安裝檔時才會儲存。
+fn load_config(path: PathBuf, source: Option<PathBuf>, lang: Lang) -> LoadResult {
+    let mut cfg = match builder::BuildConfig::load(&path) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            return LoadResult::Done(Box::new(Loaded {
+                result: Err(builder::config_message(&e, lang)),
+            }));
+        }
+    };
+    match source {
+        Some(source) => cfg.source = source,
+        None => {
+            let missing = std::fs::metadata(&cfg.source)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            if missing {
+                return LoadResult::SourceMissing {
+                    config: path,
+                    source: cfg.source,
+                };
+            }
+        }
+    }
+    let result = builder::scan(&cfg.source)
+        .map(|scan| (scan, Some((path, cfg))))
+        .map_err(|e| builder::build_message(&e, lang));
+    LoadResult::Done(Box::new(Loaded { result }))
 }
 
 /// 收下一個路徑：能用就開始背景掃描，不能用就顯示紅字。
@@ -428,10 +476,9 @@ fn start(hwnd: HWND, target: Dropped) {
         return;
     };
     let name = match &target {
-        Dropped::Folder(path) | Dropped::Config(path) => path
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string()),
+        Dropped::Folder(path) | Dropped::Config(path) | Dropped::ConfigAt { config: path, .. } => {
+            last_name(path)
+        }
         Dropped::Other => return,
     };
     if with_app(|a| a.start_loading(name)).is_none() {
@@ -451,6 +498,64 @@ fn start(hwnd: HWND, target: Dropped) {
             let _ = PostMessageW(Some(HWND(hwnd_raw as _)), WM_LOADED, WPARAM(0), LPARAM(0));
         }
     });
+}
+
+/// 路徑的最後一段名稱。沒有名稱時（例如磁碟機根目錄）用整個路徑。
+fn last_name(path: &Path) -> String {
+    path.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// 「變更資料夾」：選一個資料夾，在背景掃描，填寫的資料保留。取消時什麼都不變。
+fn change_folder(hwnd: HWND, lang: Lang) {
+    let Some(current) = with_app(|a| a.source.as_ref().map(|s| s.source.clone())).flatten() else {
+        return;
+    };
+    let Some(path) = dialog::pick_folder(hwnd, lang, current.parent()) else {
+        return;
+    };
+    // 對話框開著時會處理訊息，所以要重新確認畫面還是原本那一個資料夾的填資料頁
+    let unchanged = with_app(|a| {
+        a.page == Page::Form && a.source.as_ref().is_some_and(|s| s.source == current)
+    })
+    .unwrap_or(false);
+    if !unchanged || with_app(|a| a.begin_change(last_name(&path))).is_none() {
+        return;
+    }
+    fit_window(hwnd);
+    place_edits(hwnd);
+    invalidate(hwnd);
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let result = builder::scan(&path).map_err(|e| builder::build_message(&e, lang));
+        if let Ok(mut slot) = CHANGE_INBOX.lock() {
+            *slot = Some(result);
+        }
+        // SAFETY: 視窗已經關掉的話 PostMessage 只會失敗，不會出事
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd_raw as _)), WM_CHANGED, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+/// 設定檔記錄的資料夾不存在：讓使用者選 App 目前所在的資料夾，再重新開啟設定檔。
+/// 取消時停在歡迎頁，錯誤訊息保留。
+fn pick_missing_source(hwnd: HWND) {
+    let Some(config) = MISSING_SOURCE.lock().ok().and_then(|mut slot| slot.take()) else {
+        return;
+    };
+    let on_welcome = || with_app(|a| a.page == Page::Empty && !a.settings_open).unwrap_or(false);
+    let Some(lang) = with_app(|a| a.lang).filter(|_| on_welcome()) else {
+        return;
+    };
+    let Some(source) = dialog::pick_folder(hwnd, lang, config.parent()) else {
+        return;
+    };
+    // 對話框開著時會處理訊息，畫面可能已經換頁
+    if on_welcome() {
+        start(hwnd, Dropped::ConfigAt { config, source });
+    }
 }
 
 /// 取出拖進來的第一個項目。
@@ -845,10 +950,11 @@ fn do_action(hwnd: HWND, hit: Hit) {
     };
     match hit {
         Hit::PickFolder => {
-            if let Some(path) = dialog::pick_folder(hwnd, lang) {
+            if let Some(path) = dialog::pick_folder(hwnd, lang, None) {
                 begin(hwnd, path);
             }
         }
+        Hit::ChangeFolder => change_folder(hwnd, lang),
         Hit::PickConfig => {
             if let Some(path) = dialog::pick_config(hwnd, lang) {
                 begin(hwnd, path);
@@ -1280,6 +1386,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         WM_LOADED => {
             let loaded = INBOX.lock().ok().and_then(|mut slot| slot.take());
+            let mut missing = None;
+            let loaded = loaded.map(|result| match result {
+                LoadResult::Done(l) => *l,
+                LoadResult::SourceMissing { config, source } => {
+                    missing = Some(config);
+                    let lang = with_app(|a| a.lang).unwrap_or(Lang::En);
+                    let name = last_name(&source);
+                    Loaded {
+                        result: Err(texts::SOURCE_MISSING.fill(lang, &[("p", &name)])),
+                    }
+                }
+            });
             if let Some(l) = loaded {
                 // 從設定檔開啟成功的才記到最近使用的清單
                 if let Ok((_, Some((path, cfg)))) = &l.result {
@@ -1287,6 +1405,35 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     remember(store.as_ref(), path, &cfg.name);
                 }
                 with_app(|a| a.finish_loading(l));
+                fit_window(hwnd);
+                sync_edits(hwnd);
+                place_edits(hwnd);
+                request_preview(hwnd);
+            }
+            invalidate(hwnd);
+            if let Some(config) = missing
+                && let Ok(mut slot) = MISSING_SOURCE.lock()
+            {
+                *slot = Some(config);
+                drop(slot);
+                // 先把歡迎頁和錯誤訊息畫出來，再開對話框
+                // SAFETY: 本視窗；這裡沒有借用狀態
+                unsafe {
+                    let _ = UpdateWindow(hwnd);
+                    let _ = PostMessageW(Some(hwnd), WM_PICK_SOURCE, WPARAM(0), LPARAM(0));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_PICK_SOURCE => {
+            pick_missing_source(hwnd);
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_CHANGED => {
+            let done = CHANGE_INBOX.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(result) = done {
+                with_app(|a| a.finish_change(result));
                 fit_window(hwnd);
                 sync_edits(hwnd);
                 place_edits(hwnd);
@@ -1789,19 +1936,76 @@ mod tests {
         }
     }
 
+    /// 讀取的結果，不是「來源資料夾不存在」。
+    fn loaded(target: Dropped) -> Loaded {
+        match load(target, Lang::ZhTw) {
+            LoadResult::Done(l) => *l,
+            LoadResult::SourceMissing { .. } => panic!("來源資料夾不存在"),
+        }
+    }
+
+    #[test]
+    fn 設定檔的來源資料夾存在_不存在_指定新的位置() {
+        let t = Tmp::new("source-missing");
+        let old = t.0.join("app");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("App.exe"), "MZ").unwrap();
+        let path = t.0.join("a.dew.json");
+        let cfg = builder::BuildConfig {
+            readable_id: "com.example.app".into(),
+            name: "App".into(),
+            publisher: String::new(),
+            copyright: String::new(),
+            folder_name: "App".into(),
+            conflict_folder_name: None,
+            main_exe: "App.exe".into(),
+            path_exe: None,
+            desktop_shortcut: true,
+            icon: builder::IconSource::None,
+            round_icon: false,
+            scope_default: payload::InstallScope::User,
+            scope_locked: false,
+            source: old.clone(),
+        };
+        cfg.save(&path).unwrap();
+        let ok = loaded(Dropped::Config(path.clone())).result.unwrap();
+        assert_eq!(ok.0.files.len(), 1);
+
+        let new = t.0.join("moved");
+        std::fs::rename(&old, &new).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let LoadResult::SourceMissing { config, source } =
+            load(Dropped::Config(path.clone()), Lang::ZhTw)
+        else {
+            panic!("來源資料夾應該不存在");
+        };
+        assert_eq!(config, path);
+        assert_eq!(source.file_name(), old.file_name());
+
+        let (scan, config) = loaded(Dropped::ConfigAt {
+            config: path.clone(),
+            source: new.clone(),
+        })
+        .result
+        .unwrap();
+        assert_eq!(scan.source, new);
+        assert_eq!(config.unwrap().1.source, new);
+        assert_eq!(std::fs::read(&path).unwrap(), before, "不修改設定檔");
+    }
+
     #[test]
     fn 掃描資料夾和壞設定檔() {
         let t = Tmp::new("load");
         let dir = t.0.join("app");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("App.exe"), "MZ").unwrap();
-        let ok = load(Dropped::Folder(dir), Lang::ZhTw).result.unwrap();
+        let ok = loaded(Dropped::Folder(dir)).result.unwrap();
         assert_eq!(ok.0.files.len(), 1);
         assert!(ok.1.is_none());
 
         let bad = t.0.join("bad.json");
         std::fs::write(&bad, "不是 json").unwrap();
-        let err = load(Dropped::Config(bad), Lang::ZhTw).result.unwrap_err();
+        let err = loaded(Dropped::Config(bad)).result.unwrap_err();
         assert!(err.contains("bad.json"), "{err}");
     }
 

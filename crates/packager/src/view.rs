@@ -93,7 +93,10 @@ pub enum Hit {
     /// 「允許在安裝時變更安裝範圍」開關（在「進階」裡）
     ScopeChangeable,
     Make,
+    /// 填資料頁的「返回」：清除資料，回歡迎頁
     Reset,
+    /// 填資料頁的「變更資料夾」：換要打包的資料夾，保留填寫的資料
+    ChangeFolder,
     /// 在檔案總管中顯示做好的安裝檔
     Reveal,
     /// 製作另一個（回空白頁）
@@ -221,7 +224,7 @@ pub fn version_hint_rect() -> D2D_RECT_F {
     rect(FIELD_X, 138.0, FIELD_R, 154.0)
 }
 
-/// 填資料頁底下那排（選擇其他資料夾、資料夾資訊、製作、紅字）要往下移多少。
+/// 填資料頁底下那排（返回、資料夾資訊、變更資料夾、製作、紅字）要往下移多少。
 pub fn form_dy(adv_open: bool) -> f32 {
     VERSION_ROW + if adv_open { ADV_EXTRA } else { 0.0 }
 }
@@ -330,12 +333,13 @@ pub fn switch_track() -> D2D_RECT_F {
     rect(32.0, 160.0, 72.0, 184.0)
 }
 
-/// 填資料頁底下顯示資料夾名稱、檔案數和安裝到哪個資料夾名的地方（最多三行），夾在兩個按鈕中間。
+/// 填資料頁底下顯示資料夾名稱、檔案數和安裝到哪個資料夾名的地方（最多三行），
+/// 左邊是「返回」，右邊是「變更資料夾」。
 pub fn info_rect(dy: f32, lang: Lang) -> D2D_RECT_F {
     rect(
         reset_rect(dy, lang).right + 12.0,
         380.0 + dy,
-        make_rect(dy, lang).left - 12.0,
+        change_folder_rect(dy, lang).left - 12.0,
         432.0 + dy,
     )
 }
@@ -345,10 +349,17 @@ pub fn form_error_rect(dy: f32) -> D2D_RECT_F {
     rect(32.0, 434.0 + dy, W - 32.0, 456.0 + dy)
 }
 
-/// 「選擇其他資料夾」：左緣固定，寬度跟著文字，最少 116。
+/// 「返回」：左緣固定，寬度跟著文字，最少 64。
 pub fn reset_rect(dy: f32, lang: Lang) -> D2D_RECT_F {
-    let w = text_button_width(texts::RESET.get(lang), 116.0);
+    let w = text_button_width(texts::BACK.get(lang), 64.0);
     rect(32.0, 398.0 + dy, 32.0 + w, 430.0 + dy)
+}
+
+/// 「變更資料夾」：在「製作安裝檔」左邊 8，寬度跟著文字，最少 64。
+pub fn change_folder_rect(dy: f32, lang: Lang) -> D2D_RECT_F {
+    let right = make_rect(dy, lang).left - 8.0;
+    let w = text_button_width(texts::CHANGE_FOLDER.get(lang), 64.0);
+    rect(right - w, 398.0 + dy, right, 430.0 + dy)
 }
 
 /// 「製作安裝檔」：右緣固定，寬度跟著文字，最少 116。
@@ -556,6 +567,7 @@ fn layout_with(
                 v.push((Hit::ScopeChangeable, scope_changeable_row()));
             }
             v.push((Hit::Reset, reset_rect(dy, lang)));
+            v.push((Hit::ChangeFolder, change_folder_rect(dy, lang)));
             v.push((Hit::Make, make_rect(dy, lang)));
             v
         }
@@ -699,6 +711,8 @@ pub struct App {
     pub error: Option<String>,
     /// 讀取中顯示的名字
     pub loading_name: String,
+    /// 正在更換要打包的資料夾時，記住「進階」原本是否展開
+    changing: Option<bool>,
     /// 掃描結果
     pub source: Option<Scan>,
     /// 從設定檔來的才有
@@ -828,6 +842,7 @@ impl App {
             tracking: false,
             error: None,
             loading_name: String::new(),
+            changing: None,
             source: None,
             config: None,
             form: None,
@@ -961,7 +976,12 @@ impl App {
                         Hit::ScopeChangeable,
                     ]));
                 }
-                v.extend(btns(&[Hit::Round, Hit::Make]));
+                v.extend(btns(&[
+                    Hit::Round,
+                    Hit::Reset,
+                    Hit::ChangeFolder,
+                    Hit::Make,
+                ]));
                 v
             }
             Page::Done => btns(&[Hit::Again, Hit::Reveal]),
@@ -1259,6 +1279,7 @@ impl App {
 
     /// 開始背景掃描，畫面換成「正在讀取…」。
     pub fn start_loading(&mut self, name: String) {
+        self.changing = None;
         self.page = Page::Loading;
         self.loading_name = name;
         self.error = None;
@@ -1314,7 +1335,45 @@ impl App {
         }
     }
 
+    /// 開始掃描要換上的資料夾，畫面換成「正在讀取…」。填寫的資料全部保留。
+    pub fn begin_change(&mut self, name: String) {
+        self.changing = Some(self.adv_open);
+        self.page = Page::Loading;
+        self.loading_name = name;
+        self.error = None;
+        self.leave_page();
+        self.focus_field = None;
+    }
+
+    /// 要換上的資料夾掃描完了，回填資料頁。失敗時保留原本的資料，只顯示錯誤。
+    /// 沒有在更換資料夾時忽略。
+    pub fn finish_change(&mut self, result: std::result::Result<Scan, String>) {
+        let Some(adv_open) = self.changing.take() else {
+            return;
+        };
+        self.page = Page::Form;
+        self.adv_open = adv_open;
+        // 一併讓「進階」直接停在原本的狀態
+        self.leave_page();
+        match result {
+            Ok(scan) => {
+                if let Some(form) = self.form.as_mut() {
+                    form.change_source(&scan);
+                }
+                self.source = Some(scan);
+                self.error = None;
+                // 舊的預覽不能留到新的資料夾上。找不到主程式時不會要新的預覽，
+                // 所以這裡也要讓還在算的舊預覽失效。
+                self.preview_gen += 1;
+                self.preview = Preview::Pending;
+                self.preview_version += 1;
+            }
+            Err(msg) => self.error = Some(msg),
+        }
+    }
+
     fn clear_data(&mut self) {
+        self.changing = None;
         self.source = None;
         self.config = None;
         self.form = None;
@@ -1330,7 +1389,7 @@ impl App {
         self.preview_gen += 1;
     }
 
-    /// 「選擇其他資料夾」：回空白頁。
+    /// 填資料頁的「返回」和完成頁的「製作另一個」：回空白頁。
     pub fn reset(&mut self) {
         self.clear_data();
         self.page = Page::Empty;
@@ -2602,13 +2661,14 @@ impl App {
             );
         }
 
-        // 底下：重選、資料夾資訊、製作
+        // 底下：返回、資料夾資訊、變更資料夾、製作
         let dy = form_dy(self.adv_open);
         let (folder, stats) = self.source_lines();
         let info = info_rect(dy, lang);
         let info_w = info.right - info.left;
+        // 名稱太長時，`field` 格式本身在畫的時候加上「…」
         draw_text(
-            &folder,
+            &fonts.fit(&folder, &fonts.field, info_w, 1),
             &fonts.field,
             rect(info.left, info.top, info.right, info.top + 18.0),
             t.text,
@@ -2627,11 +2687,13 @@ impl App {
         if fonts.fits_one_line(&joined, &fonts.hint, info_w) {
             draw_text(&joined, &fonts.hint, line(0), t.sub);
         } else {
-            draw_text(&stats, &fonts.hint, line(0), t.sub);
+            let shown = fonts.fit(&stats, &fonts.hint, info_w, 1);
+            draw_text(&shown, &fonts.hint, line(0), t.sub);
             let shown = fonts.fit(&install, &fonts.hint, info_w, 1);
             draw_text(&shown, &fonts.hint, line(1), t.sub);
         }
-        button(Hit::Reset, texts::RESET.get(lang), false);
+        button(Hit::Reset, texts::BACK.get(lang), false);
+        button(Hit::ChangeFolder, texts::CHANGE_FOLDER.get(lang), false);
         button(Hit::Make, texts::MAKE.get(lang), true);
 
         let error = self.error.clone().or(match &self.preview {
@@ -3172,13 +3234,113 @@ mod tests {
         let dw: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.unwrap();
         let fonts = Fonts::new(&dw, Lang::ZhTw).unwrap();
-        let w = info_rect(0.0, Lang::ZhTw).right - info_rect(0.0, Lang::ZhTw).left;
+        let w = 245.0;
         assert!(fonts.fits_one_line("5 個檔案，共 1.0 MB　安裝到「Haze」", &fonts.hint, w));
         let long = format!(
             "5 個檔案，共 1.0 MB　安裝到「{}」",
             "Very Long Name ".repeat(6)
         );
         assert!(!fonts.fits_one_line(&long, &fonts.hint, w));
+    }
+
+    #[test]
+    fn 檔案數的文字一行放得進資料夾資訊() {
+        let dw = factory();
+        for lang in Lang::ALL {
+            let fonts = Fonts::new(&dw, lang).unwrap();
+            let s = texts::SOURCE_STATS.fill(lang, &[("count", "12345"), ("size", "999.9 MB")]);
+            let need = text::measure(&dw, &s, &fonts.hint, 10_000.0).0;
+            let room = width(&info_rect(0.0, lang));
+            assert!(need <= room, "{lang:?} {s}：需要 {need}，只有 {room}");
+        }
+    }
+
+    /// 換上的資料夾的掃描結果。
+    fn moved_scan() -> Scan {
+        Scan {
+            source: PathBuf::from("Nope").join("moved"),
+            files: vec![builder::ScanFile {
+                path: "App.exe".into(),
+                size: 2,
+            }],
+            total_bytes: 2,
+            exes: vec!["App.exe".into()],
+        }
+    }
+
+    #[test]
+    fn 更換資料夾成功後保留資料和進階狀態() {
+        for adv in [false, true] {
+            let mut app = app_with_form();
+            app.adv_open = adv;
+            app.user_typed(2, "Lai");
+            app.error = Some("舊的錯誤".into());
+            let old_gen = app.preview_request().unwrap().gen_id;
+            app.begin_change("moved".into());
+            assert_eq!(app.page, Page::Loading);
+            assert!(app.form.is_some() && app.source.is_some());
+            assert_eq!(app.adv_open, adv);
+            app.finish_change(Ok(moved_scan()));
+            assert_eq!(app.page, Page::Form);
+            assert_eq!(app.adv_open, adv);
+            assert!(app.adv_t.is_none(), "不播放動畫");
+            assert_eq!(app.adv_progress(), if adv { 1.0 } else { 0.0 });
+            assert_eq!(app.field_text(2), "Lai");
+            assert_eq!(app.error, None);
+            let dir = moved_scan().source;
+            assert_eq!(app.source.as_ref().unwrap().source, dir);
+            assert_eq!(app.form.as_ref().unwrap().source_dir(), dir);
+            app.finish_preview(old_gen, Ok(Some(vec![1])));
+            assert_eq!(app.preview, Preview::Pending, "舊的預覽要丟掉");
+        }
+    }
+
+    #[test]
+    fn 換到沒有主程式的資料夾後舊的預覽丟掉() {
+        let mut app = app_with_form();
+        let old_gen = app.preview_request().unwrap().gen_id;
+        app.begin_change("empty".into());
+        app.finish_change(Ok(Scan {
+            files: Vec::new(),
+            exes: Vec::new(),
+            total_bytes: 0,
+            ..moved_scan()
+        }));
+        assert!(app.preview_request().is_none());
+        app.finish_preview(old_gen, Ok(Some(vec![1])));
+        assert_eq!(app.preview, Preview::NoIcon);
+    }
+
+    #[test]
+    fn 更換資料夾失敗時保留原本的資料() {
+        let mut app = app_with_form();
+        app.toggle_advanced();
+        app.user_typed(1, "3.0");
+        let dir = app.source.as_ref().unwrap().source.clone();
+        app.begin_change("moved".into());
+        app.finish_change(Err("讀不到".into()));
+        assert_eq!(app.page, Page::Form);
+        assert!(app.adv_open);
+        assert_eq!(app.error.as_deref(), Some("讀不到"));
+        assert_eq!(app.field_text(1), "3.0");
+        assert_eq!(app.source.as_ref().unwrap().source, dir);
+        assert_eq!(app.form.as_ref().unwrap().source_dir(), dir);
+    }
+
+    #[test]
+    fn 沒有在更換資料夾時忽略結果() {
+        let mut app = app_with_form();
+        let dir = app.source.as_ref().unwrap().source.clone();
+        app.finish_change(Ok(moved_scan()));
+        app.finish_change(Err("讀不到".into()));
+        assert_eq!(app.page, Page::Form);
+        assert_eq!(app.error, None);
+        assert_eq!(app.source.as_ref().unwrap().source, dir);
+
+        let mut app = new_app();
+        app.finish_change(Ok(moved_scan()));
+        assert_eq!(app.page, Page::Empty);
+        assert!(app.source.is_none());
     }
 
     #[test]
@@ -3238,6 +3400,8 @@ mod tests {
                 Stop::Btn(Hit::MainExe),
                 Stop::Btn(Hit::Advanced),
                 Stop::Btn(Hit::Round),
+                Stop::Btn(Hit::Reset),
+                Stop::Btn(Hit::ChangeFolder),
             ]
         );
         app.adv_open = true;
@@ -3256,6 +3420,8 @@ mod tests {
                 Stop::Btn(Hit::ScopeMachine),
                 Stop::Btn(Hit::ScopeChangeable),
                 Stop::Btn(Hit::Round),
+                Stop::Btn(Hit::Reset),
+                Stop::Btn(Hit::ChangeFolder),
             ]
         );
         app.form.as_mut().unwrap().version = "1.0".into();
@@ -3487,14 +3653,18 @@ mod tests {
         assert_eq!(form_height(true), 788.0);
         // 收起時底下那排往下移 20
         let closed = layout_with(Page::Form, 0, 1, false, Lang::ZhTw);
-        assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 418.0, 155.0, 450.0]);
+        assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 418.0, 96.0, 450.0]);
+        assert_rect(
+            hit_rect(&closed, Hit::ChangeFolder),
+            [307.0, 418.0, 404.0, 450.0],
+        );
         assert_rect(
             hit_rect(&closed, Hit::Make),
             [412.0, 418.0, W - 32.0, 450.0],
         );
         assert_rect(
             info_rect(form_dy(false), Lang::ZhTw),
-            [167.0, 400.0, 400.0, 452.0],
+            [108.0, 400.0, 295.0, 452.0],
         );
         assert_rect(
             form_error_rect(form_dy(false)),
@@ -3508,7 +3678,7 @@ mod tests {
         let open = layout_with(Page::Form, 0, 1, true, Lang::ZhTw);
         assert_rect(
             hit_rect(&open, Hit::Reset),
-            [32.0, 398.0 + form_dy(true), 155.0, 430.0 + form_dy(true)],
+            [32.0, 398.0 + form_dy(true), 96.0, 430.0 + form_dy(true)],
         );
         assert_rect(
             hit_rect(&open, Hit::Make),
@@ -3521,7 +3691,7 @@ mod tests {
         );
         assert_rect(
             info_rect(form_dy(true), Lang::ZhTw),
-            [167.0, 380.0 + form_dy(true), 400.0, 432.0 + form_dy(true)],
+            [108.0, 380.0 + form_dy(true), 295.0, 432.0 + form_dy(true)],
         );
         assert_rect(
             form_error_rect(form_dy(true)),
@@ -3539,7 +3709,8 @@ mod tests {
             ("PATH 提示", path_hint_rect()),
             ("資訊", info_rect(form_dy(true), Lang::ZhTw)),
             ("紅字", form_error_rect(form_dy(true))),
-            ("選擇其他資料夾", hit_rect(&open, Hit::Reset)),
+            ("返回", hit_rect(&open, Hit::Reset)),
+            ("變更資料夾", hit_rect(&open, Hit::ChangeFolder)),
             ("製作", hit_rect(&open, Hit::Make)),
         ] {
             assert!(
@@ -4099,7 +4270,8 @@ mod tests {
                         Hit::Settings => texts::SETTINGS,
                         Hit::IconPng => texts::PICK_ICON,
                         Hit::IconExe => texts::USE_EXE_ICON,
-                        Hit::Reset => texts::RESET,
+                        Hit::Reset => texts::BACK,
+                        Hit::ChangeFolder => texts::CHANGE_FOLDER,
                         Hit::Make => texts::MAKE,
                         Hit::Again => LABEL_AGAIN,
                         Hit::Reveal => LABEL_REVEAL,

@@ -16,17 +16,28 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::texts;
 
-/// 讓使用者選一個資料夾。取消或失敗回 `None`。
+/// 讓使用者選一個資料夾。預設開啟 `start`，沒有指定或找不到時使用系統的預設位置。
+/// 取消或失敗回 `None`。
 /// 對話框開著時會處理訊息，所以呼叫時不能借著視窗的狀態。
-pub fn pick_folder(owner: HWND, lang: Lang) -> Option<PathBuf> {
+pub fn pick_folder(owner: HWND, lang: Lang, start: Option<&Path>) -> Option<PathBuf> {
     let title = HSTRING::from(texts::DLG_FOLDER.get(lang));
-    // SAFETY: 一般 COM 呼叫；title 活到對話方塊關閉之後
+    let start = start.map(|p| HSTRING::from(p.as_os_str()));
+    // SAFETY: 一般 COM 呼叫；title 和 start 活到對話方塊關閉之後
     unsafe {
         let d: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         d.SetOptions(d.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
             .ok()?;
         d.SetTitle(&title).ok()?;
+        // 預設資料夾找不到就算了，交給系統
+        if let Some(start) = &start
+            && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+                PCWSTR(start.as_ptr()),
+                None::<&IBindCtx>,
+            )
+        {
+            let _ = d.SetFolder(&item);
+        }
         d.Show(Some(owner)).ok()?;
         result_path(&d.GetResult().ok()?)
     }
