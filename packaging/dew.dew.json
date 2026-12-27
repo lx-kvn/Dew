@@ -11,5 +11,6 @@
     "path": "../docs/images/dew-icon.png"
   },
   "round_icon": true,
+  "desktop_shortcut": true,
   "source": "../dist"
 }
