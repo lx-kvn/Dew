@@ -927,13 +927,15 @@ impl App {
                 .collect::<Vec<_>>()
         };
         match self.page {
-            Page::Empty if self.settings_open => btns(&[
-                Hit::Language,
-                Hit::AutoUpdate,
-                Hit::CheckUpdate,
-                Hit::Download,
-                Hit::Done,
-            ]),
+            Page::Empty if self.settings_open => {
+                // 有新版本時面板上是「開啟下載頁」，否則是「檢查更新」
+                let action = if matches!(self.update, UpdateState::Newer(_)) {
+                    Hit::Download
+                } else {
+                    Hit::CheckUpdate
+                };
+                btns(&[Hit::Language, Hit::AutoUpdate, action, Hit::Done])
+            }
             Page::Empty => {
                 let mut v = btns(&[
                     Hit::PickFolder,
@@ -1126,6 +1128,7 @@ impl App {
             _ => None,
         };
         self.update_manual = manual;
+        self.move_focus(Hit::Download, Hit::CheckUpdate);
         true
     }
 
@@ -1145,6 +1148,17 @@ impl App {
                 None => UpdateState::Idle,
             },
         };
+        if matches!(self.update, UpdateState::Newer(_)) {
+            self.move_focus(Hit::CheckUpdate, Hit::Download);
+        }
+    }
+
+    /// 設定面板的按鈕換成另一個時，鍵盤焦點跟著移過去。面板關閉時不處理，
+    /// 因為歡迎頁的新版本也使用 `Hit::Download`。
+    fn move_focus(&mut self, from: Hit, to: Hit) {
+        if self.settings_open && self.kfocus == Some(from) {
+            self.kfocus = Some(to);
+        }
     }
 
     /// 下載頁開啟失敗。設定面板開著時顯示在面板裡，否則顯示在歡迎頁。
@@ -4464,8 +4478,23 @@ mod tests {
                     &fonts.button,
                     w(welcome::check_update_rect(lang)) - 16.0,
                 ),
+                (
+                    texts::OPEN_DOWNLOAD.get(lang),
+                    &fonts.button,
+                    w(welcome::open_download_rect(lang)) - 16.0,
+                ),
             ];
             let version = texts::VERSION_LABEL.fill(lang, &[("v", env!("CARGO_PKG_VERSION"))]);
+            // 版本文字靠左，實際的右緣不可以碰到右邊的按鈕
+            let version_right = welcome::version_rect().left
+                + text::measure(&dw, &version, &fonts.field, 10_000.0).0;
+            let button = welcome::open_download_rect(lang);
+            if version_right > button.left {
+                bad.push(format!(
+                    "{lang:?} 版本文字的右緣 {version_right} 超過按鈕的左緣 {}",
+                    button.left
+                ));
+            }
             items.push((&version, &fonts.field, w(welcome::version_rect())));
             let results = [
                 UpdateState::Checking,
@@ -4834,11 +4863,12 @@ mod tests {
 
             // 直接開啟面板，不經過會清除結果的 `open_settings`
             app.settings_open = true;
-            let mut panel = vec![Hit::Language, Hit::AutoUpdate, Hit::CheckUpdate];
-            if found {
-                panel.push(Hit::Download);
-            }
-            panel.push(Hit::Done);
+            let action = if found {
+                Hit::Download
+            } else {
+                Hit::CheckUpdate
+            };
+            let mut panel = vec![Hit::Language, Hit::AutoUpdate, action, Hit::Done];
             let hits: Vec<Hit> = app.layout().into_iter().map(|(h, _)| h).collect();
             assert_eq!(hits, panel, "{state:?}");
             if state == UpdateState::Checking {
@@ -4848,8 +4878,45 @@ mod tests {
             assert_eq!(app.tab_stops(), order, "{state:?}");
             // 面板開啟時歡迎頁的位置不能點
             assert_ne!(app.hit(x, y), Some(Hit::Download), "{state:?}");
+            let (x, y) = center(&welcome::open_download_rect(app.lang));
+            if found {
+                assert_eq!(app.hit(x, y), Some(Hit::Download), "{state:?}");
+            }
             let (x, y) = center(&welcome::update_result_rect());
-            assert_eq!(app.hit(x, y), found.then_some(Hit::Download), "{state:?}");
+            assert_eq!(app.hit(x, y), None, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn 查到新版本時焦點移到開啟下載頁() {
+        for (result, want) in [
+            (newer("0.2.0"), Hit::Download),
+            (Ok(Checked::Latest), Hit::CheckUpdate),
+            (FAIL, Hit::CheckUpdate),
+        ] {
+            let mut app = welcome_app(0);
+            app.open_settings();
+            app.kfocus = Some(Hit::CheckUpdate);
+            app.begin_update_check(true);
+            app.finish_update_check(result);
+            assert_eq!(app.kfocus, Some(want));
+            assert!(app.tab_stops().contains(&Stop::Btn(want)));
+        }
+        // 再檢查一次時，「開啟下載頁」換回「檢查更新」，焦點跟著回去
+        let mut app = welcome_app(0);
+        app.open_settings();
+        app.update = UpdateState::Newer("0.2.0".into());
+        app.kfocus = Some(Hit::Download);
+        app.begin_update_check(true);
+        assert_eq!(app.kfocus, Some(Hit::CheckUpdate));
+        // 面板關閉時焦點不變
+        for focus in [Hit::CheckUpdate, Hit::Download] {
+            let mut app = welcome_app(0);
+            app.kfocus = Some(focus);
+            app.begin_update_check(true);
+            assert_eq!(app.kfocus, Some(focus));
+            app.finish_update_check(newer("0.2.0"));
+            assert_eq!(app.kfocus, Some(focus));
         }
     }
 

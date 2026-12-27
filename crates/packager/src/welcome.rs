@@ -167,7 +167,12 @@ pub fn check_update_rect(lang: Lang) -> D2D_RECT_F {
     button_rect(texts::CHECK_UPDATE.get(lang), 88.0, 250.0)
 }
 
-/// 檢查結果那一列。有新版本時整列都可以點。
+/// 有新版本時取代「檢查更新」的「開啟下載頁」，位置的算法相同。
+pub fn open_download_rect(lang: Lang) -> D2D_RECT_F {
+    button_rect(texts::OPEN_DOWNLOAD.get(lang), 88.0, 250.0)
+}
+
+/// 檢查結果那一列，只顯示文字，不能點。
 pub fn update_result_rect() -> D2D_RECT_F {
     rect(124.0, 288.0, 436.0, 306.0)
 }
@@ -206,16 +211,18 @@ pub fn layout(
 ) -> Vec<(Hit, D2D_RECT_F)> {
     let newer = matches!(update, UpdateState::Newer(_));
     if settings_open {
-        let mut v = vec![
+        // 有新版本時，「檢查更新」的位置換成「開啟下載頁」
+        let action = if newer {
+            (Hit::Download, open_download_rect(lang))
+        } else {
+            (Hit::CheckUpdate, check_update_rect(lang))
+        };
+        return vec![
             (Hit::Language, language_rect()),
             (Hit::AutoUpdate, auto_update_row()),
-            (Hit::CheckUpdate, check_update_rect(lang)),
+            action,
+            (Hit::Done, done_rect(lang)),
         ];
-        if newer {
-            v.push((Hit::Download, update_result_rect()));
-        }
-        v.push((Hit::Done, done_rect(lang)));
-        return v;
     }
     let mut v = vec![
         (Hit::PickFolder, folder_rect()),
@@ -618,24 +625,27 @@ impl Welcome<'_> {
             version_rect(),
             t.sub,
         );
-        self.button(
-            pen,
-            fonts,
-            Hit::CheckUpdate,
-            check_update_rect(self.lang),
-            texts::CHECK_UPDATE,
-            false,
-        );
+        // 條件和 `layout` 相同，兩個按鈕只畫其中一個
+        let (hit, r, label) = if matches!(self.update, UpdateState::Newer(_)) {
+            (
+                Hit::Download,
+                open_download_rect(self.lang),
+                texts::OPEN_DOWNLOAD,
+            )
+        } else {
+            (
+                Hit::CheckUpdate,
+                check_update_rect(self.lang),
+                texts::CHECK_UPDATE,
+            )
+        };
+        self.button(pen, fonts, hit, r, label, false);
         if let Some(result) = update_text(self.update, self.lang) {
             let color = match self.update {
                 UpdateState::Failed => t.danger_text,
-                UpdateState::Newer(_) => t.accent_text,
                 _ => t.sub,
             };
             pen.text(&result, &fonts.label, update_result_rect(), color);
-        }
-        if self.kfocus == Some(Hit::Download) && matches!(self.update, UpdateState::Newer(_)) {
-            pen.ring(update_result_rect(), 6.0, t.accent);
         }
 
         let failed = if self.open_failed {

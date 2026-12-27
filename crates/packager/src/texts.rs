@@ -103,6 +103,12 @@ ui::texts! {
         en: "{v} is available",
         ja: "{v} をダウンロードできます",
     }
+    OPEN_DOWNLOAD {
+        tw: "開啟下載頁",
+        cn: "打开下载页",
+        en: "Open Page",
+        ja: "ページを開く",
+    }
     UPDATE_OPEN_FAILED {
         tw: "無法開啟瀏覽器。",
         cn: "无法打开浏览器。",
