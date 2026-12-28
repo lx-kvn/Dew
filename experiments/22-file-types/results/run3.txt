@@ -1,0 +1,33 @@
+[    2s] 快照已還原
+[   14s] 已開機
+[   35s] 桌面可以使用
+[   35s] == 1 內建 App：之前和之後
+[之前 .txt] 開啟=nothing 新的程式=appidpolicyconverter,explorer,Notepad
+[SupportedTypes .txt] 開啟=nothing 新的程式=explorer,Notepad,sppsvc
+    清單=記事本,App1,Default Host Application,Windows Media Player 舊版 UserChoice=True
+[之前 .png] 開啟=nothing 新的程式=explorer,Microsoft.Lightbox
+[SupportedTypes .png] 開啟=nothing 新的程式=explorer
+    清單=小畫家,剪取工具,Microsoft 相片,記事本,App1,Default Host Application,Windows Media Player 舊版 UserChoice=True
+[   88s] == 2 RegisteredApplications
+[之前] 清單=App2,記事本,App1,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dya
+[只有RegisteredApplications] 清單=App2,App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App2,App1 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=dialog
+    圖示="C:\Users\Public\assoc\App2.exe",0 類型=App2 文件
+[沒有其他App] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\WINDOWS\system32\OpenWith.exe UserChoice=False 開啟=dialog
+    圖示=C:\WINDOWS\System32\shell32.dll,0 類型=DYB 檔案
+[  115s] == 3 其他 App 移除之後
+[之前] 清單=App2,記事本,App1,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dyc
+[舊App留下預設值] 清單=記事本,App1,Default Host Application,Windows Media Player 舊版 建議= 執行檔=C:\WINDOWS\system32\OpenWith.exe UserChoice=False 開啟=dialog
+    圖示=C:\WINDOWS\System32\shell32.dll,0 類型=Old.dyc
+[改用清單] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dyc
+    圖示="C:\Users\Public\assoc\App1.exe",0 類型=App1 文件
+[  135s] == 4 兩個 Dew App 使用相同的副檔名
+[第一個] 清單=App2,記事本,App1,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dyd
+[第二個用SupportedTypes] 清單=App2,記事本,App1,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dyd
+[移除第一個] 清單=記事本,App1,Default Host Application,Windows Media Player 舊版 建議= 執行檔=C:\WINDOWS\system32\OpenWith.exe UserChoice=False 開啟=dialog
+    圖示=C:\WINDOWS\System32\shell32.dll,0 類型=DYD 檔案
+[  155s] == 5 所有使用者
+ok
+[  163s] == 5 所有使用者（以使用者開啟）
+[所有使用者 .txt] 開啟=nothing 新的程式=explorer,Notepad
+記事本,App1,App2,Default Host Application,Windows Media Player 舊版
+[  182s] 虛擬機已關閉並歸還

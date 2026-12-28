@@ -1,0 +1,56 @@
+[    4s] 快照已還原
+[   22s] 已開機
+[   45s] 桌面可以使用
+[   45s] == 1 完全沒有登錄的副檔名
+[沒有登錄] 清單=記事本,Default Host Application,Windows Media Player 舊版 建議= 執行檔=C:\WINDOWS\system32\OpenWith.exe UserChoice=False 開啟=dialog
+[   68s] == 2 目前使用者
+[只有清單_未通知] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewb
+[只有清單] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewb
+[有預設值_未通知] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewc
+[有預設值] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewc
+[有預設值_第二次] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewc
+[只有預設值沒有清單] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewd
+[   91s] == 3 已經有其他 App 的副檔名
+.txt 之前 執行檔=C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2501.31.0_x64__8wekyb3d8bbwe\Notepad\Notepad.exe HKCU= HKLM=txtfilelegacy UserChoice=True 清單=記事本,Default Host Application,Windows Media Player 舊版
+.txt 之後 執行檔=C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2501.31.0_x64__8wekyb3d8bbwe\Notepad\Notepad.exe 清單=記事本,App1,Default Host Application,Windows Media Player 舊版 建議=記事本,App1
+.png 之前 執行檔=0x80070483 HKCU= HKLM=pngfile UserChoice=True 清單=小畫家,剪取工具,Microsoft 相片,記事本,Default Host Application,Windows Media Player 舊版
+.png 之後 執行檔=0x80070483 清單=小畫家,剪取工具,Microsoft 相片,App1,記事本,Default Host Application,Windows Media Player 舊版 建議=小畫家,剪取工具,Microsoft 相片,App1
+不可在值為 Null 的運算式上呼叫方法。
+位於 C:\Users\Public\job4.ps1:51 字元:84
++ ... ,2)) HKCU=$((Get-Item "HKCU:\Software\Classes\$e" -EA 0).GetValue('') ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) []，RuntimeException
+    + FullyQualifiedErrorId : InvokeMethodOnNull
+.zip 之前 執行檔=C:\WINDOWS\Explorer.exe HKCU= HKLM=CompressedFolder UserChoice=True 清單=Windows 檔案總管,記事本,Default Host Application,Windows Media Player 舊版
+.zip 之後 執行檔=C:\WINDOWS\Explorer.exe 清單=Windows 檔案總管,App1,記事本,Default Host Application,Windows Media Player 舊版 建議=Windows 檔案總管,App1
+不可在值為 Null 的運算式上呼叫方法。
+位於 C:\Users\Public\job4.ps1:51 字元:84
++ ... ,2)) HKCU=$((Get-Item "HKCU:\Software\Classes\$e" -EA 0).GetValue('') ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) []，RuntimeException
+    + FullyQualifiedErrorId : InvokeMethodOnNull
+.json 之前 執行檔=C:\WINDOWS\system32\OpenWith.exe HKCU= HKLM= UserChoice=False 清單=記事本,Default Host Application,Windows Media Player 舊版
+.json 之後 執行檔=C:\Users\Public\assoc\App1.exe 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1
+[  104s] == 4 所有使用者（以系統管理員寫入）
+已寫入
+[  111s] == 4 所有使用者（以使用者開啟）
+[只有清單] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewe
+[有預設值] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewf
+[  123s] == 5 兩個 App
+[兩個都在] 清單=App1,App2,記事本,Default Host Application,Windows Media Player 舊版 建議=App1,App2 執行檔=C:\WINDOWS\system32\OpenWith.exe UserChoice=False 開啟=dialog
+[移除擁有預設值的App1] 清單=App2,記事本,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dewg
+[移除App2] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewh
+[移除App1但是留下預設值] 清單=記事本,Default Host Application,Windows Media Player 舊版 建議= 執行檔=C:\WINDOWS\system32\OpenWith.exe UserChoice=False 開啟=dialog
+[  151s] == 6 名稱長度和字元
+[長度39] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewn39
+[長度40] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewn40
+[長度80] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewn80
+[長度200] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewn200
+[長度255] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewn255
+[名稱含連字號底線] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dewo
+[副檔名含符號] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dew-p_q+1
+[  174s] == 7 設定中的預設應用程式
+ok
+[  191s] == 收集截圖
+
+[  215s] 虛擬機已關閉並歸還

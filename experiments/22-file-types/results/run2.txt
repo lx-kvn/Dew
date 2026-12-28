@@ -1,0 +1,47 @@
+[    2s] 快照已還原
+[   14s] 已開機
+[   33s] 桌面可以使用
+[   33s] == 1 只有清單時的圖示和類型名稱
+[只有清單] 清單=App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App1 執行檔=C:\Users\Public\assoc\App1.exe UserChoice=False 開啟=App1 args=1|C:\Users\Public\assoc\測試 檔案.dxa
+    圖示="C:\Users\Public\assoc\App1.exe",0 類型=App1 文件
+[   51s] == 2 舊 App 只寫預設值，再加入清單
+[舊App_之前] 清單=App2,記事本,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dxb
+    圖示="C:\Users\Public\assoc\App2.exe",0 類型=App2 文件
+[加入清單_第一次] 清單=App2,App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App2,App1 執行檔=C:\WINDOWS\system32\OpenWith.exe UserChoice=False 開啟=dialog
+    圖示=C:\WINDOWS\System32\shell32.dll,0 類型=Old.dxb
+[加入清單_第二次] 清單=App2,App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App2,App1 執行檔=C:\WINDOWS\system32\OpenWith.exe UserChoice=False 開啟=dialog
+    圖示=C:\WINDOWS\System32\shell32.dll,0 類型=Old.dxb
+[舊App_沒有先開啟過] 清單=App2,記事本,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dxc
+[加入清單] 清單=App2,App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App2,App1 執行檔=C:\WINDOWS\system32\OpenWith.exe UserChoice=False 開啟=dialog
+    圖示=C:\WINDOWS\System32\shell32.dll,0 類型=Old.dxc
+[   88s] == 3 舊 App 有預設值和清單，再加入清單
+[之前] 清單=App2,記事本,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dxd
+    圖示="C:\Users\Public\assoc\App2.exe",0 類型=App2 文件
+[加入清單] 清單=App2,App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App2,App1 執行檔=C:\WINDOWS\system32\OpenWith.exe UserChoice=False 開啟=dialog
+    圖示=C:\WINDOWS\System32\shell32.dll,0 類型=Old.dxd
+[  106s] == 4 只用 SupportedTypes 加入
+[沒有其他App] 清單=記事本,App1,Default Host Application,Windows Media Player 舊版 建議= 執行檔=C:\WINDOWS\system32\OpenWith.exe UserChoice=False 開啟=dialog
+    圖示=C:\WINDOWS\System32\shell32.dll,0 類型=DXE 檔案
+[之前] 清單=App2,記事本,App1,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dxf
+[舊App只有預設值] 清單=App2,記事本,App1,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dxf
+    圖示="C:\Users\Public\assoc\App2.exe",0 類型=App2 文件
+[之前] 清單=App2,記事本,App1,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dxg
+[舊App有預設值和清單] 清單=App2,記事本,App1,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dxg
+    圖示="C:\Users\Public\assoc\App2.exe",0 類型=App2 文件
+[  130s] == 5 準備所有使用者的舊 App
+已寫入
+[  137s] == 5 舊 App 裝給所有使用者，新 App 裝給目前使用者
+[之前] 清單=App2,記事本,App1,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dxh
+    圖示="C:\Users\Public\assoc\App2.exe",0 類型=App2 文件
+[加入清單] 清單=App2,App1,記事本,Default Host Application,Windows Media Player 舊版 建議=App2,App1 執行檔=C:\WINDOWS\system32\OpenWith.exe UserChoice=False 開啟=dialog
+    圖示=C:\WINDOWS\System32\shell32.dll,0 類型=Old.dxh
+[只用SupportedTypes] 清單=App2,記事本,App1,Default Host Application,Windows Media Player 舊版 建議=App2 執行檔=C:\Users\Public\assoc\App2.exe UserChoice=False 開啟=App2 args=1|C:\Users\Public\assoc\測試 檔案.dxi
+    圖示="C:\Users\Public\assoc\App2.exe",0 類型=App2 文件
+[  157s] == 6 圖片和文字檔實際開啟
+[系統已選擇App] 清單=記事本,App1,Default Host Application,Windows Media Player 舊版 建議=記事本,App1 執行檔=C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2501.31.0_x64__8wekyb3d8bbwe\Notepad\Notepad.exe UserChoice=True 開啟=dialog
+    圖示=@{Microsoft.WindowsNotepad_11.2501.31.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsNotepad/Files/Assets/txtfile.png} 類型=文字文件
+[系統已選擇App] 清單=小畫家,剪取工具,Microsoft 相片,App1,記事本,Default Host Application,Windows Media Player 舊版 建議=小畫家,剪取工具,Microsoft 相片,App1 執行檔=0x80070483 UserChoice=True 開啟=dialog
+    圖示=@{Microsoft.Windows.Photos_24.24070.23002.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.Windows.Photos/Files/Assets/Inbox/PhotosLogoExtensions.png} 類型=PNG 檔案
+[  181s] == 收集截圖
+
+[  201s] 虛擬機已關閉並歸還
