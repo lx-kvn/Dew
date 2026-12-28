@@ -68,7 +68,7 @@ fn matching_scope(
 }
 
 /// 資料夾的實際位置。無法開啟或不是資料夾時是 `None`。
-fn actual_folder(path: &Path) -> Option<Vec<u16>> {
+pub(super) fn actual_folder(path: &Path) -> Option<Vec<u16>> {
     let file = open_followed(path).ok()?;
     if !file.metadata().ok()?.is_dir() {
         return None;

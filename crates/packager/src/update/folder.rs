@@ -91,8 +91,8 @@ impl Place {
         Some(Self::at(&local.join(PRODUCT_NAME)))
     }
 
-    /// 測試使用。`base` 相當於 `%LOCALAPPDATA%\Dew`。
-    fn at(base: &Path) -> Self {
+    /// `base` 相當於 `%LOCALAPPDATA%\Dew`。這個模組以外只有測試可以直接指定位置。
+    pub(super) fn at(base: &Path) -> Self {
         Self {
             dir: base.join(FOLDER_NAME),
             lock: base.join(LOCK_NAME),
@@ -122,6 +122,34 @@ impl Place {
             handle,
             lock,
         })
+    }
+
+    /// 以繼承的鎖定檔接手已經建立的更新資料夾，不刪除任何東西。
+    pub fn adopt(&self, lock: File) -> Result<Folder, FolderError> {
+        if !plain(lock.metadata()?.file_attributes(), false)
+            || !same_path(&self.expected(LOCK_NAME)?, &final_path(&lock)?)
+        {
+            return Err(FolderError::Unsafe);
+        }
+        let handle = self
+            .open_checked()?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        Ok(Folder {
+            place: self.clone(),
+            handle,
+            lock,
+        })
+    }
+
+    /// `name` 在上一層資料夾的實際位置之下應有的路徑。
+    fn expected(&self, name: &str) -> io::Result<Vec<u16>> {
+        // 上一層跟隨重新導向點，因為使用者可能把 `%LOCALAPPDATA%` 移到其他位置。
+        let mut expected = final_path(&open_followed(self.base())?)?;
+        if expected.last() != Some(&u16::from(b'\\')) {
+            expected.push(u16::from(b'\\'));
+        }
+        expected.extend(OsString::from(name).encode_wide());
+        Ok(expected)
     }
 
     /// 清除上次留下的資料夾。更新正在進行時不處理。
@@ -190,13 +218,7 @@ impl Place {
         if !plain(dir.metadata()?.file_attributes(), true) {
             return Err(FolderError::Unsafe);
         }
-        // 上一層跟隨重新導向點，因為使用者可能把 `%LOCALAPPDATA%` 移到其他位置。
-        let mut expected = final_path(&open_followed(self.base())?)?;
-        if expected.last() != Some(&u16::from(b'\\')) {
-            expected.push(u16::from(b'\\'));
-        }
-        expected.extend(OsString::from(FOLDER_NAME).encode_wide());
-        if !same_path(&expected, &final_path(&dir)?) {
+        if !same_path(&self.expected(FOLDER_NAME)?, &final_path(&dir)?) {
             return Err(FolderError::Unsafe);
         }
         Ok(Some(dir))
@@ -246,7 +268,7 @@ impl Folder {
             .open(self.path(name))
     }
 
-    /// 鎖定檔的 handle，供任務單 176 交給更新程式。
+    /// 鎖定檔的 handle，啟動更新程式時交給它。
     pub fn lock(&self) -> &File {
         &self.lock
     }
@@ -599,6 +621,75 @@ mod tests {
         let folder = place.create().unwrap();
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         assert!(matches!(folder.remove(), Ok(Cleaned::Gone)));
+    }
+
+    #[test]
+    fn 接手已經建立的資料夾時保留檔案() {
+        let temp = Temp::new();
+        let place = temp.place();
+        let folder = place.create().unwrap();
+        let dir = temp.base().join("Update");
+        fill(&dir);
+        let lock = folder.lock().try_clone().unwrap();
+        drop(folder);
+        let adopted = place.adopt(lock).unwrap();
+        assert_filled(&dir);
+        assert!(matches!(place.create(), Err(FolderError::Busy)));
+        assert!(fs::rename(&dir, temp.base().join("Renamed")).is_err());
+        drop(adopted);
+        assert_filled(&dir);
+        assert!(place.create().is_ok());
+    }
+
+    #[test]
+    fn 鎖定檔不正確時不能接手() {
+        let temp = Temp::new();
+        let place = temp.place();
+        drop(place.create().unwrap());
+        let dir = temp.base().join("Update");
+        fill(&dir);
+        let other = temp.base().join("other.lock");
+        fs::write(&other, "").unwrap();
+        let elsewhere = temp.0.join("update.lock");
+        fs::write(&elsewhere, "").unwrap();
+        for path in [&other, &elsewhere] {
+            let file = File::open(path).unwrap();
+            assert!(
+                matches!(place.adopt(file), Err(FolderError::Unsafe)),
+                "{path:?}"
+            );
+        }
+        // 資料夾的 handle 也不能當作鎖定檔。
+        let folder_handle = open_followed(&temp.base()).unwrap();
+        assert!(place.adopt(folder_handle).is_err());
+        assert_filled(&dir);
+    }
+
+    #[test]
+    fn 沒有更新資料夾時不能接手() {
+        let temp = Temp::new();
+        fs::create_dir(temp.base()).unwrap();
+        fs::write(temp.base().join("update.lock"), "").unwrap();
+        let lock = File::open(temp.base().join("update.lock")).unwrap();
+        assert!(matches!(
+            temp.place().adopt(lock),
+            Err(FolderError::Io(e)) if e.kind() == io::ErrorKind::NotFound
+        ));
+        assert!(!temp.base().join("Update").exists());
+    }
+
+    #[test]
+    fn 更新資料夾是_junction_時不能接手() {
+        let temp = Temp::new();
+        let target = temp.0.join("target");
+        fs::create_dir(&target).unwrap();
+        fill(&target);
+        fs::create_dir(temp.base()).unwrap();
+        fs::write(temp.base().join("update.lock"), "").unwrap();
+        junction(&temp.base().join("Update"), &target);
+        let lock = File::open(temp.base().join("update.lock")).unwrap();
+        assert!(matches!(temp.place().adopt(lock), Err(FolderError::Unsafe)));
+        assert_filled(&target);
     }
 
     #[test]

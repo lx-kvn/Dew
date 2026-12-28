@@ -35,6 +35,14 @@ fn main() {
         ));
         return;
     }
+    // 更新程式的參數要在其他參數之前處理。路徑可能無法轉成 UTF-8，所以使用 `args_os`。
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    match update::run_command(&raw) {
+        update::RunCommand::Absent => {}
+        update::RunCommand::Valid(args) => std::process::exit(update::run(&args)),
+        update::RunCommand::Invalid => std::process::exit(2),
+    }
+    let mut update_result = None;
     let mut dark = None;
     let mut open = None;
     let mut out = None;
@@ -63,8 +71,16 @@ fn main() {
                         .map(std::path::PathBuf::from),
                 )
             }
+            // 更新程式重新開啟 Dew 時傳入結果。結果由任務單 177 顯示
+            update::UPDATE_RESULT => {
+                update_result = args.next().and_then(|v| update::Outcome::from_arg(&v));
+            }
             _ => {}
         }
+    }
+    // 測試和手測指定設定檔時，不可以接觸使用者的資料
+    if settings.is_none() {
+        update::clean_up(update_result.is_some());
     }
     let store = match settings {
         Some(path) => path.map(Store::at),

@@ -3,15 +3,14 @@
 // 更新下載流程還沒接上，等後續的任務單呼叫之後會移除這個允許設定。
 #[allow(dead_code)]
 mod download;
-// 更新資料夾由任務單 176 使用，在那之前保留這個允許設定。
+// 建立和移除更新資料夾由任務單 177 呼叫，在那之前保留這個允許設定。
 #[allow(dead_code)]
 mod folder;
 mod http;
-// 安裝範圍由任務單 176 使用，在那之前保留這個允許設定。
+// 判斷安裝範圍由任務單 177 呼叫，在那之前保留這個允許設定。
 #[allow(dead_code)]
 mod installed;
-// 更新下載流程還沒接上，等後續的任務單呼叫之後會移除這個允許設定。
-#[allow(dead_code)]
+mod updater;
 mod verify;
 
 use std::path::Path;
@@ -23,6 +22,37 @@ use payload::version::{VersionOrder, compare};
 use serde_json::Value;
 #[cfg(test)]
 use ui::product::PRODUCT_NAME;
+
+use folder::{Cleaned, FolderError, Place};
+// 啟動更新程式由任務單 177 呼叫，在那之前保留這個允許設定。
+#[allow(unused_imports)]
+pub use updater::{LaunchError, launch};
+pub use updater::{Outcome, RunCommand, UPDATE_RESULT, run, run_command};
+
+const CLEAN_INTERVAL: Duration = Duration::from_millis(200);
+const CLEAN_LIMIT: Duration = Duration::from_secs(10);
+
+/// 在背景執行緒清除上次的更新資料夾。`retry` 用於剛由更新程式重新開啟的情況，
+/// 更新程式的檔案在它結束之前無法刪除。所有錯誤都忽略，下次開啟時會再處理。
+pub fn clean_up(retry: bool) {
+    // 無法建立執行緒時，同樣留到下次開啟時處理。
+    let _ = thread::Builder::new().spawn(move || {
+        if let Some(place) = Place::for_user() {
+            clean_place(&place, retry);
+        }
+    });
+}
+
+fn clean_place(place: &Place, retry: bool) {
+    let start = std::time::Instant::now();
+    loop {
+        let again = matches!(place.clean(), Ok(Cleaned::Busy) | Err(FolderError::Io(_)));
+        if !(retry && again) || start.elapsed() >= CLEAN_LIMIT {
+            return;
+        }
+        thread::sleep(CLEAN_INTERVAL);
+    }
+}
 
 #[cfg(not(update_test))]
 const HOST: &str = "api.github.com";
@@ -247,6 +277,54 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::thread::JoinHandle;
+
+    /// 暫存資料夾，離開範圍時清除。
+    struct Temp(std::path::PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "dew-update-clean-test-{}-{name}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn 清除時忙碌會重試到成功() {
+        let temp = Temp::new("retry");
+        let place = Place::at(&temp.0.join("Dew"));
+        let folder = place.create().unwrap();
+        let dir = temp.0.join("Dew").join("Update");
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(600));
+            drop(folder);
+        });
+        clean_place(&place, true);
+        release.join().unwrap();
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn 沒有要求重試時只嘗試一次() {
+        let temp = Temp::new("once");
+        let place = Place::at(&temp.0.join("Dew"));
+        let folder = place.create().unwrap();
+        let dir = temp.0.join("Dew").join("Update");
+        let start = std::time::Instant::now();
+        clean_place(&place, false);
+        assert!(start.elapsed() < CLEAN_INTERVAL);
+        drop(folder);
+        assert!(dir.is_dir());
+    }
 
     fn local(port: u16) -> Target {
         Target {

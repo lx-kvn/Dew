@@ -298,6 +298,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [173](m8/173-update-verify.md) | 驗證更新的簽章和內容 | 否 | DeepSeek | Opus 逐行審查 | 完成 |
 | [174](m8/174-update-download.md) | 下載更新 | 否 | DeepSeek、Sonnet | Opus 逐行審查 | 完成 |
 | [175](m8/175-update-folder.md) | 更新資料夾和安裝範圍 | 是 | Sonnet | Opus 逐行審查 | 完成 |
+| [176](m8/176-updater.md) | 更新程式和重新開啟 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 
 ## 全部單子共用的規定
 
