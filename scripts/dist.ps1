@@ -4,13 +4,20 @@
 # 成品是 Dew.exe、bin\dew.exe、LICENSE 和 THIRD-PARTY-LICENSES.txt。只覆蓋這四個檔案，不刪除任何東西。
 # 編譯器會把原始碼的路徑寫進執行檔。編譯時以 --remap-path-prefix 替換 Cargo 資料夾、編譯輸出資料夾和
 # repo 根目錄的路徑，複製之前再檢查三個執行檔。檢查失敗時不複製任何檔案（任務單 147）。
+# 複製之前也確認 Dew.exe 內嵌的公鑰正確，正式版本不含測試公鑰（任務單 179）。
 # 指定 -Zip 時另外把這四個檔案壓縮成一個檔案（任務單 143）。壓縮檔已經存在時不覆蓋。
 param(
     [Parameter(Mandatory)][string]$Out,
-    [string]$Zip
+    [string]$Zip,
+    [switch]$UpdateTest,
+    [switch]$RequireUpdateKeys
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ($UpdateTest -and $RequireUpdateKeys) {
+    throw '-UpdateTest 和 -RequireUpdateKeys 不能同時使用。'
+}
 
 # 相對路徑以呼叫腳本時的位置計算，所以要在切換位置之前展開。
 $outDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
@@ -27,6 +34,45 @@ $previousStub = $env:DEW_STUB
 $hadFlags = Test-Path -LiteralPath Env:CARGO_ENCODED_RUSTFLAGS
 $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $repo = Split-Path -Parent $PSScriptRoot
+
+$testKeysPath = $env:DEW_UPDATE_TEST_KEYS
+$testPort = $env:DEW_UPDATE_TEST_PORT
+if (-not $UpdateTest) {
+    if (-not [string]::IsNullOrEmpty($testKeysPath) -or -not [string]::IsNullOrEmpty($testPort)) {
+        throw '已設定更新測試的環境變數。產生測試版本時使用 -UpdateTest。'
+    }
+}
+else {
+    $missing = @()
+    if ([string]::IsNullOrEmpty($testKeysPath)) {
+        $missing += 'DEW_UPDATE_TEST_KEYS'
+    }
+    if ([string]::IsNullOrEmpty($testPort)) {
+        $missing += 'DEW_UPDATE_TEST_PORT'
+    }
+    if ($missing.Count -gt 0) {
+        throw "使用 -UpdateTest 時缺少環境變數：$($missing -join '、')。"
+    }
+    if (-not [System.IO.Path]::IsPathFullyQualified($testKeysPath)) {
+        throw 'DEW_UPDATE_TEST_KEYS 必須是完整路徑。'
+    }
+    if (-not [System.IO.File]::Exists($testKeysPath)) {
+        throw '找不到 DEW_UPDATE_TEST_KEYS 指定的檔案。'
+    }
+}
+
+Import-Module (Join-Path $PSScriptRoot 'update-key.psm1') -Force
+$releaseKeys = Read-UpdateKeys -Path (Join-Path $repo 'crates\packager\update-keys.txt')
+if ($RequireUpdateKeys) {
+    $hasMain = @($releaseKeys | Where-Object { $_.Use -ceq 'main' }).Count -eq 1
+    $hasBackup = @($releaseKeys | Where-Object { $_.Use -ceq 'backup' }).Count -eq 1
+    if (-not $hasMain -or -not $hasBackup -or @($releaseKeys).Count -ne 2) {
+        throw '使用 -RequireUpdateKeys 時，正式的更新公鑰清單必須剛好有 main 和 backup 各一把。'
+    }
+}
+elseif (-not $UpdateTest -and @($releaseKeys).Count -lt 2) {
+    Write-Warning '正式的更新公鑰尚未齊全，這個成品不能安裝更新。'
+}
 
 Push-Location -LiteralPath $repo
 try {
@@ -115,6 +161,40 @@ if ($leaked) {
     throw "下列執行檔含有本機路徑：$($leaked -join '、')"
 }
 
+# 公鑰和編號都是 ASCII，所以可以用相同的位元組字串搜尋方式比對。
+$dewContent = $latin1.GetString([System.IO.File]::ReadAllBytes((Join-Path $release 'Dew.exe')))
+if ($UpdateTest) {
+    $testKeys = Read-UpdateKeys -Path $testKeysPath
+    foreach ($key in @($testKeys)) {
+        if (-not $dewContent.Contains($key.Public, [System.StringComparison]::Ordinal)) {
+            throw "Dew.exe 沒有內嵌測試公鑰 $($key.Id)。"
+        }
+    }
+}
+else {
+    foreach ($key in @($releaseKeys)) {
+        if (-not $dewContent.Contains($key.Public, [System.StringComparison]::Ordinal)) {
+            throw "Dew.exe 沒有內嵌正式公鑰 $($key.Id)。"
+        }
+    }
+    try {
+        $testDataKeys = Read-UpdateKeys -Path (Join-Path $repo 'crates\packager\testdata\update\keys.txt')
+    }
+    catch {
+        throw "讀不到測試公鑰清單，無法確認成品不含測試公鑰。$($_.Exception.Message)"
+    }
+    if (@($testDataKeys).Count -eq 0) {
+        throw '測試公鑰清單沒有任何公鑰，無法確認成品不含測試公鑰。'
+    }
+    foreach ($key in @($testDataKeys)) {
+        foreach ($value in $key.Public, $key.Id) {
+            if ($dewContent.Contains($value, [System.StringComparison]::Ordinal)) {
+                throw "Dew.exe 含有測試公鑰或編號 $($key.Id)。"
+            }
+        }
+    }
+}
+
 $binDir = Join-Path $outDir 'bin'
 $null = [System.IO.Directory]::CreateDirectory($binDir)
 
@@ -144,4 +224,8 @@ if ($Zip) {
     }
     $zipPath
     "SHA-256: $((Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash)"
+}
+
+if ($UpdateTest) {
+    Write-Warning '這是更新的測試版本，不可以發布。'
 }

@@ -86,10 +86,15 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          REQUIRE_UPDATE_KEYS: ${{ github.event_name == 'push' }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $params = @{ Out = 'dist'; Zip = "out/Dew-$($env:VERSION).zip" }
+          if ($env:REQUIRE_UPDATE_KEYS -eq 'true') {
+              $params.RequireUpdateKeys = $true
+          }
           # dist.ps1 在失敗時擲出例外，步驟會因此失敗。
-          ./scripts/dist.ps1 -Out dist -Zip "out/Dew-$($env:VERSION).zip"
+          ./scripts/dist.ps1 @params
 
       - name: 製作安裝檔
         shell: pwsh
