@@ -60,7 +60,15 @@ fn all_to_ui() -> Vec<ToUi> {
         }),
         finished(Finished::Uninstalled {
             kept: vec![Item::Path("data\\readme.txt".to_string())],
+            more: 2,
+            can_recycle: true,
         }),
+        ToUi::Recycled {
+            moved: 2,
+            files: vec![Item::Path("data\\readme.txt".to_string())],
+            dirs: vec![Item::InstallDir],
+            more: 1,
+        },
         finished(Finished::UninstallIncomplete {
             left: vec![Item::Path("uninstall.exe".to_string())],
         }),
@@ -107,9 +115,17 @@ fn 每一種訊息都轉得出也讀得回() {
         let got: Vec<ToUi> = push_all(&mut LineReader::new(), &line);
         assert_eq!(got, vec![m]);
     }
-    let line = encode(&ToWorker::Cancel).unwrap();
-    let got: Vec<ToWorker> = push_all(&mut LineReader::new(), &line);
-    assert_eq!(got, vec![ToWorker::Cancel]);
+    for m in [ToWorker::Cancel, ToWorker::RecycleKept] {
+        let line = encode(&m).unwrap();
+        let got: Vec<ToWorker> = push_all(&mut LineReader::new(), &line);
+        assert_eq!(got, vec![m]);
+    }
+}
+
+#[test]
+fn 移到資源回收筒的訊息只有_msg() {
+    let line = encode(&ToWorker::RecycleKept).unwrap();
+    assert_eq!(line, b"{\"msg\":\"recycle_kept\"}\n");
 }
 
 #[test]
@@ -578,4 +594,105 @@ fn set_present_收到其他訊息是錯誤() {
     assert_eq!(err.kind(), ErrorKind::InvalidData);
     joined(worker);
     assert!(desktop.set_present(false).is_err());
+}
+
+/// 在同一個行程裡模擬寫檔程式：送出解除安裝完成的結果，之後執行 `script`。
+fn mock_uninstall(
+    can_recycle: bool,
+    script: impl FnOnce(Conn) + Send + 'static,
+) -> (Driven, thread::JoinHandle<()>) {
+    let mut script = Some(script);
+    let mut worker = None;
+    let mut launch = |name: &str| {
+        let name = name.to_string();
+        let script = script.take().unwrap();
+        worker = Some(thread::spawn(move || {
+            let conn = connect(&name, pid()).unwrap();
+            conn.send(&ToUi::Finished {
+                result: Finished::Uninstalled {
+                    kept: Vec::new(),
+                    more: 0,
+                    can_recycle,
+                },
+            })
+            .unwrap();
+            script(conn);
+        }));
+        Ok(this_process())
+    };
+    let start = Instant::now();
+    let driven = drive(&mut launch, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    if can_recycle {
+        // 寫檔程式仍在等待，所以 `drive` 不等待它結束。
+        assert!(start.elapsed() < Duration::from_secs(4));
+    }
+    (driven, worker.unwrap())
+}
+
+#[test]
+fn 不能移到資源回收筒時_drive_不傳回_remote_recycle() {
+    // 行程的 handle 是目前行程，`drive` 會等到時間上限。模擬的寫檔程式稍後才關閉管道，
+    // 避免在 `accept` 完成之前就關閉。
+    let (driven, worker) = mock_uninstall(false, |_conn| {
+        thread::sleep(Duration::from_millis(200));
+    });
+    assert!(driven.recycle.is_none());
+    assert!(driven.desktop.is_none());
+    joined(worker);
+}
+
+#[test]
+fn remote_recycle_傳回寫檔程式的結果() {
+    let (driven, worker) = mock_uninstall(true, |mut conn| {
+        assert_eq!(request(&mut conn), vec![ToWorker::RecycleKept]);
+        conn.send(&ToUi::Recycled {
+            moved: 2,
+            files: vec![Item::Path("a.txt".to_string())],
+            dirs: vec![Item::InstallDir],
+            more: 3,
+        })
+        .unwrap();
+    });
+    assert!(driven.desktop.is_none());
+    let got = driven.recycle.unwrap().run().unwrap();
+    assert_eq!(
+        got,
+        RemoteRecycled {
+            moved: 2,
+            files: vec![Item::Path("a.txt".to_string())],
+            dirs: vec![Item::InstallDir],
+            more: 3,
+        }
+    );
+    joined(worker);
+}
+
+#[test]
+fn remote_recycle_寫檔程式斷線是錯誤() {
+    let (driven, worker) = mock_uninstall(true, |mut conn| {
+        assert_eq!(request(&mut conn).len(), 1);
+    });
+    assert!(driven.recycle.unwrap().run().is_err());
+    joined(worker);
+}
+
+#[test]
+fn remote_recycle_收到其他訊息是錯誤() {
+    let (driven, worker) = mock_uninstall(true, |mut conn| {
+        assert_eq!(request(&mut conn).len(), 1);
+        conn.send(&ToUi::Foreground).unwrap();
+        assert!(request(&mut conn).is_empty());
+    });
+    let err = driven.recycle.unwrap().run().unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+    joined(worker);
+}
+
+#[test]
+fn 丟棄_remote_recycle_之後管道關閉() {
+    let (driven, worker) = mock_uninstall(true, |mut conn| {
+        assert!(request(&mut conn).is_empty());
+    });
+    drop(driven.recycle.unwrap());
+    joined(worker);
 }

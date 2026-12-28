@@ -38,7 +38,9 @@ use windows::Win32::Storage::FileSystem::{
     FILE_GENERIC_READ, WRITE_DAC, WRITE_OWNER,
 };
 use windows::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::core::{BOOL, HSTRING, PCWSTR};
 
 use crate::env::{Env, Scope};
@@ -299,32 +301,66 @@ pub fn elevation() -> io::Result<bool> {
 
 /// 目前行程的帳號是不是 `SYSTEM`。查不到時回傳 `false`。
 pub fn is_local_system() -> bool {
+    // SAFETY: 取得的是目前行程的虛擬 handle，不需要關閉。
+    let Some(buf) = token_user(unsafe { GetCurrentProcess() }) else {
+        return false;
+    };
+    // SAFETY: 緩衝區的開頭是 TOKEN_USER，SID 指標指向同一個緩衝區，只在緩衝區存活期間使用。
+    unsafe {
+        let user = &*buf.as_ptr().cast::<TOKEN_USER>();
+        IsWellKnownSid(user.User.Sid, WinLocalSystemSid).as_bool()
+    }
+}
+
+/// 指定的行程是不是和目前的行程使用同一個帳號。無法確認時是 `false`。
+pub fn same_user_as(pid: u32) -> bool {
+    // SAFETY: 只要求查詢的權限；失敗時回傳錯誤。
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+    else {
+        return false;
+    };
+    let theirs = token_user(process);
+    // SAFETY: process 是上面開啟的 handle，之後不再使用。
+    unsafe {
+        let _ = CloseHandle(process);
+    }
+    // SAFETY: 取得的是目前行程的虛擬 handle，不需要關閉。
+    let mine = token_user(unsafe { GetCurrentProcess() });
+    let (Some(mine), Some(theirs)) = (mine, theirs) else {
+        return false;
+    };
+    // SAFETY: 兩個緩衝區的開頭都是 TOKEN_USER，SID 指標指向各自的緩衝區，緩衝區都還存活。
+    unsafe {
+        let mine = &*mine.as_ptr().cast::<TOKEN_USER>();
+        let theirs = &*theirs.as_ptr().cast::<TOKEN_USER>();
+        EqualSid(mine.User.Sid, theirs.User.Sid).is_ok()
+    }
+}
+
+/// 讀取行程帳號的 `TOKEN_USER`。查不到時回傳 `None`。
+///
+/// `TOKEN_USER` 後面接著 SID 的內容。SID 最長 68 bytes，這個大小足夠。用 u64 配置，讓緩衝區的
+/// 對齊符合 `TOKEN_USER`。裡面的 SID 指標指向傳回的緩衝區本身，所以緩衝區放在堆積上，傳回時
+/// 位址不會改變。
+fn token_user(process: HANDLE) -> Option<Box<[u64; 32]>> {
     let mut token = HANDLE::default();
     // SAFETY: token 是本地變數。
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
-        return false;
-    }
-    // TOKEN_USER 後面接著 SID 的內容。SID 最長 68 bytes，這個大小足夠。
-    // 用 u64 配置，讓緩衝區的對齊符合 TOKEN_USER。
-    let mut buf = [0u64; 32];
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.ok()?;
+    let mut buf = Box::new([0u64; 32]);
     let mut len = 0u32;
-    // SAFETY: 緩衝區是本地變數，大小一起傳入；token 在這裡用完就關閉。查詢成功時緩衝區的開頭
-    // 是 TOKEN_USER，裡面的 SID 指標指向同一個緩衝區，只在緩衝區存活期間使用。
-    unsafe {
+    // SAFETY: 緩衝區的大小一起傳入；token 在這裡用完就關閉。
+    let result = unsafe {
         let result = GetTokenInformation(
             token,
             TokenUser,
             Some(buf.as_mut_ptr().cast()),
-            size_of_val(&buf) as u32,
+            size_of_val(&*buf) as u32,
             &mut len,
         );
         let _ = CloseHandle(token);
-        if result.is_err() {
-            return false;
-        }
-        let user = &*buf.as_ptr().cast::<TOKEN_USER>();
-        IsWellKnownSid(user.User.Sid, WinLocalSystemSid).as_bool()
-    }
+        result
+    };
+    result.ok().map(|()| buf)
 }
 
 /// 只有正式的整台電腦範圍需要設定權限。
@@ -605,6 +641,13 @@ mod tests {
     use crate::env::testing::TestEnv;
 
     const APP: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn 自己的行程是同一個帳號_編號_0_和_4_不是() {
+        assert!(same_user_as(std::process::id()));
+        assert!(!same_user_as(0));
+        assert!(!same_user_as(4));
+    }
 
     /// 目前使用者的 SID 字串。
     fn user_sid() -> String {

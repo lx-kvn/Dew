@@ -22,8 +22,8 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result};
 
 use super::gfx::{Fonts, Gfx, IconSources};
 use super::texts;
-use super::view::{Action, App, H, ICON, InUseSlot, W};
-use super::{Mode, Outcome, Screen, Worker};
+use super::view::{Action, App, H, ICON, InUseSlot, RecycledSlot, W};
+use super::{Mode, Outcome, Recycled, Screen, Worker};
 use crate::busy::BusyApp;
 use crate::product::PRODUCT_NAME;
 use ui::system::{disable_ime, ms_since_process_start, system_dark, system_reduced_motion};
@@ -36,6 +36,8 @@ const WM_FOREGROUND: u32 = WM_APP + 4;
 const WM_DESKTOP: u32 = WM_APP + 5;
 /// 暫時置頂的保險計時器：寫檔程式一直沒有回報時也要取消置頂
 const TOPMOST_TIMER: usize = 1;
+/// 移到資源回收筒做完了
+const WM_RECYCLED: u32 = WM_APP + 6;
 
 /// 給 `Worker` 的執行緒用的回報管道，可以複製、可以帶到別的執行緒。
 /// 視窗已經關掉時回報不會出事，只是沒人收。
@@ -47,6 +49,8 @@ pub struct Notifier {
     busy: InUseSlot,
     /// 這個 Notifier 是給第幾次倒數的檢查用的（`Worker::start` 用不到）
     check: u32,
+    /// 移到資源回收筒的結果放這裡
+    recycled: RecycledSlot,
 }
 
 impl Notifier {
@@ -77,6 +81,22 @@ impl Notifier {
         // SAFETY: 同上
         unsafe {
             let _ = PostMessageW(Some(HWND(self.hwnd as _)), WM_DONE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    /// `Worker::recycle_kept` 做完時呼叫。`None` 代表無法得知結果。
+    pub fn recycled(&self, result: Option<Recycled>) {
+        if let Ok(mut slot) = self.recycled.lock() {
+            *slot = Some(result);
+        }
+        // SAFETY: 視窗關掉的話 PostMessage 只會失敗，不會出事
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.hwnd as _)),
+                WM_RECYCLED,
+                WPARAM(0),
+                LPARAM(0),
+            );
         }
     }
 
@@ -472,6 +492,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             LRESULT(0)
         }
+        WM_RECYCLED => {
+            with_app(|a| {
+                let found = a.recycled.lock().ok().and_then(|mut slot| slot.take());
+                if let Some(result) = found {
+                    a.recycle_done(result);
+                }
+            });
+            invalidate(hwnd);
+            LRESULT(0)
+        }
         WM_TIMER if wp.0 == TOPMOST_TIMER => {
             release_topmost(hwnd);
             LRESULT(0)
@@ -649,9 +679,9 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
         );
 
-        let (inbox, busy) = {
+        let (inbox, busy, recycled) = {
             let app = App::new(real_dpi, dw, fonts, screen, dark, reduced);
-            let slots = (app.inbox.clone(), app.busy.clone());
+            let slots = (app.inbox.clone(), app.busy.clone(), app.recycled.clone());
             APP.with(|a| *a.borrow_mut() = Some(app));
             slots
         };
@@ -676,6 +706,15 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
         }
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
+
+        // `check` 只有倒數前的檢查使用，其他情況是 0。
+        let notifier = |check: u32| Notifier {
+            hwnd: hwnd.0 as usize,
+            inbox: inbox.clone(),
+            busy: busy.clone(),
+            check,
+            recycled: recycled.clone(),
+        };
 
         let mut msg = MSG::default();
         loop {
@@ -754,43 +793,19 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
                             SetTimer(Some(hwnd), TOPMOST_TIMER, 10_000, None);
                             TOPMOST.with(|t| t.set(true));
                         }
-                        work.start(Notifier {
-                            hwnd: hwnd.0 as usize,
-                            inbox: inbox.clone(),
-                            busy: busy.clone(),
-                            check: 0,
-                        });
+                        work.start(notifier(0));
                     }
-                    Action::Check(n) => work.check(Notifier {
-                        hwnd: hwnd.0 as usize,
-                        inbox: inbox.clone(),
-                        busy: busy.clone(),
-                        check: n,
-                    }),
-                    Action::EndApps { force, shown } => work.end_apps(
-                        force,
-                        shown,
-                        Notifier {
-                            hwnd: hwnd.0 as usize,
-                            inbox: inbox.clone(),
-                            busy: busy.clone(),
-                            check: 0,
-                        },
-                    ),
+                    Action::Check(n) => work.check(notifier(n)),
+                    Action::EndApps { force, shown } => work.end_apps(force, shown, notifier(0)),
                     Action::Cancel => work.cancel(),
                     Action::OpenApp => work.open_app(),
                     Action::ShowFolder => work.show_folder(),
                     Action::UseProposed => work.use_proposed(),
                     Action::SetScope(m) => work.set_scope(m),
-                    Action::SetDesktopShortcut(present) => work.set_desktop_shortcut(
-                        present,
-                        Notifier {
-                            hwnd: hwnd.0 as usize,
-                            inbox: inbox.clone(),
-                            busy: busy.clone(),
-                            check: 0,
-                        },
-                    ),
+                    Action::SetDesktopShortcut(present) => {
+                        work.set_desktop_shortcut(present, notifier(0))
+                    }
+                    Action::RecycleKept => work.recycle_kept(notifier(0)),
                 }
             }
             if quit {

@@ -14,8 +14,8 @@ use std::process::ExitCode;
 use stub::busy::{BusyApp, BusyKind};
 use stub::item::Item;
 use stub::ui::{
-    AppIcon, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Mode, Outcome, Scene, ScopeOption,
-    ScopeTarget, Screen, Shooter,
+    AppIcon, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Mode, Outcome, Recycled, Scene,
+    ScopeOption, ScopeTarget, Screen, Shooter,
 };
 
 const USAGE: &str = "用法：ui_shots <輸出資料夾> [--icon <PNG>] [--lang <zh-TW|zh-CN|en|ja>] \
@@ -247,6 +247,23 @@ fn main() -> ExitCode {
             "notes.txt",
         ],
     );
+    // 解除安裝完成畫面按過「移到資源回收筒」之後的畫面。按下之前的清單和 11 相同。
+    let recycle = |result| {
+        let before = Outcome::Uninstalled {
+            kept: kept.clone(),
+            more: 0,
+            can_recycle: true,
+        };
+        Scene::Recycle(before, result)
+    };
+    let recycled = |moved, files: &[Item], dirs: Vec<Item>| {
+        recycle(Some(Some(Recycled {
+            moved,
+            files: files.to_vec(),
+            dirs,
+            more: 0,
+        })))
+    };
     let shots: Vec<(&str, &Screen, Scene)> = vec![
         ("01-install", &install, Scene::Initial),
         ("02-install-dragging", &install, Scene::Dragging),
@@ -289,12 +306,20 @@ fn main() -> ExitCode {
         (
             "11-uninstall-done-kept",
             &uninstall,
-            Scene::Result(Outcome::Uninstalled { kept }),
+            Scene::Result(Outcome::Uninstalled {
+                kept: kept.clone(),
+                more: 0,
+                can_recycle: true,
+            }),
         ),
         (
             "12-uninstall-done-clean",
             &uninstall,
-            Scene::Result(Outcome::Uninstalled { kept: vec![] }),
+            Scene::Result(Outcome::Uninstalled {
+                kept: vec![],
+                more: 0,
+                can_recycle: false,
+            }),
         ),
         (
             "13-uninstall-incomplete",
@@ -540,6 +565,32 @@ fn main() -> ExitCode {
                 ),
                 true,
             )),
+        ),
+        ("68-uninstall-recycle-waiting", &uninstall, recycle(None)),
+        (
+            "69-uninstall-recycled",
+            &uninstall,
+            recycled(kept.len(), &[], vec![]),
+        ),
+        (
+            "70-uninstall-recycled-kept",
+            &uninstall,
+            recycled(kept.len() - 2, &kept[..2], vec![]),
+        ),
+        (
+            "71-uninstall-recycled-dirs",
+            &uninstall,
+            recycled(kept.len(), &[], paths(&name, &["logs", "themes"])),
+        ),
+        (
+            "72-uninstall-recycle-failed",
+            &uninstall,
+            recycled(0, &kept, vec![]),
+        ),
+        (
+            "73-uninstall-recycle-unknown",
+            &uninstall,
+            recycle(Some(None)),
         ),
     ];
 

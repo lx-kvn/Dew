@@ -22,10 +22,20 @@ pub enum ToUi {
     /// 進度。`done` 不大於 `total`。
     Progress { done: u64, total: u64 },
     /// 安裝或解除安裝結束。`Finished::Installed` 的 `desktop_shortcut` 是 `true` 時，
-    /// 之後還會以 `DesktopShortcut` 回覆安裝畫面的要求。其他情況這是最後一則訊息。
+    /// 之後還會以 `DesktopShortcut` 回覆安裝畫面的要求。`Finished::Uninstalled` 的 `can_recycle`
+    /// 是 `true` 時，安裝畫面送出 [`ToWorker::RecycleKept`] 之後還會有一則 `Recycled`。
+    /// 其他情況這是最後一則訊息。
     Finished { result: Finished },
     /// 回覆 [`ToWorker::DesktopShortcut`]。`present` 是操作之後桌面捷徑的實際狀態。
     DesktopShortcut { present: bool },
+    /// 回覆 [`ToWorker::RecycleKept`]。`moved` 是移到資源回收筒的檔案數，`files` 和 `dirs` 是
+    /// 保留下來的檔案和資料夾，`more` 是清單放不進訊息而省略的項目數。
+    Recycled {
+        moved: usize,
+        files: Vec<Item>,
+        dirs: Vec<Item>,
+        more: usize,
+    },
 }
 
 /// 安裝或解除安裝的結果，內容對應畫面的結果頁。
@@ -51,8 +61,13 @@ pub enum Finished {
     Cancelled,
     /// 有程式開著升級要取代或搬走的檔案，什麼都沒動。
     InUse { apps: Vec<BusyApp> },
-    /// 解除安裝完成。`kept` 是留下的檔案和資料夾。
-    Uninstalled { kept: Vec<Item> },
+    /// 解除安裝完成。`kept` 是留下的檔案和資料夾，`more` 是清單放不進訊息而省略的項目數。
+    /// `can_recycle` 表示寫檔程式仍在等待 [`ToWorker::RecycleKept`]。
+    Uninstalled {
+        kept: Vec<Item>,
+        more: usize,
+        can_recycle: bool,
+    },
     /// 解除安裝沒有做完。入口還在，可以再解除安裝一次。
     UninstallIncomplete { left: Vec<Item> },
     /// 有程式開著要刪除的檔案，什麼都沒動。
@@ -76,6 +91,9 @@ pub enum WireCause {
 /// `Cancel` 不帶任何資料。`DesktopShortcut` 是 ADR-0020 第 8 節的例外：安裝完成之後，
 /// 安裝畫面可以要求移除或重新建立這一次安裝建立的桌面捷徑。它只帶一個布林值，
 /// 不可以包含檔名、路徑或目標，這些一律由寫檔程式自行決定。
+/// `RecycleKept` 是 ADR-0024 的例外：解除安裝完成之後，安裝畫面可以要求把保留下來的檔案移到
+/// 資源回收筒。要移動的檔案清單由寫檔程式自己保存，訊息不帶任何資料，不可以包含檔名、路徑
+/// 或數量。
 /// 之後若要新增種類，必須先確認它不會改變要安裝什麼、裝到哪裡。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "msg", rename_all = "snake_case")]
@@ -84,6 +102,8 @@ pub enum ToWorker {
     Cancel,
     /// 安裝完成之後移除（`present` 是 `false`）或重新建立（`true`）桌面捷徑。
     DesktopShortcut { present: bool },
+    /// 解除安裝完成之後，把寫檔程式記錄的保留檔案移到資源回收筒。
+    RecycleKept,
 }
 
 /// 把一則訊息轉成一行，含結尾的 `\n`。超過 [`MAX_LINE`] 時回傳錯誤。

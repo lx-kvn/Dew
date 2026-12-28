@@ -74,8 +74,8 @@ use ::ui::i18n::Text;
 use payload::InstallScope;
 use stub::busy::{BusyApp, BusyKind, joined_names};
 use stub::elevated::{
-    self, DriveError, Driven, Event, Finished, RemoteDesktop, Sender, ToUi, ToWorker, WireCause,
-    WorkerProcess,
+    self, DriveError, Driven, Event, Finished, RemoteDesktop, RemoteRecycle, Sender, ToUi,
+    ToWorker, WireCause, WorkerProcess,
 };
 use stub::end_apps::{self, Ended};
 use stub::env::{Env, Scope};
@@ -99,6 +99,8 @@ use stub::ui::{
     Outcome as UiOutcome, ScopeOption, ScopeTarget, Screen, Worker, texts,
 };
 use stub::undo::{Outcome, Report};
+use stub::uninstall::recycle::{Bin, BinError, Capacity, Leftovers, Recycled};
+use stub::uninstall::shell_bin::ShellBin;
 use stub::uninstall::{self, UninstallError, UninstallReport};
 use stub::version::VersionOrder;
 
@@ -1704,7 +1706,18 @@ fn ui_outcome(f: Finished) -> (UiOutcome, Option<PathBuf>) {
         Finished::AlreadyInstalled => (UiOutcome::AlreadyInstalled, None),
         Finished::Cancelled => (UiOutcome::Cancelled, None),
         Finished::InUse { apps } => (UiOutcome::InstallInUse(apps), None),
-        Finished::Uninstalled { kept } => (UiOutcome::Uninstalled { kept }, None),
+        Finished::Uninstalled {
+            kept,
+            more,
+            can_recycle,
+        } => (
+            UiOutcome::Uninstalled {
+                kept,
+                more,
+                can_recycle,
+            },
+            None,
+        ),
         Finished::UninstallIncomplete { left } => (UiOutcome::UninstallIncomplete(left), None),
         Finished::UninstallInUse { apps } => (UiOutcome::UninstallInUse(apps), None),
         Finished::UninstallFailed { removed } => (UiOutcome::UninstallFailed { removed }, None),
@@ -1891,6 +1904,8 @@ fn run_install_worker(
                 for msg in msgs {
                     match msg {
                         ToWorker::Cancel => flag.store(true, Ordering::Release),
+                        // 只有解除安裝的寫檔程式處理這則訊息。
+                        ToWorker::RecycleKept => {}
                         ToWorker::DesktopShortcut { present } => {
                             if accepting.load(Ordering::Acquire) {
                                 // 主執行緒不再接收時，行程即將結束。
@@ -2021,9 +2036,14 @@ fn run_install_worker(
 
 /// 寫檔程式的解除安裝流程，接在 [`run_worker`] 連上管道之後（任務單 097）。
 ///
-/// 解除安裝不能取消，所以不接收訊息。`conn` 保留到函式結束；安裝畫面中途關閉時照樣做完，
-/// 只是結果送不出去。
-fn run_uninstall_worker(args: &WorkerArgs, conn: elevated::Conn, say: &mut dyn FnMut(&str)) -> u8 {
+/// 解除安裝不能取消，所以解除安裝期間不接收訊息。`conn` 保留到函式結束；安裝畫面中途關閉時
+/// 照樣做完，只是結果送不出去。解除安裝完成而且有可以移到資源回收筒的檔案時，另外等待
+/// 安裝畫面的要求（[`serve_recycle`]）。
+fn run_uninstall_worker(
+    args: &WorkerArgs,
+    mut conn: elevated::Conn,
+    say: &mut dyn FnMut(&str),
+) -> u8 {
     let sender = match conn.sender() {
         Ok(s) => s,
         Err(e) => {
@@ -2059,19 +2079,127 @@ fn run_uninstall_worker(args: &WorkerArgs, conn: elevated::Conn, say: &mut dyn F
         Err(why) => return worker_refuse(&sender, refused, &why, say),
     };
     sweep_trash(&env, say);
-    let result = uninstall::uninstall_running(&env, &journal, &exe, say);
+    let mut result = uninstall::uninstall_running(&env, &journal, &exe, say);
     log_uninstall(&result, say);
-    let finished = fit_finished(uninstall_finished(&result, &install_dir));
+    // 只有安裝畫面和這個行程是同一個帳號時，才提供移到資源回收筒。
+    let same_user = matches!(&result, Ok(r) if r.leftovers.is_some()) && {
+        let same = secure::same_user_as(args.ui_pid);
+        if !same {
+            say("安裝畫面是另一個帳號，不提供移到資源回收筒");
+        }
+        same
+    };
+    let finished = fit_finished(uninstall_finished(&result, &install_dir, same_user));
+    let leftovers = match &mut result {
+        Ok(r) if same_user => r.leftovers.take(),
+        _ => None,
+    };
     say(&format!("結果：{finished:?}"));
     let code = if matches!(finished, Finished::Uninstalled { .. }) {
         0
     } else {
         1
     };
-    send_finished(&sender, finished, say);
+    let sent = send_finished(&sender, finished, say);
     file_type::notify(&env);
     path_env::notify(&env, say);
+    if sent && let Some(leftovers) = leftovers {
+        serve_recycle(&mut conn, &sender, *leftovers, &install_dir, shell_bin, say);
+    }
     code
+}
+
+/// 寫檔程式送出結果之後，等待安裝畫面要求移到資源回收筒。最多執行一次。管道關閉或讀取失敗時
+/// 不移動任何檔案。要移動的檔案清單在 `leftovers` 裡，訊息不提供任何資料。
+fn serve_recycle(
+    conn: &mut elevated::Conn,
+    sender: &Sender,
+    leftovers: Leftovers,
+    install_dir: &Path,
+    make: MakeBin,
+    say: &mut dyn FnMut(&str),
+) {
+    loop {
+        match conn.recv::<ToWorker>() {
+            Ok(messages) if messages.is_empty() => return,
+            Ok(messages) => {
+                if messages.contains(&ToWorker::RecycleKept) {
+                    break;
+                }
+            }
+            Err(e) => {
+                say(&format!("讀不到安裝畫面的要求：{e}"));
+                return;
+            }
+        }
+    }
+    let r = fit_recycled(recycle_leftovers(leftovers, install_dir, make, say));
+    let message = ToUi::Recycled {
+        moved: r.moved,
+        files: r.files,
+        dirs: r.dirs,
+        more: r.more,
+    };
+    if let Err(e) = sender.send(&message) {
+        say(&format!("送不出移到資源回收筒的結果：{e}"));
+    }
+}
+
+/// 建立資源回收筒的方式。正式程式是 `ShellBin`，測試換成自己的實作。
+type MakeBin = fn() -> io::Result<Box<dyn Bin>>;
+
+fn shell_bin() -> io::Result<Box<dyn Bin>> {
+    Ok(Box::new(ShellBin::new()?))
+}
+
+/// `ShellBin` 無法建立時使用。容量一律是無法取得，所以核心不會移動任何檔案。
+struct NoBin;
+
+impl Bin for NoBin {
+    fn capacity(&self, _path: &Path) -> Capacity {
+        Capacity::Unknown
+    }
+
+    fn recycle(&self, _path: &Path) -> Result<Recycled, BinError> {
+        Err(BinError::Other(io::Error::other("無法使用資源回收筒")))
+    }
+}
+
+/// 把保留檔案移到資源回收筒，傳回畫面要顯示的結果。`make` 在呼叫這個函式的執行緒建立資源
+/// 回收筒，之後的操作也在同一條執行緒。
+fn recycle_leftovers(
+    leftovers: Leftovers,
+    install_dir: &Path,
+    make: MakeBin,
+    say: &mut dyn FnMut(&str),
+) -> ui::Recycled {
+    let bin = make().unwrap_or_else(|e| {
+        say(&format!("無法使用資源回收筒：{e}"));
+        Box::new(NoBin)
+    });
+    let report = leftovers.recycle(bin.as_ref(), say);
+    say(&format!("移到資源回收筒：{} 個檔案", report.moved));
+    let files = report
+        .kept_files
+        .iter()
+        .map(|(p, _)| Item::from_path(p, install_dir))
+        .collect();
+    let mut dirs = Vec::new();
+    for d in &report.kept_dirs {
+        if report.kept_files.iter().any(|(f, _)| f.starts_with(d)) {
+            continue;
+        }
+        let entry = Item::from_path(d, install_dir);
+        if !dirs.contains(&entry) {
+            dirs.push(entry);
+        }
+    }
+    ui::Recycled {
+        moved: report.moved,
+        files,
+        dirs,
+        more: 0,
+    }
 }
 
 /// 解除安裝前的檢查，回傳日誌記的安裝資料夾。這個函式不刪除任何東西。
@@ -2120,12 +2248,17 @@ fn fit_list(list: Vec<BusyApp>) -> Vec<BusyApp> {
         .collect()
 }
 
-/// 和 [`fit_list`] 相同，對象是結果頁的項目。
-fn fit_items(list: Vec<Item>) -> Vec<Item> {
-    let mut used = 0usize;
-    list.into_iter()
+/// 和 [`fit_list`] 相同，對象是結果頁的項目。另外傳回省略的項目數。
+fn fit_items(list: Vec<Item>) -> (Vec<Item>, usize) {
+    fit_items_within(list, &mut 0)
+}
+
+/// `used` 是同一則訊息裡已經使用的大小。多個清單共用同一個上限時，依序傳入同一個 `used`。
+fn fit_items_within(mut list: Vec<Item>, used: &mut usize) -> (Vec<Item>, usize) {
+    let fits = list
+        .iter()
         .take_while(|item| {
-            used += match item {
+            *used += match item {
                 // 路徑乘以 2 的理由和 `fit_list` 相同。另外加上種類名稱、括號、引號和逗號。
                 Item::Path(path) => path.len() * 2 + 16,
                 Item::InstallDir
@@ -2134,9 +2267,25 @@ fn fit_items(list: Vec<Item>) -> Vec<Item> {
                 | Item::Registry
                 | Item::Unknown => 32,
             };
-            used <= LIST_LIMIT
+            *used <= LIST_LIMIT
         })
-        .collect()
+        .count();
+    let omitted = list.len() - fits;
+    list.truncate(fits);
+    (list, omitted)
+}
+
+/// 縮短移到資源回收筒的結果。檔案和資料夾合計不超過上限，檔案優先。
+fn fit_recycled(r: ui::Recycled) -> ui::Recycled {
+    let mut used = 0;
+    let (files, files_omitted) = fit_items_within(r.files, &mut used);
+    let (dirs, dirs_omitted) = fit_items_within(r.dirs, &mut used);
+    ui::Recycled {
+        moved: r.moved,
+        files,
+        dirs,
+        more: r.more + files_omitted + dirs_omitted,
+    }
 }
 
 /// 縮短安裝和解除安裝結果裡的清單。
@@ -2148,22 +2297,31 @@ fn fit_finished(finished: Finished) -> Finished {
             main_exe,
             desktop_shortcut,
         } => Finished::Installed {
-            kept: fit_items(kept),
+            kept: fit_items(kept).0,
             left_behind,
             main_exe,
             desktop_shortcut,
         },
         Finished::Incomplete { left } => Finished::Incomplete {
-            left: fit_items(left),
+            left: fit_items(left).0,
         },
         Finished::InUse { apps } => Finished::InUse {
             apps: fit_list(apps),
         },
-        Finished::Uninstalled { kept } => Finished::Uninstalled {
-            kept: fit_items(kept),
-        },
+        Finished::Uninstalled {
+            kept,
+            more,
+            can_recycle,
+        } => {
+            let (kept, omitted) = fit_items(kept);
+            Finished::Uninstalled {
+                kept,
+                more: more + omitted,
+                can_recycle,
+            }
+        }
         Finished::UninstallIncomplete { left } => Finished::UninstallIncomplete {
-            left: fit_items(left),
+            left: fit_items(left).0,
         },
         Finished::UninstallInUse { apps } => Finished::UninstallInUse {
             apps: fit_list(apps),
@@ -2393,7 +2551,10 @@ fn run_uninstall_ui(
         test,
         log.clone(),
     );
+    let recycle = worker.recycle.clone();
+    let recycle_thread = worker.recycle_thread.clone();
     let result = ui::run(screen, worker);
+    finish_recycle(&recycle_thread, &recycle);
     for line in log.lock().map(|l| l.clone()).unwrap_or_default() {
         say(&line);
     }
@@ -2513,6 +2674,77 @@ struct UninstallWorker {
     log: Arc<Mutex<Vec<String>>>,
     /// 整台電腦範圍時是 `Some`：以系統管理員權限啟動解除安裝資料夾裡的程式。
     machine: Option<MachineUninstall>,
+    /// 按下「移到資源回收筒」時要使用的資料。取出後就是 `None`，所以只會使用一次。
+    recycle: Arc<Mutex<Option<RecycleControl>>>,
+    /// 正在移到資源回收筒的執行緒。
+    recycle_thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+}
+
+/// 移到資源回收筒由誰執行。
+enum RecycleControl {
+    /// 目前使用者範圍：由畫面行程執行。
+    Local { leftovers: Box<Leftovers> },
+    /// 整台電腦範圍：由仍在執行的寫檔程式執行。
+    Remote(RemoteRecycle),
+}
+
+/// 目前使用者範圍解除安裝的執行緒內容。`recycle` 在呼叫 `done` 之前填入。
+fn run_uninstall_local(
+    env: &Env,
+    journal: &Path,
+    install_dir: &Path,
+    log: &Mutex<Vec<String>>,
+    recycle: &Mutex<Option<RecycleControl>>,
+    done: impl FnOnce(UiOutcome),
+) {
+    let mut result = uninstall::uninstall(env, journal);
+    log_uninstall(&result, &mut |l| push_line(log, l));
+    let outcome = uninstall_outcome(&result, install_dir);
+    if let Ok(r) = &mut result
+        && let Some(leftovers) = r.leftovers.take()
+        && let Ok(mut slot) = recycle.lock()
+    {
+        *slot = Some(RecycleControl::Local { leftovers });
+    }
+    done(outcome);
+}
+
+/// 移到資源回收筒。沒有可以使用的資料，或無法得知寫檔程式的結果時傳回 `None`。
+fn run_recycle(
+    control: Option<RecycleControl>,
+    install_dir: &Path,
+    make: MakeBin,
+    say: &mut dyn FnMut(&str),
+) -> Option<ui::Recycled> {
+    match control? {
+        RecycleControl::Local { leftovers } => {
+            Some(recycle_leftovers(*leftovers, install_dir, make, say))
+        }
+        RecycleControl::Remote(remote) => match remote.run() {
+            Ok(r) => Some(ui::Recycled {
+                moved: r.moved,
+                files: r.files,
+                dirs: r.dirs,
+                more: r.more,
+            }),
+            Err(e) => {
+                say(&format!("無法取得移到資源回收筒的結果：{e}"));
+                None
+            }
+        },
+    }
+}
+
+/// 解除安裝畫面關閉之後呼叫。先等待移動完成，再丟棄沒有使用的資料。丟棄 `RemoteRecycle` 會
+/// 關閉管道，寫檔程式隨之結束。
+fn finish_recycle(thread: &Mutex<Option<JoinHandle<()>>>, recycle: &Mutex<Option<RecycleControl>>) {
+    let running = thread.lock().ok().and_then(|mut t| t.take());
+    if let Some(running) = running {
+        let _ = running.join();
+    }
+    if let Ok(mut slot) = recycle.lock() {
+        *slot = None;
+    }
 }
 
 /// 啟動解除安裝的寫檔程式需要的資料。
@@ -2545,6 +2777,8 @@ fn uninstall_worker(
         install_dir: install_dir.to_path_buf(),
         log,
         machine,
+        recycle: Arc::new(Mutex::new(None)),
+        recycle_thread: Arc::new(Mutex::new(None)),
     }
 }
 
@@ -2553,13 +2787,14 @@ impl UninstallWorker {
     fn start_machine(&self, machine: MachineUninstall, notify: Notifier) {
         let journal = self.journal.clone();
         let log = self.log.clone();
+        let recycle = self.recycle.clone();
         let for_thread = notify.clone();
         // HWND 不能跨執行緒傳，所以先換成整數。
         let owner = notify.hwnd().0 as usize;
         let spawned = thread::Builder::new()
             .name("elevate".into())
             .spawn(move || {
-                let outcome = drive_machine_uninstall(
+                let (outcome, remote) = drive_machine_uninstall(
                     &journal,
                     &machine,
                     Some(HWND(owner as _)),
@@ -2567,6 +2802,9 @@ impl UninstallWorker {
                     &mut || for_thread.foreground(),
                     &mut |line| push_line(&log, line),
                 );
+                if let Ok(mut slot) = recycle.lock() {
+                    *slot = remote.map(RecycleControl::Remote);
+                }
                 for_thread.done(outcome);
             });
         if spawned.is_err() {
@@ -2577,6 +2815,7 @@ impl UninstallWorker {
 }
 
 /// 要求權限之前先查詢正在使用檔案的程式（ADR-0018 第 3 節）。沒有時啟動寫檔程式並驅動它。
+/// 寫檔程式可以移到資源回收筒時，另外傳回 `RemoteRecycle`。
 /// 會等待，呼叫端必須在背景執行緒呼叫。
 fn drive_machine_uninstall(
     journal: &Path,
@@ -2585,7 +2824,7 @@ fn drive_machine_uninstall(
     progress: &mut dyn FnMut(f32),
     foreground: &mut dyn FnMut(),
     say: &mut dyn FnMut(&str),
-) -> UiOutcome {
+) -> (UiOutcome, Option<RemoteRecycle>) {
     // 畫面行程自己就是 uninstall.exe，`find` 會排除自己。
     let apps = end_apps::find(&uninstall::files_in_use_check(journal));
     if !apps.is_empty() {
@@ -2593,7 +2832,7 @@ fn drive_machine_uninstall(
             "要求權限之前查到正在使用檔案的程式：{}，沒有啟動寫檔程式",
             joined_names(&apps)
         ));
-        return UiOutcome::UninstallInUse(apps);
+        return (UiOutcome::UninstallInUse(apps), None);
     }
     let mut launch = |pipe: &str| {
         let args = uninstall_worker_args(pipe, std::process::id(), machine.test.as_ref());
@@ -2609,9 +2848,12 @@ fn drive_machine_uninstall(
     };
     // 解除安裝不能取消，所以取消旗標永遠不會設起來。
     let never = AtomicBool::new(false);
-    let result = elevated::drive(&mut launch, &mut on_event, &never).map(|d| d.finished);
+    let (result, recycle) = match elevated::drive(&mut launch, &mut on_event, &never) {
+        Ok(d) => (Ok(d.finished), d.recycle),
+        Err(e) => (Err(e), None),
+    };
     say(&format!("寫檔程式的結果：{result:?}"));
-    drive_uninstall_outcome(result)
+    (drive_uninstall_outcome(result), recycle)
 }
 
 /// `drive` 的結果對到解除安裝畫面的結果。
@@ -2644,27 +2886,46 @@ impl Worker for UninstallWorker {
         let journal = self.journal.clone();
         let install_dir = self.install_dir.clone();
         let log = self.log.clone();
+        let recycle = self.recycle.clone();
         let for_thread = notify.clone();
         let spawned = thread::Builder::new()
             .name("uninstall".into())
             .spawn(move || {
-                let result = uninstall::uninstall(&env, &journal);
-                let mut lines = Vec::new();
-                log_uninstall(&result, &mut |l| lines.push(l.to_string()));
-                if let Ok(mut l) = log.lock() {
-                    l.extend(lines);
-                }
-                for_thread.done(uninstall_outcome(&result, &install_dir));
-                file_type::notify(&env);
-                path_env::notify(&env, &mut |line| {
-                    if let Ok(mut l) = log.lock() {
-                        l.push(line.to_string());
-                    }
+                run_uninstall_local(&env, &journal, &install_dir, &log, &recycle, |outcome| {
+                    for_thread.done(outcome)
                 });
+                file_type::notify(&env);
+                path_env::notify(&env, &mut |line| push_line(&log, line));
             });
         if spawned.is_err() {
             // 執行緒開不起來：什麼都還沒動。
             notify.done(UiOutcome::UninstallFailed { removed: false });
+        }
+    }
+
+    fn recycle_kept(&mut self, notify: Notifier) {
+        let recycle = self.recycle.clone();
+        let install_dir = self.install_dir.clone();
+        let log = self.log.clone();
+        let for_thread = notify.clone();
+        let spawned = thread::Builder::new()
+            .name("recycle".into())
+            .spawn(move || {
+                // 鎖在這一行結束時就釋放，移動期間不持有。
+                let control = recycle.lock().ok().and_then(|mut slot| slot.take());
+                let result = run_recycle(control, &install_dir, shell_bin, &mut |line| {
+                    push_line(&log, line)
+                });
+                for_thread.recycled(result);
+            });
+        match spawned {
+            Ok(running) => {
+                if let Ok(mut t) = self.recycle_thread.lock() {
+                    *t = Some(running);
+                }
+            }
+            // 執行緒開不起來：沒有改變任何檔案。
+            Err(_) => notify.recycled(None),
         }
     }
 
@@ -2718,17 +2979,21 @@ fn uninstall_outcome(
     result: &Result<UninstallReport, UninstallError>,
     install_dir: &Path,
 ) -> UiOutcome {
-    ui_outcome(uninstall_finished(result, install_dir)).0
+    ui_outcome(uninstall_finished(result, install_dir, true)).0
 }
 
-/// 解除安裝核心的結果轉成管道上的結果。
+/// 解除安裝核心的結果轉成管道上的結果。`can_recycle` 是呼叫的人能不能提供移到資源回收筒。
+/// 解除安裝成功而且有可以移動的檔案時，結果的 `can_recycle` 才是 `true`。
 fn uninstall_finished(
     result: &Result<UninstallReport, UninstallError>,
     install_dir: &Path,
+    can_recycle: bool,
 ) -> Finished {
     match result {
         Ok(r) => Finished::Uninstalled {
             kept: kept_list(r, install_dir),
+            more: 0,
+            can_recycle: can_recycle && r.leftovers.is_some(),
         },
         Err(UninstallError::Incomplete(r)) => Finished::UninstallIncomplete {
             left: left_over(&r.report, install_dir),
@@ -3387,8 +3652,16 @@ mod tests {
         let apps = vec![busy_app("a")];
         for (finished, outcome) in [
             (
-                Finished::Uninstalled { kept: list.clone() },
-                UiOutcome::Uninstalled { kept: list.clone() },
+                Finished::Uninstalled {
+                    kept: list.clone(),
+                    more: 2,
+                    can_recycle: true,
+                },
+                UiOutcome::Uninstalled {
+                    kept: list.clone(),
+                    more: 2,
+                    can_recycle: true,
+                },
             ),
             (
                 Finished::UninstallIncomplete { left: list.clone() },
@@ -3421,7 +3694,7 @@ mod tests {
         let result = Err(UninstallError::MoveAway(io::Error::from_raw_os_error(5)));
         let left = vec![ListItem::Path("uninstall.exe".to_string())];
         assert_eq!(
-            uninstall_finished(&result, &dir),
+            uninstall_finished(&result, &dir, true),
             Finished::UninstallIncomplete { left: left.clone() }
         );
         assert_eq!(
@@ -3445,13 +3718,49 @@ mod tests {
     #[test]
     fn 項目太多時縮短到一則訊息放得下() {
         let long = long_items();
-        let cut = fit_items(long.clone());
+        let (cut, omitted) = fit_items(long.clone());
         assert!(!cut.is_empty() && cut.len() < long.len(), "{}", cut.len());
         assert_eq!(cut[..], long[..cut.len()]);
-        let message = ToUi::Finished {
-            result: Finished::Uninstalled { kept: cut },
-        };
-        elevated::encode(&message).unwrap();
+        assert_eq!(omitted, long.len() - cut.len());
+
+        let result = fit_finished(Finished::Uninstalled {
+            kept: long.clone(),
+            more: 0,
+            can_recycle: true,
+        });
+        assert!(matches!(&result, Finished::Uninstalled { kept, more, .. }
+                if kept.len() == cut.len() && *more == omitted),);
+        let line = elevated::encode(&ToUi::Finished { result }).unwrap();
+        assert!(line.len() <= elevated::MAX_LINE);
+
+        // 檔案和資料夾合計受同一個上限限制，檔案優先。
+        let short = vec![ListItem::Path("d".into()); 3];
+        let r = fit_recycled(ui::Recycled {
+            moved: 1,
+            files: long.clone(),
+            dirs: short.clone(),
+            more: 0,
+        });
+        assert_eq!(r.files, cut);
+        assert!(r.dirs.is_empty());
+        assert_eq!(r.more, omitted + short.len());
+        let line = elevated::encode(&ToUi::Recycled {
+            moved: r.moved,
+            files: r.files,
+            dirs: r.dirs,
+            more: r.more,
+        })
+        .unwrap();
+        assert!(line.len() <= elevated::MAX_LINE);
+
+        let r = fit_recycled(ui::Recycled {
+            moved: 1,
+            files: short.clone(),
+            dirs: long.clone(),
+            more: 0,
+        });
+        assert_eq!(r.files, short);
+        assert_eq!(r.more, long.len() - r.dirs.len());
     }
 
     #[test]
@@ -3946,7 +4255,11 @@ mod tests {
         let o = |r| uninstall_outcome(&Ok(r), &dir);
         assert_eq!(
             o(uninstalled(vec![], vec![])),
-            UiOutcome::Uninstalled { kept: vec![] }
+            UiOutcome::Uninstalled {
+                kept: vec![],
+                more: 0,
+                can_recycle: false
+            }
         );
         // 留下的檔案寫相對路徑；因為留下檔案才在的資料夾不重複列
         assert_eq!(
@@ -3955,14 +4268,18 @@ mod tests {
                 vec![dir.join("conf"), dir.clone()],
             )),
             UiOutcome::Uninstalled {
-                kept: vec![ListItem::Path(r"conf\a.ini".into())]
+                kept: vec![ListItem::Path(r"conf\a.ini".into())],
+                more: 0,
+                can_recycle: false
             }
         );
         // 只有資料夾（裡面是程式後來自己寫的檔案）：列資料夾，安裝資料夾本身用白話
         assert_eq!(
             o(uninstalled(vec![], vec![dir.join("cache"), dir.clone()])),
             UiOutcome::Uninstalled {
-                kept: vec![ListItem::Path("cache".into()), ListItem::InstallDir]
+                kept: vec![ListItem::Path("cache".into()), ListItem::InstallDir],
+                more: 0,
+                can_recycle: false
             }
         );
     }
@@ -4401,8 +4718,16 @@ mod tests {
         let e = || io::Error::other("x");
         for (result, outcome) in [
             (
-                Ok(Finished::Uninstalled { kept: list.clone() }),
-                UiOutcome::Uninstalled { kept: list.clone() },
+                Ok(Finished::Uninstalled {
+                    kept: list.clone(),
+                    more: 0,
+                    can_recycle: false,
+                }),
+                UiOutcome::Uninstalled {
+                    kept: list.clone(),
+                    more: 0,
+                    can_recycle: false,
+                },
             ),
             (
                 Ok(Finished::UninstallIncomplete { left: list.clone() }),
@@ -4490,6 +4815,265 @@ mod tests {
         assert_eq!(machine.exe, dir.join("uninstall.exe"));
         assert_eq!(machine.test, None);
         assert!(worker(&t.env).machine.is_none());
+    }
+
+    // ---------- 185：移到資源回收筒 ----------
+
+    thread_local! {
+        /// 測試用的資源回收筒把檔案移到這裡。
+        static TEST_BIN_DIR: std::cell::RefCell<PathBuf> = Default::default();
+    }
+
+    /// 測試用的資源回收筒：把檔案改名到測試暫存資料夾裡。不使用真正的資源回收筒。
+    struct MoveBin {
+        dir: PathBuf,
+        count: std::cell::Cell<usize>,
+    }
+
+    impl Bin for MoveBin {
+        fn capacity(&self, _path: &Path) -> Capacity {
+            Capacity::Limit(1 << 30)
+        }
+
+        fn recycle(&self, path: &Path) -> Result<Recycled, BinError> {
+            let at = self.dir.join(self.count.get().to_string());
+            self.count.set(self.count.get() + 1);
+            std::fs::rename(path, &at).map_err(BinError::Other)?;
+            Ok(Recycled::At(at))
+        }
+    }
+
+    fn move_bin() -> io::Result<Box<dyn Bin>> {
+        Ok(Box::new(MoveBin {
+            dir: TEST_BIN_DIR.with_borrow(Clone::clone),
+            count: Default::default(),
+        }))
+    }
+
+    fn broken_bin() -> io::Result<Box<dyn Bin>> {
+        Err(io::Error::other("測試：建立失敗"))
+    }
+
+    /// 安裝到目前使用者範圍，傳回日誌和安裝資料夾。`modify` 為 `true` 時修改主程式，讓解除
+    /// 安裝保留它。
+    fn installed_for_recycle(t: &stub::env::testing::TestEnv, modify: bool) -> (PathBuf, PathBuf) {
+        let exe = scoped_installer(t, InstallScope::User, false, "1.2.3");
+        install_default(&t.env, &exe);
+        let app_id = manifest_for(&[("app.exe", b"MZ-fake-main")]).app_id;
+        let journal = roots::uninstall_dir(&t.env, &app_id).join(journal::FILE_NAME);
+        let dir = install::check(&t.env, &exe).unwrap().install_dir;
+        if modify {
+            std::fs::write(dir.join("app.exe"), "使用者改過的內容").unwrap();
+        }
+        let bin = t.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        TEST_BIN_DIR.set(bin);
+        (journal, dir)
+    }
+
+    /// 執行目前使用者範圍的解除安裝，傳回畫面的結果，以及傳給畫面時可以使用的資料。
+    fn uninstall_locally(
+        t: &stub::env::testing::TestEnv,
+        journal: &Path,
+        dir: &Path,
+    ) -> (UiOutcome, Option<RecycleControl>) {
+        let recycle = Mutex::new(None);
+        let mut seen = None;
+        run_uninstall_local(
+            &t.env,
+            journal,
+            dir,
+            &Mutex::new(Vec::new()),
+            &recycle,
+            |outcome| seen = Some((outcome, recycle.lock().unwrap().take())),
+        );
+        seen.expect("要回報結果")
+    }
+
+    #[test]
+    fn 目前使用者範圍_解除安裝之後可以移到資源回收筒() {
+        let t = stub::env::testing::TestEnv::new();
+        let (journal, dir) = installed_for_recycle(&t, true);
+        let (outcome, control) = uninstall_locally(&t, &journal, &dir);
+        assert_eq!(
+            outcome,
+            UiOutcome::Uninstalled {
+                kept: vec![ListItem::Path("app.exe".into())],
+                more: 0,
+                can_recycle: true
+            }
+        );
+        assert!(dir.join("app.exe").is_file(), "按下按鈕之前不移動");
+
+        let mut lines = Vec::new();
+        let result = run_recycle(control, &dir, move_bin, &mut |l| lines.push(l.to_string()));
+        assert_eq!(
+            result,
+            Some(ui::Recycled {
+                moved: 1,
+                files: vec![],
+                dirs: vec![],
+                more: 0
+            }),
+            "{lines:?}"
+        );
+        assert!(!dir.join("app.exe").exists(), "{lines:?}");
+        assert_eq!(
+            std::fs::read_to_string(t.root.join("bin").join("0")).unwrap(),
+            "使用者改過的內容"
+        );
+        // 資料已經用掉，之後沒有可以使用的。
+        assert_eq!(run_recycle(None, &dir, move_bin, &mut |_| {}), None);
+    }
+
+    #[test]
+    fn 資源回收筒建立失敗時不移動任何檔案() {
+        let t = stub::env::testing::TestEnv::new();
+        let (journal, dir) = installed_for_recycle(&t, true);
+        let (_, control) = uninstall_locally(&t, &journal, &dir);
+        let result = run_recycle(control, &dir, broken_bin, &mut |_| {});
+        assert_eq!(
+            result,
+            Some(ui::Recycled {
+                moved: 0,
+                files: vec![ListItem::Path("app.exe".into())],
+                dirs: vec![],
+                more: 0
+            })
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("app.exe")).unwrap(),
+            "使用者改過的內容"
+        );
+    }
+
+    #[test]
+    fn 沒有保留檔案時不能移到資源回收筒() {
+        let t = stub::env::testing::TestEnv::new();
+        let (journal, dir) = installed_for_recycle(&t, false);
+        let (outcome, control) = uninstall_locally(&t, &journal, &dir);
+        assert_eq!(
+            outcome,
+            UiOutcome::Uninstalled {
+                kept: vec![],
+                more: 0,
+                can_recycle: false
+            }
+        );
+        assert!(control.is_none());
+    }
+
+    /// 同一個行程裡的管道。依序傳回安裝畫面端和寫檔程式端。
+    fn pipe_pair() -> (elevated::Conn, elevated::Conn) {
+        let server = elevated::PipeServer::create().unwrap();
+        let name = server.name().to_string();
+        let worker = elevated::connect(&name, std::process::id()).unwrap();
+        let ui = server
+            .accept(
+                std::process::id(),
+                std::time::Duration::from_secs(5),
+                &|| false,
+            )
+            .unwrap();
+        (ui, worker)
+    }
+
+    /// 比 `move_bin` 晚建立，讓安裝畫面有時間在移動之前關閉管道。
+    fn slow_bin() -> io::Result<Box<dyn Bin>> {
+        thread::sleep(std::time::Duration::from_millis(500));
+        move_bin()
+    }
+
+    /// 解除安裝之後保留了修改過的主程式。`ui` 在另一條執行緒扮演安裝畫面，這條執行緒執行
+    /// `serve_recycle`。傳回主程式是否仍在原本的位置、`ui` 的結果和寫檔程式的記錄。
+    ///
+    /// 安裝畫面端的管道在丟棄時，會等對方讀完已經送出的訊息。所以只有安裝畫面沒有送出任何
+    /// 訊息時，才可以用 `close_first` 在執行 `serve_recycle` 之前等它結束。
+    fn serve_with<T: Send + 'static>(
+        ui: impl FnOnce(elevated::Conn) -> T + Send + 'static,
+        close_first: bool,
+        make: MakeBin,
+    ) -> (bool, T, Vec<String>) {
+        let t = stub::env::testing::TestEnv::new();
+        let (journal, dir) = installed_for_recycle(&t, true);
+        let Some(RecycleControl::Local { leftovers }) = uninstall_locally(&t, &journal, &dir).1
+        else {
+            panic!("應該有可以移動的檔案");
+        };
+        let (ui_conn, mut conn) = pipe_pair();
+        let sender = conn.sender().unwrap();
+        let mut running = Some(thread::spawn(move || ui(ui_conn)));
+        let early = close_first.then(|| running.take().unwrap().join().unwrap());
+        let mut lines = Vec::new();
+        serve_recycle(&mut conn, &sender, *leftovers, &dir, make, &mut |l| {
+            lines.push(l.to_string())
+        });
+        let kept = dir.join("app.exe");
+        let stays = kept.is_file();
+        let at = if stays {
+            kept
+        } else {
+            t.root.join("bin").join("0")
+        };
+        assert_eq!(std::fs::read_to_string(at).unwrap(), "使用者改過的內容");
+        let result = early.unwrap_or_else(|| running.take().unwrap().join().unwrap());
+        (stays, result, lines)
+    }
+
+    #[test]
+    fn 管道關閉時寫檔程式不移動檔案() {
+        let (stays, (), _) = serve_with(drop, true, move_bin);
+        assert!(stays);
+    }
+
+    #[test]
+    fn 只收到其他訊息之後管道關閉時不移動檔案() {
+        let (stays, (), _) = serve_with(
+            |ui| {
+                ui.send(&ToWorker::Cancel).unwrap();
+                ui.send(&ToWorker::DesktopShortcut { present: false })
+                    .unwrap();
+            },
+            false,
+            move_bin,
+        );
+        assert!(stays);
+    }
+
+    #[test]
+    fn 收到要求時移動檔案並回覆() {
+        let (stays, reply, _) = serve_with(
+            |mut ui| {
+                ui.send(&ToWorker::RecycleKept).unwrap();
+                ui.recv::<ToUi>().unwrap()
+            },
+            false,
+            move_bin,
+        );
+        assert!(!stays);
+        assert_eq!(
+            reply,
+            vec![ToUi::Recycled {
+                moved: 1,
+                files: vec![],
+                dirs: vec![],
+                more: 0
+            }]
+        );
+    }
+
+    #[test]
+    fn 收到要求之後管道關閉時照樣做完() {
+        let (stays, (), lines) = serve_with(
+            |ui| ui.send(&ToWorker::RecycleKept).unwrap(),
+            false,
+            slow_bin,
+        );
+        assert!(!stays);
+        assert!(
+            lines.iter().any(|l| l.starts_with("送不出")),
+            "回覆之前管道應該已經關閉：{lines:?}"
+        );
     }
 
     // ---------- 138：結束正在使用檔案的程式 ----------
@@ -4698,7 +5282,7 @@ mod tests {
         let t = stub::env::testing::TestEnv::new();
         let (journal, machine, app) = machine_uninstall(&t, launcher);
         let _app = run_app_as(&t, &app);
-        let outcome = drive_machine_uninstall(
+        let (outcome, recycle) = drive_machine_uninstall(
             &journal,
             &machine,
             None,
@@ -4706,6 +5290,7 @@ mod tests {
             &mut || {},
             &mut |_| {},
         );
+        assert!(recycle.is_none());
         assert!(
             matches!(&outcome, UiOutcome::UninstallInUse(apps) if apps.len() == 1),
             "{outcome:?}"
@@ -4735,7 +5320,7 @@ mod tests {
 
         let t = stub::env::testing::TestEnv::new();
         let (journal, machine, _) = machine_uninstall(&t, launcher);
-        let outcome = drive_machine_uninstall(
+        let (outcome, recycle) = drive_machine_uninstall(
             &journal,
             &machine,
             None,
@@ -4743,6 +5328,7 @@ mod tests {
             &mut || {},
             &mut |_| {},
         );
+        assert!(recycle.is_none());
         assert_eq!(outcome, UiOutcome::ElevationDenied);
         assert_eq!(CALLS.load(Ordering::SeqCst), 1);
     }

@@ -14,7 +14,7 @@ use windows::core::{HSTRING, Result};
 
 use super::gfx::{Fonts, Gfx, IconSources};
 use super::view::{App, H, ICON, W};
-use super::{Lang, Outcome, Screen};
+use super::{Lang, Outcome, Recycled, Screen};
 use crate::busy::BusyApp;
 
 /// 要拍哪一格。
@@ -48,6 +48,9 @@ pub enum Scene {
     DesktopOff(Outcome),
     /// 完成畫面，鍵盤焦點在桌面捷徑的勾選框
     DesktopFocus(Outcome),
+    /// 解除安裝完成畫面按過「移到資源回收筒」之後。`None` 是等待結果中，`Some` 是收到結果
+    /// （裡面的 `None` 代表無法得知結果）。
+    Recycle(Outcome, Option<Option<Recycled>>),
 }
 
 /// 畫截圖用的工具組。建好之後可以拍很多張。
@@ -129,6 +132,10 @@ impl Shooter {
             Scene::DesktopFocus(o) => {
                 app.show_result(o);
                 app.shot_desktop_focus();
+            }
+            Scene::Recycle(o, result) => {
+                app.show_result(o);
+                app.shot_recycle(result.clone());
             }
         }
         let icons = IconSources::load(&self.wic, &screen.icon);

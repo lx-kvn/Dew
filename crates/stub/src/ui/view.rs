@@ -11,7 +11,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use super::gfx::*;
 use super::texts;
-use super::{Blocked, Cause, InstallKind, Mode, Outcome, Screen};
+use super::{Blocked, Cause, InstallKind, Mode, Outcome, Recycled, Screen};
 use crate::busy::{BusyApp, BusyKind};
 use crate::item::Item;
 use ui::color::*;
@@ -235,6 +235,8 @@ enum Act {
     RetryEnd,
     /// 按了「強制結束」
     ForceEnd,
+    /// 解除安裝完成畫面按了「移到資源回收筒」
+    Recycle,
 }
 
 /// 程式正在使用檔案時，目前是哪一個階段。
@@ -277,6 +279,8 @@ pub struct Info {
     pop: Spring,
     /// 這一次安裝建立了桌面捷徑的完成畫面才是 `Some`。
     desktop: Option<DesktopCheck>,
+    /// 已經要求移到資源回收筒，還沒有收到結果。
+    recycling: bool,
 }
 
 /// 完成畫面的「建立桌面捷徑」勾選框。
@@ -309,6 +313,7 @@ impl Info {
             scroll: Spring::new(0.0, 0.2, 1.0),
             pop: Spring::new(1.0, POP_RESPONSE, POP_DAMPING),
             desktop: None,
+            recycling: false,
         };
         i.box_h.target = i.box_target();
         i.box_h.settle();
@@ -329,6 +334,11 @@ impl Info {
 
     fn max_scroll(&self) -> f32 {
         (self.content_h() - self.box_target()).max(0.0)
+    }
+
+    /// 第 `n` 個按鈕現在是不是不能按。
+    fn disabled(&self, n: usize) -> bool {
+        self.recycling && self.buttons.get(n).is_some_and(|b| b.act == Act::Recycle)
     }
 }
 
@@ -461,6 +471,9 @@ fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
 /// 倒數前檢查的結果放的地方：（第幾次倒數，開著檔案的程式）。檢查的執行緒放好才送訊息。
 pub type InUseSlot = Arc<Mutex<Option<(u32, Vec<BusyApp>)>>>;
 
+/// 移到資源回收筒的結果放的地方。裡面的 `None` 代表無法得知結果。
+pub type RecycledSlot = Arc<Mutex<Option<Option<Recycled>>>>;
+
 /// 畫面要請呼叫的人做的事（畫面自己不開東西、不動檔案）。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -482,6 +495,8 @@ pub enum Action {
     EndApps { force: bool, shown: Vec<String> },
     /// 完成畫面的勾選框改變了（帶改變後的值）
     SetDesktopShortcut(bool),
+    /// 按了「移到資源回收筒」
+    RecycleKept,
 }
 
 pub struct App {
@@ -524,6 +539,8 @@ pub struct App {
     pub inbox: Arc<Mutex<Option<Outcome>>>,
     /// 倒數前檢查的結果，放好才送 `WM_IN_USE`。
     pub busy: InUseSlot,
+    /// 移到資源回收筒的結果，放好才送 `WM_RECYCLED`。
+    pub recycled: RecycledSlot,
     /// 收到的結果，`run` 結束時傳回去。
     pub result: Option<Outcome>,
     /// 第幾次倒數。每次開始倒數、按復原都加一，舊的倒數查到的結果就認得出來、不理它
@@ -571,6 +588,7 @@ impl App {
             denied: false,
             inbox: Arc::new(Mutex::new(None)),
             busy: Arc::new(Mutex::new(None)),
+            recycled: Arc::new(Mutex::new(None)),
             result: None,
             check_gen: 0,
             ending: None,
@@ -938,16 +956,31 @@ impl App {
                 vec![],
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
-            Outcome::Uninstalled { kept } if !kept.is_empty() => self.info(
-                Glyph::Check,
-                self.title(texts::DONE_UNINSTALL, &[("n", n)], "n"),
-                self.tr(texts::MSG_UNINSTALL_KEPT).to_string(),
-                self.item_lines(kept),
-                vec![
-                    btn(self.tr(texts::SHOW_IN_EXPLORER), Act::OpenFolder, false),
-                    btn(self.tr(texts::CLOSE), Act::Done, true),
-                ],
-            ),
+            Outcome::Uninstalled {
+                kept,
+                more,
+                can_recycle,
+            } if !kept.is_empty() || *more > 0 => {
+                let mut lines = self.item_lines(kept);
+                lines.extend(self.more_line(*more));
+                let mut buttons = Vec::new();
+                if *can_recycle {
+                    buttons.push(btn(self.tr(texts::MOVE_TO_BIN), Act::Recycle, false));
+                }
+                buttons.push(btn(
+                    self.tr(texts::SHOW_IN_EXPLORER),
+                    Act::OpenFolder,
+                    false,
+                ));
+                buttons.push(btn(self.tr(texts::CLOSE), Act::Done, true));
+                self.info(
+                    Glyph::Check,
+                    self.title(texts::DONE_UNINSTALL, &[("n", n)], "n"),
+                    self.tr(texts::MSG_UNINSTALL_KEPT).to_string(),
+                    lines,
+                    buttons,
+                )
+            }
             Outcome::Uninstalled { .. } => self.info(
                 Glyph::Check,
                 self.title(texts::DONE_UNINSTALL, &[("n", n)], "n"),
@@ -1017,6 +1050,88 @@ impl App {
                 vec![btn(self.tr(texts::CLOSE), Act::Done, true)],
             ),
         }
+    }
+
+    /// 清單省略了項目時，最後加上的那一行。
+    fn more_line(&self, more: usize) -> Option<String> {
+        (more > 0).then(|| self.trf(texts::MORE_ITEMS, &[("c", &more.to_string())]))
+    }
+
+    /// 移到資源回收筒之後的頁面。`before` 是按下之前的清單。
+    fn recycled_info(&self, result: Option<Recycled>, before: Vec<String>) -> Info {
+        let (msg, lines) = match result {
+            None => (self.tr(texts::MSG_RECYCLE_UNKNOWN).to_string(), before),
+            Some(r) => {
+                let mut lines = self.item_lines(&r.files);
+                lines.extend(self.item_lines(&r.dirs));
+                lines.extend(self.more_line(r.more));
+                let count = r.moved.to_string();
+                let moved = |many: Text, one: Text| {
+                    if r.moved == 1 {
+                        self.tr(one).to_string()
+                    } else {
+                        self.trf(many, &[("c", &count)])
+                    }
+                };
+                let msg = if r.moved == 0 {
+                    if lines.is_empty() {
+                        String::new()
+                    } else {
+                        self.tr(texts::MSG_RECYCLE_FAILED).to_string()
+                    }
+                } else if lines.is_empty() {
+                    moved(texts::MSG_RECYCLED, texts::MSG_RECYCLED_ONE)
+                } else if r.files.is_empty() && !r.dirs.is_empty() {
+                    moved(texts::MSG_RECYCLED_DIRS, texts::MSG_RECYCLED_DIRS_ONE)
+                } else {
+                    moved(texts::MSG_RECYCLED_KEPT, texts::MSG_RECYCLED_KEPT_ONE)
+                };
+                (msg, lines)
+            }
+        };
+        let mut buttons = Vec::new();
+        if !lines.is_empty() {
+            buttons.push(btn(
+                self.tr(texts::SHOW_IN_EXPLORER),
+                Act::OpenFolder,
+                false,
+            ));
+        }
+        buttons.push(btn(self.tr(texts::CLOSE), Act::Done, true));
+        self.info(
+            Glyph::Check,
+            self.title(texts::DONE_UNINSTALL, &[("n", &self.s.name)], "n"),
+            msg,
+            lines,
+            buttons,
+        )
+    }
+
+    /// 按了「移到資源回收筒」。只送出一次要求。
+    fn start_recycle(&mut self) {
+        let Page::Info(i) = &mut self.page else {
+            return;
+        };
+        if i.recycling {
+            return;
+        }
+        i.recycling = true;
+        if self.focus.is_some_and(|n| i.disabled(n)) {
+            self.focus = None;
+        }
+        self.actions.push(Action::RecycleKept);
+    }
+
+    /// 收到移到資源回收筒的結果。只有正在等待結果的頁面會換頁。`self.result` 不改變，
+    /// 結束碼因此不變。
+    pub fn recycle_done(&mut self, result: Option<Recycled>) {
+        let before = match &self.page {
+            Page::Info(i) if i.recycling => i.lines.clone(),
+            _ => return,
+        };
+        let info = self.recycled_info(result, before);
+        self.go_to(Page::Info(info));
+        self.last_tick = Instant::now();
     }
 
     /// 程式正在執行或使用中的頁面，以及畫面列出的程式（ADR-0018 第 2 節）。
@@ -1464,6 +1579,17 @@ impl App {
     pub fn shot_desktop_focus(&mut self) {
         if let Page::Info(i) = &self.page {
             self.focus = Some(i.buttons.len());
+        }
+    }
+
+    /// 截圖用：按過「移到資源回收筒」。`result` 是 `Some` 時接著收到結果，停在換頁完成的樣子。
+    pub fn shot_recycle(&mut self, result: Option<Option<Recycled>>) {
+        self.start_recycle();
+        self.actions.clear();
+        if let Some(result) = result {
+            self.recycle_done(result);
+            self.prev = None;
+            self.fade.settle();
         }
     }
 
@@ -2058,7 +2184,7 @@ impl App {
             Page::Info(i) => {
                 let l = self.info_layout(i);
                 for (n, r) in l.buttons.iter().enumerate() {
-                    if inside(r, x, y) {
+                    if !i.disabled(n) && inside(r, x, y) {
                         return Hit::Button(n);
                     }
                 }
@@ -2241,6 +2367,7 @@ impl App {
                     }
                     Some(Act::EndApps | Act::RetryEnd) => self.begin_ending(false),
                     Some(Act::ForceEnd) => self.begin_ending(true),
+                    Some(Act::Recycle) => self.start_recycle(),
                     None => {}
                 }
             }
@@ -2302,7 +2429,12 @@ impl App {
             && !i.buttons.is_empty()
         {
             let stops = i.buttons.len() + checkbox;
-            self.focus = Some(self.focus.map_or(0, |n| (n + 1) % stops));
+            let mut next = self.focus.map_or(0, |n| (n + 1) % stops);
+            // 最多只有一個按鈕不能按。
+            if i.disabled(next) {
+                next = (next + 1) % stops;
+            }
+            self.focus = Some(next);
         }
     }
 
@@ -3028,13 +3160,15 @@ impl App {
         }
 
         for (n, (b, r)) in i.buttons.iter().zip(&l.buttons).enumerate() {
-            let hot = self.prev.is_none() && self.hover == Hit::Button(n);
+            let disabled = i.disabled(n);
+            let hot = !disabled && self.prev.is_none() && self.hover == Hit::Button(n);
             let style = BtnStyle {
                 primary: b.primary,
                 hot,
                 down: hot && self.pressed == Some(Hit::Button(n)),
                 focused: self.focus == Some(n),
             };
+            let a = if disabled { a * 0.4 } else { a };
             self.draw_button(g, t, &b.label, r, style, a);
         }
         if let (Some(d), Some(r)) = (&i.desktop, &l.desktop) {
@@ -5101,9 +5235,20 @@ mod grace_tests {
             Outcome::InstallIncomplete(vec![Item::Path("a.txt".into())]),
             Outcome::AlreadyInstalled,
             Outcome::Cancelled,
-            Outcome::Uninstalled { kept: vec![] },
+            Outcome::Uninstalled {
+                kept: vec![],
+                more: 0,
+                can_recycle: false,
+            },
             Outcome::Uninstalled {
                 kept: vec![Item::Path("a.txt".into())],
+                more: 0,
+                can_recycle: false,
+            },
+            Outcome::Uninstalled {
+                kept: vec![Item::Path("a.txt".into())],
+                more: 3,
+                can_recycle: true,
             },
             Outcome::UninstallIncomplete(vec![Item::Path("a.txt".into())]),
             Outcome::UninstallInUse(busy(&["A"])),
@@ -5135,6 +5280,304 @@ mod grace_tests {
                 }
             }
         }
+    }
+
+    fn uninstalled(kept: &[&str], more: usize, can_recycle: bool) -> Outcome {
+        Outcome::Uninstalled {
+            kept: kept.iter().map(|s| Item::Path(s.to_string())).collect(),
+            more,
+            can_recycle,
+        }
+    }
+
+    /// 停在解除安裝完成畫面、有「移到資源回收筒」按鈕的 `App`。
+    fn recycle_page(lang: Lang, more: usize) -> App {
+        let mut a = app_lang(lang, Mode::Uninstall, false);
+        a.show_result(&uninstalled(&["a.txt", "data\\b.txt"], more, true));
+        run(&mut a, 2.0);
+        a
+    }
+
+    /// 按下「移到資源回收筒」之後，收到 `result` 之後的 `App`。
+    fn after_recycle(lang: Lang, result: Option<Recycled>) -> App {
+        let mut a = recycle_page(lang, 2);
+        click_button(&mut a, 0);
+        a.recycle_done(result);
+        run(&mut a, 2.0);
+        a
+    }
+
+    fn recycled(moved: usize, files: &[&str], dirs: &[&str]) -> Recycled {
+        let items = |v: &[&str]| v.iter().map(|s| Item::Path(s.to_string())).collect();
+        Recycled {
+            moved,
+            files: items(files),
+            dirs: items(dirs),
+            more: 0,
+        }
+    }
+
+    fn recycle_requests(a: &App) -> usize {
+        a.actions
+            .iter()
+            .filter(|x| **x == Action::RecycleKept)
+            .count()
+    }
+
+    /// 和 `assert_page` 相同，但是解除安裝完成頁的圖示是打勾。
+    #[track_caller]
+    fn assert_uninstalled(
+        i: &Info,
+        msg: &str,
+        lines: &[&str],
+        want: &[(&str, bool)],
+        context: &str,
+    ) {
+        assert!(i.glyph == Glyph::Check, "{context}");
+        assert_eq!(i.title, TITLE, "{context}");
+        assert_eq!(i.msg, msg, "{context}");
+        assert_eq!(i.lines, lines, "{context}");
+        assert_eq!(buttons(i), want, "{context}");
+    }
+
+    const TITLE: &str = "已解除安裝「Haze」";
+    const WITH_LIST: [(&str, bool); 2] = [("在檔案總管中顯示", false), ("關閉", true)];
+
+    #[test]
+    fn 可以移到資源回收筒時有三個按鈕_四種語言都在視窗裡() {
+        for lang in Lang::ALL {
+            let a = recycle_page(lang, 0);
+            let i = done_info(&a);
+            let acts: Vec<(Act, bool)> = i.buttons.iter().map(|b| (b.act, b.primary)).collect();
+            assert_eq!(
+                acts,
+                [
+                    (Act::Recycle, false),
+                    (Act::OpenFolder, false),
+                    (Act::Done, true)
+                ],
+                "{lang:?}"
+            );
+            let rects = a.info_layout(i).buttons;
+            assert_eq!(rects.len(), 3);
+            for r in &rects {
+                assert!(r.left >= 0.0 && r.right <= W, "{lang:?}：{r:?}");
+                assert!(r.top >= 0.0 && r.bottom <= H, "{lang:?}：{r:?}");
+            }
+            for pair in rects.windows(2) {
+                assert!(pair[0].right <= pair[1].left, "{lang:?}：按鈕重疊 {pair:?}");
+            }
+        }
+        let a = recycle_page(Lang::ZhTw, 0);
+        assert_eq!(
+            buttons(done_info(&a)),
+            [
+                ("移到資源回收筒", false),
+                ("在檔案總管中顯示", false),
+                ("關閉", true)
+            ]
+        );
+    }
+
+    #[test]
+    fn 不能移到資源回收筒時畫面和原本相同() {
+        let mut a = app(Mode::Uninstall, false);
+        a.show_result(&uninstalled(&["a.txt"], 0, false));
+        let i = done_info(&a);
+        assert_uninstalled(
+            i,
+            a.tr(texts::MSG_UNINSTALL_KEPT),
+            &["a.txt"],
+            &WITH_LIST,
+            "沒有按鈕",
+        );
+    }
+
+    #[test]
+    fn 按過之後只送出一次要求_按鈕不能再操作() {
+        let mut a = recycle_page(Lang::ZhTw, 0);
+        let before = a.info_layout(done_info(&a)).buttons;
+        let center = rect_center(&before[0]);
+        // 用鍵盤把焦點移到「移到資源回收筒」，再按下。
+        a.tab();
+        assert_eq!(a.focus, Some(0));
+        a.enter();
+        assert_eq!(recycle_requests(&a), 1);
+        assert_eq!(a.focus, None);
+        assert_eq!(a.info_layout(done_info(&a)).buttons, before, "位置不變");
+        assert_eq!(a.hit(center.0, center.1), Hit::None);
+        click(&mut a, center);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            a.tab();
+            seen.push(a.focus.unwrap());
+        }
+        assert_eq!(seen, [1, 2, 1, 2]);
+        // 沒有焦點時，Enter 執行主要按鈕，Space 不做任何事。兩者都不會再送出要求。
+        a.focus = None;
+        a.space();
+        a.enter();
+        assert_eq!(recycle_requests(&a), 1);
+    }
+
+    #[test]
+    fn 等待結果時可以關閉和在檔案總管中顯示() {
+        let mut a = recycle_page(Lang::ZhTw, 0);
+        click_button(&mut a, 0);
+        click_button(&mut a, 1);
+        assert!(a.actions.contains(&Action::ShowFolder));
+        click_button(&mut a, 2);
+        assert!(a.quit);
+
+        let mut a = recycle_page(Lang::ZhTw, 0);
+        click_button(&mut a, 0);
+        a.request_close();
+        assert!(a.quit);
+    }
+
+    #[track_caller]
+    fn assert_recycled(result: Option<Recycled>, msg: &str, lines: &[&str], with_list: bool) {
+        let a = after_recycle(Lang::ZhTw, result);
+        let i = done_info(&a);
+        let close: [(&str, bool); 1] = [("關閉", true)];
+        let want: &[(&str, bool)] = if with_list { &WITH_LIST } else { &close };
+        assert_uninstalled(i, msg, lines, want, msg);
+        assert!(!i.recycling);
+    }
+
+    #[test]
+    fn 全部移走時沒有清單() {
+        assert_recycled(
+            Some(recycled(2, &[], &[])),
+            "已將 2 個檔案移到資源回收筒。",
+            &[],
+            false,
+        );
+    }
+
+    #[test]
+    fn 部分檔案沒有移走時先列檔案再列資料夾() {
+        assert_recycled(
+            Some(recycled(1, &["a.txt"], &["data"])),
+            "已將 1 個檔案移到資源回收筒。下列項目無法移動，因此保留：",
+            &["a.txt", "data"],
+            true,
+        );
+    }
+
+    #[test]
+    fn 只剩資料夾時說明資料夾裡有其他檔案() {
+        assert_recycled(
+            Some(recycled(2, &[], &["data"])),
+            "已將 2 個檔案移到資源回收筒。下列資料夾含有其他檔案，因此保留：",
+            &["data"],
+            true,
+        );
+    }
+
+    #[test]
+    fn 一個檔案都沒有移走時說明保留的項目() {
+        assert_recycled(
+            Some(recycled(0, &["a.txt"], &["data"])),
+            "下列項目無法移到資源回收筒，因此保留：",
+            &["a.txt", "data"],
+            true,
+        );
+    }
+
+    #[test]
+    fn 沒有移走也沒有保留時沒有說明() {
+        assert_recycled(Some(recycled(0, &[], &[])), "", &[], false);
+    }
+
+    #[test]
+    fn 無法得知結果時列出原本的清單() {
+        assert_recycled(
+            None,
+            "無法確認下列項目是否已移到資源回收筒：",
+            &["a.txt", "data\\b.txt", "另外 2 個項目"],
+            true,
+        );
+    }
+
+    #[test]
+    fn 英文移走一個檔案時用單數() {
+        for (result, rest) in [
+            (recycled(1, &[], &[]), ""),
+            (recycled(1, &["a.txt"], &[]), "These items"),
+            (recycled(1, &[], &["data"]), "These folders"),
+        ] {
+            let a = after_recycle(Lang::En, Some(result));
+            let msg = &done_info(&a).msg;
+            assert!(
+                msg.starts_with("1 file was moved to the Recycle Bin."),
+                "{msg}"
+            );
+            assert!(msg.contains(rest), "{msg}");
+        }
+    }
+
+    #[test]
+    fn 沒有在等待結果時收到結果不改變畫面() {
+        let mut a = recycle_page(Lang::ZhTw, 0);
+        a.recycle_done(Some(recycled(2, &[], &[])));
+        let i = done_info(&a);
+        assert_eq!(i.buttons.len(), 3);
+        assert_eq!(i.msg, a.tr(texts::MSG_UNINSTALL_KEPT));
+        assert!(a.prev.is_none());
+
+        let mut a = app(Mode::Uninstall, false);
+        drop_in(&mut a);
+        a.recycle_done(None);
+        assert!(matches!(a.page, Page::Drag(_)));
+    }
+
+    #[test]
+    fn 省略了項目時清單最後一行說明數量() {
+        let a = recycle_page(Lang::ZhTw, 7);
+        assert_eq!(done_info(&a).lines.last().unwrap(), "另外 7 個項目");
+
+        let a = after_recycle(
+            Lang::ZhTw,
+            Some(Recycled {
+                more: 5,
+                ..recycled(1, &["a.txt"], &[])
+            }),
+        );
+        assert_eq!(done_info(&a).lines, ["a.txt", "另外 5 個項目"]);
+    }
+
+    #[test]
+    fn 移到資源回收筒的每種結果_四種語言都沒有留下占位符() {
+        let results = [
+            Some(recycled(1, &[], &[])),
+            Some(recycled(2, &[], &[])),
+            Some(recycled(1, &["a.txt"], &["data"])),
+            Some(recycled(2, &["a.txt"], &[])),
+            Some(recycled(1, &[], &["data"])),
+            Some(recycled(2, &[], &["data"])),
+            Some(recycled(0, &["a.txt"], &[])),
+            Some(recycled(0, &[], &[])),
+            None,
+        ];
+        for lang in Lang::ALL {
+            for result in &results {
+                let a = after_recycle(lang, result.clone());
+                assert_no_placeholder(done_info(&a), &format!("{lang:?} {result:?}"));
+            }
+        }
+    }
+
+    #[test]
+    fn 收到結果之後記錄的解除安裝結果不變() {
+        let outcome = uninstalled(&["a.txt"], 0, true);
+        let mut a = app(Mode::Uninstall, false);
+        a.show_result(&outcome);
+        run(&mut a, 2.0);
+        a.result = Some(outcome.clone());
+        click_button(&mut a, 0);
+        a.recycle_done(Some(recycled(1, &[], &[])));
+        assert_eq!(a.result, Some(outcome));
     }
 
     #[test]

@@ -7,6 +7,8 @@ ui::texts! {
     CANCEL { tw: "取消", cn: "取消", en: "Cancel", ja: "キャンセル" },
     UNDO { tw: "復原", cn: "撤消", en: "Undo", ja: "元に戻す" },
     SHOW_IN_EXPLORER { tw: "在檔案總管中顯示", cn: "在文件资源管理器中显示", en: "Show in File Explorer", ja: "エクスプローラーで表示" },
+    MOVE_TO_BIN { tw: "移到資源回收筒", cn: "移到回收站", en: "Move to Recycle Bin", ja: "ごみ箱に移動" },
+    MORE_ITEMS { tw: "另外 {c} 個項目", cn: "另外 {c} 个项目", en: "And {c} more", ja: "ほか {c} 項目" },
     OPEN_NAMED { tw: "開啟「{n}」", cn: "打开“{n}”", en: "Open “{n}”", ja: "「{n}」を開く" },
     OPEN_APP { tw: "開啟應用程式", cn: "打开应用", en: "Open app", ja: "アプリを開く" },
     INSTALL_TO { tw: "安裝到「{p}」", cn: "安装到“{p}”", en: "Install to “{p}”", ja: "「{p}」にインストール" },
@@ -64,6 +66,16 @@ ui::texts! {
     MSG_INSTALL_INCOMPLETE { tw: "下列項目無法移除，下次執行安裝程式時會再試一次。", cn: "以下项目无法移除，下次运行安装程序时将重试。", en: "These items couldn’t be removed. Setup will try again the next time it runs.", ja: "次の項目を削除できませんでした。次回セットアップを実行したときに再試行します。" },
     MSG_UNINSTALL_KEPT { tw: "下列項目在安裝後有變更，為避免遺失資料而保留：", cn: "以下项目在安装后有更改，为避免丢失数据而保留：", en: "These items were modified after installation and were kept to avoid data loss:", ja: "次の項目はインストール後に変更されていたため、データを失わないように残しました:" },
     MSG_UNINSTALL_INCOMPLETE { tw: "下列檔案無法移除，可能正在使用中。請結束「{n}」後再試一次。", cn: "以下文件无法移除，可能正在使用中。请退出“{n}”后重试。", en: "These files couldn’t be removed and may be in use. Close “{n}”, and then try again.", ja: "次のファイルを削除できませんでした。使用中の可能性があります。「{n}」を終了してから、もう一度お試しください。" },
+
+    // 移到資源回收筒的結果。名稱以 `_ONE` 結尾的版本在移走 1 個檔案時使用。
+    MSG_RECYCLED { tw: "已將 {c} 個檔案移到資源回收筒。", cn: "已将 {c} 个文件移到回收站。", en: "{c} files were moved to the Recycle Bin.", ja: "{c} 個のファイルをごみ箱に移動しました。" },
+    MSG_RECYCLED_ONE { tw: "已將 1 個檔案移到資源回收筒。", cn: "已将 1 个文件移到回收站。", en: "1 file was moved to the Recycle Bin.", ja: "1 個のファイルをごみ箱に移動しました。" },
+    MSG_RECYCLED_KEPT { tw: "已將 {c} 個檔案移到資源回收筒。下列項目無法移動，因此保留：", cn: "已将 {c} 个文件移到回收站。以下项目无法移动，因此保留：", en: "{c} files were moved to the Recycle Bin. These items couldn’t be moved, so they were kept:", ja: "{c} 個のファイルをごみ箱に移動しました。次の項目は移動できなかったため、残しました:" },
+    MSG_RECYCLED_KEPT_ONE { tw: "已將 1 個檔案移到資源回收筒。下列項目無法移動，因此保留：", cn: "已将 1 个文件移到回收站。以下项目无法移动，因此保留：", en: "1 file was moved to the Recycle Bin. These items couldn’t be moved, so they were kept:", ja: "1 個のファイルをごみ箱に移動しました。次の項目は移動できなかったため、残しました:" },
+    MSG_RECYCLED_DIRS { tw: "已將 {c} 個檔案移到資源回收筒。下列資料夾含有其他檔案，因此保留：", cn: "已将 {c} 个文件移到回收站。以下文件夹包含其他文件，因此保留：", en: "{c} files were moved to the Recycle Bin. These folders contain other files, so they were kept:", ja: "{c} 個のファイルをごみ箱に移動しました。次のフォルダーにはほかのファイルがあるため、残しました:" },
+    MSG_RECYCLED_DIRS_ONE { tw: "已將 1 個檔案移到資源回收筒。下列資料夾含有其他檔案，因此保留：", cn: "已将 1 个文件移到回收站。以下文件夹包含其他文件，因此保留：", en: "1 file was moved to the Recycle Bin. These folders contain other files, so they were kept:", ja: "1 個のファイルをごみ箱に移動しました。次のフォルダーにはほかのファイルがあるため、残しました:" },
+    MSG_RECYCLE_FAILED { tw: "下列項目無法移到資源回收筒，因此保留：", cn: "以下项目无法移到回收站，因此保留：", en: "These items couldn’t be moved to the Recycle Bin, so they were kept:", ja: "次の項目はごみ箱に移動できなかったため、残しました:" },
+    MSG_RECYCLE_UNKNOWN { tw: "無法確認下列項目是否已移到資源回收筒：", cn: "无法确认以下项目是否已移到回收站：", en: "Couldn’t confirm whether these items were moved to the Recycle Bin:", ja: "次の項目がごみ箱に移動されたかどうかを確認できませんでした:" },
 
     // 程式正在執行或使用中
     TITLE_RUNNING { tw: "「{p}」正在執行", cn: "“{p}”正在运行", en: "“{p}” is running", ja: "「{p}」が実行中です" },

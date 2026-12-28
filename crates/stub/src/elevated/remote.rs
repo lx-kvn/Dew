@@ -2,6 +2,7 @@
 //!
 //! `drive` 建立管道、呼叫呼叫者給的啟動函式、核對連線、轉送進度和取消，最後回傳寫檔程式的結果。
 //! 安裝完成而且這一次建立了桌面捷徑時，另外傳回 [`RemoteDesktop`]（ADR-0020 第 8 節）。
+//! 解除安裝完成而且寫檔程式可以移到資源回收筒時，另外傳回 [`RemoteRecycle`]（ADR-0024）。
 //! 它不提升權限，也不讀寫任何檔案和登錄表。怎麼啟動寫檔程式由呼叫者決定。
 
 use std::io;
@@ -16,6 +17,7 @@ use windows::Win32::System::Threading::{GetProcessId, WaitForSingleObject};
 
 use super::msg::{Finished, ToUi, ToWorker};
 use super::pipe::{Conn, PipeServer};
+use crate::item::Item;
 
 /// 連線的等待上限。
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -34,6 +36,55 @@ pub struct Driven {
     pub finished: Finished,
     /// 寫檔程式仍在等待桌面捷徑的訊息時是 `Some`。丟棄它會關閉管道，寫檔程式隨之結束。
     pub desktop: Option<RemoteDesktop>,
+    /// 寫檔程式仍在等待移到資源回收筒的訊息時是 `Some`。丟棄它會關閉管道，寫檔程式隨之結束。
+    pub recycle: Option<RemoteRecycle>,
+}
+
+/// 寫檔程式移到資源回收筒的結果，欄位和 [`ToUi::Recycled`] 相同。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteRecycled {
+    pub moved: usize,
+    pub files: Vec<Item>,
+    pub dirs: Vec<Item>,
+    pub more: usize,
+}
+
+/// 解除安裝完成後仍在執行的寫檔程式，只接受一次移到資源回收筒的要求。
+pub struct RemoteRecycle {
+    conn: Conn,
+}
+
+impl RemoteRecycle {
+    /// 要求移到資源回收筒，等待並傳回結果。會等待，不可以在畫面執行緒呼叫。沒有時間上限，
+    /// 寫檔程式結束時管道會關閉並傳回錯誤。
+    pub fn run(mut self) -> io::Result<RemoteRecycled> {
+        self.conn.send(&ToWorker::RecycleKept)?;
+        let mut messages = self.conn.recv::<ToUi>()?;
+        match (messages.len(), messages.pop()) {
+            (
+                1,
+                Some(ToUi::Recycled {
+                    moved,
+                    files,
+                    dirs,
+                    more,
+                }),
+            ) => Ok(RemoteRecycled {
+                moved,
+                files,
+                dirs,
+                more,
+            }),
+            (0, _) => Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "寫檔程式在回覆之前就斷線了",
+            )),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "寫檔程式回覆了其他訊息",
+            )),
+        }
+    }
 }
 
 /// 交給接收執行緒的一次要求。
@@ -203,7 +254,8 @@ pub fn drive(
     let (tx, rx) = mpsc::channel::<io::Result<Vec<ToUi>>>();
     // 這個函式沒有傳回 `RemoteDesktop` 時，`requests` 隨函式結束丟棄。
     let (requests, incoming) = mpsc::channel::<Request>();
-    thread::Builder::new()
+    // 傳回 `Some` 表示寫檔程式在等待移到資源回收筒的要求，管道交還給這個函式。
+    let receiver = thread::Builder::new()
         .name("drive-recv".into())
         .spawn(move || {
             loop {
@@ -222,8 +274,25 @@ pub fn drive(
                         )
                     })
                 });
+                let recyclable = r.as_ref().is_ok_and(|msgs| {
+                    msgs.iter().any(|m| {
+                        matches!(
+                            m,
+                            ToUi::Finished {
+                                result: Finished::Uninstalled {
+                                    can_recycle: true,
+                                    ..
+                                },
+                            }
+                        )
+                    })
+                });
                 if tx.send(r).is_err() || end {
                     break;
+                }
+                // 寫檔程式還在等待。之後由 `RemoteRecycle` 讀寫管道。
+                if recyclable {
+                    return Some(conn);
                 }
                 // 寫檔程式還在等待。之後只在有要求時讀取管道。
                 if waiting {
@@ -231,6 +300,7 @@ pub fn drive(
                     break;
                 }
             }
+            None
         })
         .map_err(DriveError::Lost)?;
 
@@ -272,29 +342,44 @@ pub fn drive(
                     finished = Some(result);
                     break;
                 }
-                // 還沒有要求過，寫檔程式不會送出這則訊息。
-                ToUi::DesktopShortcut { .. } => {}
+                // 還沒有要求過，寫檔程式不會送出這兩種訊息。
+                ToUi::DesktopShortcut { .. } | ToUi::Recycled { .. } => {}
             }
         }
     }
     let finished = finished.ok_or_else(|| DriveError::Lost(io::Error::other("沒有收到結果")))?;
-    let desktop = if matches!(
-        finished,
+    let mut desktop = None;
+    let mut recycle = None;
+    match finished {
         Finished::Installed {
             desktop_shortcut: true,
             ..
+        } => {
+            desktop = Some(RemoteDesktop {
+                requests: Some(requests),
+                wait: DESKTOP_WAIT,
+            });
         }
-    ) {
-        Some(RemoteDesktop {
-            requests: Some(requests),
-            wait: DESKTOP_WAIT,
-        })
-    } else {
+        // 接收執行緒送出結果之後就返回，所以這裡不會久等。
+        Finished::Uninstalled {
+            can_recycle: true, ..
+        } => {
+            recycle = receiver
+                .join()
+                .ok()
+                .flatten()
+                .map(|conn| RemoteRecycle { conn });
+        }
         // 結果已經收到，不論寫檔程式有沒有在時限內結束都回傳結果。
-        proc.wait(EXIT_WAIT);
-        None
-    };
-    Ok(Driven { finished, desktop })
+        _ => {
+            proc.wait(EXIT_WAIT);
+        }
+    }
+    Ok(Driven {
+        finished,
+        desktop,
+        recycle,
+    })
 }
 
 /// 連上之後斷線的分類：還沒收到任何訊息，代表寫檔程式還沒開始動手。

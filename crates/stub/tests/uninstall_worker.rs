@@ -17,7 +17,9 @@ use windows::Win32::System::Threading::{
     CREATE_SUSPENDED, GetExitCodeProcess, WaitForSingleObject,
 };
 
-use stub::elevated::{DriveError, Event, Finished, PipeServer, ToUi, WorkerProcess, drive};
+use stub::elevated::{
+    DriveError, Event, Finished, PipeServer, RemoteRecycle, ToUi, WorkerProcess, drive,
+};
 use stub::env::testing::{TestEnv, hkcu_key_exists, manifest_for, write_installer};
 use stub::item::Item;
 use stub::product::TRASH_DIR_NAME;
@@ -234,6 +236,9 @@ struct Run {
     events: Vec<Event>,
     /// 寫檔程式的行程 handle 複本，用來讀結束碼。
     proc: OwnedHandle,
+    /// 寫檔程式仍在等待移到資源回收筒的要求時是 `Some`。這個檔案的測試不可以呼叫它的
+    /// `run`，因為寫檔程式使用真正的資源回收筒。
+    recycle: Option<RemoteRecycle>,
 }
 
 /// 啟動 `exe --worker <管道> <pid> …` 並驅動它。`args` 加上後面的參數。
@@ -258,12 +263,17 @@ fn run_drive_named(exe: &Path, pipe: Option<&str>, args: impl Fn(&mut Command)) 
             WorkerProcess::from_handle(h)
         };
         let mut record = |e: Event| events.push(e);
-        drive(&mut launch, &mut record, &AtomicBool::new(false)).map(|d| d.finished)
+        drive(&mut launch, &mut record, &AtomicBool::new(false))
+    };
+    let (result, recycle) = match result {
+        Ok(d) => (Ok(d.finished), d.recycle),
+        Err(e) => (Err(e), None),
     };
     Run {
         result,
         events,
         proc: proc.expect("沒有啟動寫檔程式"),
+        recycle,
     }
 }
 
@@ -281,8 +291,19 @@ fn assert_run(f: &Fixture, run: &Run, expected: &Finished, code: u32) {
 fn 寫檔程式拆得乾淨() {
     let f = Fixture::installed();
     let run = f.uninstall();
-    assert_run(&f, &run, &Finished::Uninstalled { kept: vec![] }, 0);
+    assert_run(
+        &f,
+        &run,
+        &Finished::Uninstalled {
+            kept: vec![],
+            more: 0,
+            can_recycle: false,
+        },
+        0,
+    );
     assert_eq!(run.events.first(), Some(&Event::Foreground));
+    // 沒有保留檔案時，寫檔程式不等待要求，上面的結束碼代表它自己結束了。
+    assert!(run.recycle.is_none());
     f.assert_nothing_installed();
     let mut moved = Vec::new();
     files_under(&f.trash(), &mut moved);
@@ -314,7 +335,16 @@ fn 解除安裝程式開著時_寫檔程式照樣拆得乾淨() {
         .creation_flags(CREATE_SUSPENDED.0);
     let ui = Suspended(c.spawn().unwrap());
     let run = f.uninstall();
-    assert_run(&f, &run, &Finished::Uninstalled { kept: vec![] }, 0);
+    assert_run(
+        &f,
+        &run,
+        &Finished::Uninstalled {
+            kept: vec![],
+            more: 0,
+            can_recycle: false,
+        },
+        0,
+    );
     f.assert_nothing_installed();
     let mut moved = Vec::new();
     files_under(&f.trash(), &mut moved);
@@ -329,9 +359,22 @@ fn 使用者改過的檔案留著() {
     let f = Fixture::installed();
     let readme = f.install_dir.join("data").join("readme.txt");
     fs::write(&readme, "使用者改過").unwrap();
-    let run = f.uninstall();
-    let kept = vec![Item::Path(r"data\readme.txt".to_string())];
-    assert_run(&f, &run, &Finished::Uninstalled { kept }, 0);
+    let mut run = f.uninstall();
+    // 寫檔程式和這個測試是同一個帳號，所以它等待移到資源回收筒的要求。丟棄之後管道關閉。
+    assert!(
+        run.recycle.take().is_some(),
+        "log：\n{}",
+        f.log_text("uninstall.log")
+    );
+    let expected = Finished::Uninstalled {
+        kept: vec![Item::Path(r"data\readme.txt".to_string())],
+        more: 0,
+        can_recycle: true,
+    };
+    assert_run(&f, &run, &expected, 0);
+    let mut left = Vec::new();
+    files_under(&f.install_dir, &mut left);
+    assert_eq!(left, vec![readme.clone()], "不能留下 `.dew-keep-` 連結");
     assert_eq!(fs::read_to_string(&readme).unwrap(), "使用者改過");
     assert!(!f.install_dir.join("app.exe").exists());
     assert!(!f.udir().exists());
@@ -469,7 +512,16 @@ fn 兩種範圍都安裝_只拆自己的範圍() {
 fn 解除安裝後可以再安裝() {
     let f = Fixture::installed();
     let run = f.uninstall();
-    assert_run(&f, &run, &Finished::Uninstalled { kept: vec![] }, 0);
+    assert_run(
+        &f,
+        &run,
+        &Finished::Uninstalled {
+            kept: vec![],
+            more: 0,
+            can_recycle: false,
+        },
+        0,
+    );
     assert!(f.trash().exists());
     f.install();
     assert!(f.uninstaller().is_file());

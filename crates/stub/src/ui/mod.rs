@@ -158,7 +158,13 @@ pub enum Outcome {
     /// 使用者中途取消，而且已全部還原：顯示「已取消安裝」頁，講清楚什麼都沒裝
     Cancelled,
     /// 解除安裝完成。`kept` 是因為安裝後被改過而保留的檔案（沒有就空的）
-    Uninstalled { kept: Vec<Item> },
+    Uninstalled {
+        kept: Vec<Item>,
+        /// 清單放不進管道訊息而省略的項目數。目前使用者範圍一律是 0。
+        more: usize,
+        /// 完成畫面顯示「移到資源回收筒」按鈕。
+        can_recycle: bool,
+    },
     /// 解除安裝沒做完，列出還在的東西
     UninstallIncomplete(Vec<Item>),
     /// 有程式開著要刪的檔案，什麼都沒動（任務單 024）
@@ -180,6 +186,19 @@ pub enum Outcome {
     AppsEnded,
     /// 要求結束或強制結束之後，仍有程式在執行。`forced` 代表剛才的動作是強制結束
     AppsLeft { apps: Vec<BusyApp>, forced: bool },
+}
+
+/// 移到資源回收筒的結果。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Recycled {
+    /// 移走的檔案數。
+    pub moved: usize,
+    /// 沒有移走的檔案。
+    pub files: Vec<Item>,
+    /// 仍有內容的資料夾。已經因為 `files` 而存在的資料夾不列入。
+    pub dirs: Vec<Item>,
+    /// 省略的項目數。
+    pub more: usize,
 }
 
 /// 呼叫的人實際做事的地方。所有方法都在畫面執行緒被呼叫，要馬上回來，
@@ -210,4 +229,7 @@ pub trait Worker {
     /// 完成畫面的勾選框改變了。必須立刻返回，實際的工作在背景執行緒進行，
     /// 最後以 `notify.desktop_shortcut` 回報一次。前一次還沒有回報時不會再次呼叫。
     fn set_desktop_shortcut(&mut self, _present: bool, _notify: Notifier) {}
+    /// 按了「移到資源回收筒」。必須立刻返回，實際的工作在背景執行緒進行，
+    /// 最後以 `notify.recycled` 回報一次。只會呼叫一次。
+    fn recycle_kept(&mut self, _notify: Notifier) {}
 }

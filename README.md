@@ -137,6 +137,8 @@ Uninstalling removes these items and keeps the following files:
 - Files that the person or the app added to the installation folder.
 - Data that the app stores elsewhere, such as settings in `%APPDATA%`.
 
+When modified files are kept, the last page of the uninstaller lists them and offers to move them to the Recycle Bin. Files that the person or the app added are never moved. Files that don't fit in the Recycle Bin stay where they are.
+
 ## Silent installation
 
 To install without any windows, for example from a script or a deployment tool, run the setup file with `/quiet`:
