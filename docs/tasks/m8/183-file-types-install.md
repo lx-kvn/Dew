@@ -1,6 +1,6 @@
 # 183：安裝和升級時登錄檔案關聯
 
-- 狀態：進行中
+- 狀態：完成（`feat(stub): 安裝和升級時登錄檔案關聯`）
 - 危險區：是。修改 `crates/stub/src/install.rs` 和 `install/`
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查。特別確認升級的順序、失敗時恢復舊版的狀態，以及使用者移除過的項目不會再加入
@@ -16,7 +16,7 @@
 - 新增 `crates/stub/src/install/file_types.rs` 和 `install/file_types/tests.rs`
 - `install.rs`、`install/tests.rs`（加入停靠點，以及需要的 `Setup` 欄位）
 - `ops/file_type.rs`、`ops/file_type/tests.rs`：只新增第 3、4 節的函式
-- `main.rs`：只在第 4 節列出的位置加入呼叫
+- `main.rs`、`silent/install.rs`、`silent/uninstall.rs`：只在第 4 節列出的位置加入呼叫
 - 測試需要時可以修改 `env.rs` 的 `testing`
 
 ## 1. 類型名稱
@@ -106,7 +106,7 @@ pub fn notify(env: &Env);
 ```
 
 - 做法和 `path_env::notify` 相同。`write_value` 和刪除值成功時，把執行緒的 `CHANGED` 設成 `true`。`notify` 取出並重設它，而且只有 `env.notify_environment` 是 `true` 時才呼叫 `SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None)`。這個 API 沒有傳回值，所以沒有失敗的情況。
-- `main.rs` 每一個呼叫 `path_env::notify` 的地方，在它之前呼叫 `file_type::notify`，並使用相同的 `env`。PATH 的通知最多可能等待好幾秒，所以檔案關聯先通知。
+- `main.rs`、`silent/install.rs` 和 `silent/uninstall.rs` 每一個呼叫 `path_env::notify` 的地方，在它之前呼叫 `file_type::notify`，並使用相同的 `env`。PATH 的通知最多可能等待好幾秒，所以檔案關聯先通知。
 
 ## 測試
 
@@ -143,6 +143,12 @@ pub fn notify(env: &Env);
 ## 回報
 
 單子沒有寫到而需要自行判斷的地方，要逐項列出。發現單子寫錯、情況互相矛盾，或照著做會刪除其他 App 的內容時，停下來回報。
+
+## 審查結果
+
+2026-12-28 由 Sonnet 實作，Opus 逐行審查。單子原本漏列靜默安裝和靜默解除安裝的通知，已經補上。
+
+使用者自己刪除 `SupportedTypes` 的值並留下空的機碼時，重新安裝失敗的回滾會一併刪除這個空的機碼。內容沒有遺失，所以維持這個行為。
 
 ## 全部單子共用的規定
 

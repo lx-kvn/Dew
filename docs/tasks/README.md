@@ -305,7 +305,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [180](m8/180-update-foreground.md) | 更新之後讓 Dew 顯示在最前方 | 否 | DeepSeek | Opus | 完成 |
 | [181](m8/181-file-types-config.md) | 設定檔和負載的檔案類型 | 否 | DeepSeek | Opus | 完成 |
 | [182](m8/182-file-types-registry.md) | 檔案關聯的登錄表、日誌和還原 | 是 | Sonnet | Opus | 完成 |
-| [183](m8/183-file-types-install.md) | 安裝和升級時登錄檔案關聯 | 是 | Sonnet | Opus | 進行中 |
+| [183](m8/183-file-types-install.md) | 安裝和升級時登錄檔案關聯 | 是 | Sonnet | Opus | 完成 |
 
 ## 全部單子共用的規定
 

@@ -13,9 +13,10 @@
 //! 10. 寫登錄表的解除安裝資訊。
 //! 11. 建開始功能表捷徑。
 //! 12. 依照負載的設定建立桌面捷徑（ADR-0020，見 `desktop`）。
-//! 13. 依照負載的設定修改 PATH（ADR-0017，見 `path`）。
-//! 14. commit。
-//! 15. 刪未完成標記（最後一步）。
+//! 13. 依照負載的設定登錄檔案關聯（ADR-0022，見 `file_types`）。
+//! 14. 依照負載的設定修改 PATH（ADR-0017，見 `path`）。
+//! 15. commit。
+//! 16. 刪未完成標記（最後一步）。
 //!
 //! 除了未完成標記、安裝目錄、解除安裝資料夾（它們在日誌之前，ADR-0007、ADR-0009），
 //! 所有有副作用的動作都先記日誌再做。
@@ -63,6 +64,7 @@ use crate::uninstall::{self, UninstallError};
 use crate::version::{self, VersionOrder};
 
 mod desktop;
+mod file_types;
 mod finish;
 mod path;
 pub mod place;
@@ -1264,7 +1266,8 @@ fn same_volume(a: &Path, b: &Path) -> io::Result<bool> {
 ///   新的位置已經有別的檔案時不動它。全新安裝遇到同名檔案則失敗。
 ///
 /// 測試停靠點，兩條路都有的：`after_pending`、`after_begin`、`after_files`、`after_uninstall_exe`、
-/// `after_icon`、`after_registry`、`after_desktop`、`after_path`、`before_commit`（commit 之後還有 `after_commit`）。
+/// `after_icon`、`after_registry`、`after_desktop`、`after_file_types`、`after_path`、`before_commit`
+/// （commit 之後還有 `after_commit`）。
 ///
 /// 只有全新安裝有的：`after_dir`、`after_uninstall_dir`。
 ///
@@ -1325,11 +1328,14 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
     // 10. 桌面捷徑（ADR-0020）。
     let desktop_shortcut = desktop::apply(ctx, &mut rec, &manifest, &main_exe)?;
 
-    // 11. PATH（ADR-0017）。它排在最後，回滾和解除安裝時因此最先還原。
+    // 11. 檔案關聯（ADR-0022）。
+    file_types::apply(ctx, &mut rec, &manifest, &main_exe)?;
+
+    // 12. PATH（ADR-0017）。它排在最後，回滾和解除安裝時因此最先還原。
     path::apply(ctx, &mut rec, &manifest)?;
     ctx.stop_point("before_commit")?;
 
-    // 12. commit。
+    // 13. commit。
     w.commit().map_err(step("寫入完成記號"))?;
     ctx.say("日誌已 commit");
     Ok(Done {

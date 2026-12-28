@@ -21,7 +21,7 @@ use crate::ops::registry::{open, read_value_in};
 pub(crate) const APP_ID: &str = "0123456789abcdef0123456789abcdef";
 const STUB_LEN: usize = 0x400;
 /// 全部的停靠點（`after_commit` 另外測，因為那時安裝已經完成）。
-const POINTS: [&str; 11] = [
+const POINTS: [&str; 12] = [
     "after_pending",
     "after_dir",
     "after_uninstall_dir",
@@ -31,6 +31,7 @@ const POINTS: [&str; 11] = [
     "after_icon",
     "after_registry",
     "after_desktop",
+    "after_file_types",
     "after_path",
     "before_commit",
 ];
@@ -190,7 +191,7 @@ impl Setup {
     }
 }
 
-type RegTree = BTreeMap<String, BTreeMap<String, (u32, String)>>;
+pub(crate) type RegTree = BTreeMap<String, BTreeMap<String, (u32, String)>>;
 
 /// 環境的樣子：資料夾裡的東西（不含本程式自己的資料夾）和整棵測試機碼。
 /// 值裡面的暫存根目錄換成 `<ROOT>`，讓不同環境可以比。
@@ -198,6 +199,14 @@ type RegTree = BTreeMap<String, BTreeMap<String, (u32, String)>>;
 pub(crate) struct Look {
     fs: BTreeMap<String, Option<(u64, u32)>>,
     reg: RegTree,
+}
+
+/// `key` 底下整棵機碼的內容，給檔案關聯的測試比較。`key` 要在測試機碼底下。
+pub(crate) fn reg_snapshot(s: &Setup, key: &str) -> RegTree {
+    assert!(key.starts_with(&s.t.reg_root));
+    let mut reg = RegTree::new();
+    reg_tree(key, key, &s.t.root, &mut reg);
+    reg
 }
 
 pub(crate) fn look(s: &Setup) -> Look {
@@ -2038,7 +2047,7 @@ const GATES: [&str; 5] = [
 ];
 
 /// 升級流程所有的停靠點（名稱、第幾個）。取代的檔案有 app.exe 和 sub/b.txt 兩個，搬走的只有 d/e.txt。
-const UPGRADE_POINTS: [(&str, usize); 28] = [
+const UPGRADE_POINTS: [(&str, usize); 29] = [
     ("after_pending", 0),
     ("after_begin", 0),
     ("after_backup_dir", 0),
@@ -2062,6 +2071,7 @@ const UPGRADE_POINTS: [(&str, usize); 28] = [
     ("before_remove_shortcut", 0),
     ("after_remove_shortcut", 0),
     ("after_desktop", 0),
+    ("after_file_types", 0),
     ("after_path", 0),
     ("before_commit", 0),
     // 下面三個是沒有取代那麼多檔案的情況：第 0 個以外的不存在，所以不會觸發。
@@ -2105,7 +2115,7 @@ fn 停靠點清單與全新安裝走過的一致() {
 #[test]
 fn 停靠點清單與升級走過的一致() {
     /// `UPGRADE_POINTS` 依走到的順序排的項數。後面三項是不存在的第幾個和 `after_commit`，不比對。
-    const WALKED: usize = 25;
+    const WALKED: usize = 26;
     let s = ready_to_upgrade();
     user_edits(&s);
     let hooks = Hooks::default();

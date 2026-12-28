@@ -10,6 +10,7 @@
 //!
 //! 每個修改的函式先讀取目前的狀態，再寫日誌，最後修改登錄表。只有寫日誌失敗時回傳 `Err`。
 
+use std::cell::Cell;
 use std::io;
 use std::path::Path;
 
@@ -18,6 +19,7 @@ use windows::Win32::System::Registry::{
     KEY_QUERY_VALUE, KEY_SET_VALUE, REG_EXPAND_SZ, REG_NONE, REG_SZ, REG_VALUE_TYPE, RegEnumValueW,
     RegSetValueExW,
 };
+use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use windows::core::{HSTRING, PWSTR};
 
 use crate::env::Env;
@@ -29,6 +31,33 @@ use crate::roots::{AllowedRoots, eq_ci};
 
 #[cfg(test)]
 mod tests;
+
+thread_local! {
+    /// 這個執行緒修改過檔案關聯、而且還沒有通知 Windows 時是 `true`。
+    ///
+    /// 安裝和解除安裝都在同一個執行緒完成修改和通知，和 PATH 的通知相同。
+    static CHANGED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// 目前執行緒修改過檔案關聯時，通知 Windows 檔案關聯已經改變（ADR-0022 第 4 節）。
+///
+/// 呼叫的人要和修改登錄表在同一個執行緒。測試環境不傳送。
+pub fn notify(env: &Env) {
+    if !CHANGED.replace(false) || !env.notify_environment {
+        return;
+    }
+    // SAFETY: SHCNE_ASSOCCHANGED 搭配 SHCNF_IDLIST 時，兩個項目參數必須是空的。
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+}
+
+/// 刪除一個值，成功時記下需要通知。
+fn delete_value(root: RegRoot, key: &str, name: &str) -> io::Result<bool> {
+    let deleted = registry::delete_value(root, key, name)?;
+    if deleted {
+        CHANGED.set(true);
+    }
+    Ok(deleted)
+}
 
 /// 副檔名目前的使用情況。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +197,7 @@ fn write_value(
     if err != ERROR_SUCCESS {
         return Err(win_err(err));
     }
+    CHANGED.set(true);
     Ok(())
 }
 
@@ -306,6 +336,23 @@ fn finished(result: io::Result<()>) -> Changed {
     }
 }
 
+/// ProgID 的三個預設值和 `OpenWithProgids` 的值是否都和 Dew 寫入的相同。只讀取。
+pub fn is_registered(roots: &AllowedRoots, ext: &str, name: &str, exe: &Path) -> io::Result<bool> {
+    check_ext(ext)?;
+    let text = exe_text(exe)?;
+    let (root, classes) = roots.classes_location();
+    let prog_id = roots.prog_id(ext);
+    if registry::read_value(root, &list_key(classes, ext), &prog_id)?.is_none() {
+        return Ok(false);
+    }
+    for (key, content) in prog_defaults(&format!(r"{classes}\{prog_id}"), name, text) {
+        if !default_is(root, &key, &content)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// 先記日誌，再登錄 ProgID，並加入副檔名的 `OpenWithProgids`。
 pub fn add_type(
     rec: &mut Recorder,
@@ -324,11 +371,7 @@ pub fn add_type(
     let list = list_key(classes, ext);
     let defaults = prog_defaults(&format!(r"{classes}\{prog_id}"), name, text);
 
-    let mut same = attempt!(registry::read_value(root, &list, &prog_id)).is_some();
-    for (key, content) in &defaults {
-        same = same && attempt!(default_is(root, key, content));
-    }
-    if same {
+    if attempt!(is_registered(roots, ext, name, exe)) {
         return Ok(Changed::NotThere);
     }
     let created_ext = !attempt!(registry::key_exists(root, &ext_key(classes, ext)));
@@ -383,11 +426,7 @@ pub fn remove_type(
     }])?;
 
     let mut tally = Tally::default();
-    tally.value(registry::delete_value(
-        root,
-        &list_key(classes, ext),
-        &prog_id,
-    ));
+    tally.value(delete_value(root, &list_key(classes, ext), &prog_id));
     delete_prog_id(&mut tally, root, &prog_key, name, text);
     Ok(match tally.error {
         Some(e) => Changed::Failed(e),
@@ -564,7 +603,7 @@ impl Tally {
     fn default_value(&mut self, root: RegRoot, key: &str, text: &str) {
         match registry::read_value(root, key, "") {
             Ok(None) => {}
-            Ok(Some(v)) if is_text(&v, text) => self.value(registry::delete_value(root, key, "")),
+            Ok(Some(v)) if is_text(&v, text) => self.value(delete_value(root, key, "")),
             Ok(Some(_)) => self.kept = Some(Why::Modified),
             Err(e) => self.fail(e),
         }
@@ -618,7 +657,7 @@ fn delete_prog_id(tally: &mut Tally, root: RegRoot, prog_key: &str, name: &str, 
 
 /// 刪除 App 的機碼的開啟命令，再由內到外刪除空的機碼。呼叫的人要先確認命令屬於自己。
 fn delete_command(tally: &mut Tally, root: RegRoot, app: &str) {
-    tally.value(registry::delete_value(root, &command_key(app), ""));
+    tally.value(delete_value(root, &command_key(app), ""));
     delete_empty_command_keys(tally, root, app);
 }
 
@@ -633,7 +672,7 @@ fn delete_empty_command_keys(tally: &mut Tally, root: RegRoot, app: &str) {
 /// 刪除 `SupportedTypes` 的值，再刪除空的機碼。呼叫的人要先確認值可以刪除。
 fn delete_supported(tally: &mut Tally, root: RegRoot, app: &str, ext: &str) {
     let key = format!(r"{app}\SupportedTypes");
-    tally.value(registry::delete_value(root, &key, &format!(".{ext}")));
+    tally.value(delete_value(root, &key, &format!(".{ext}")));
     delete_empty_supported_keys(tally, root, app);
 }
 
@@ -665,7 +704,7 @@ pub(crate) fn undo_add_type(
         let prog_id = roots.prog_id(ext);
         let list = list_key(classes, ext);
         let mut tally = Tally::default();
-        tally.value(registry::delete_value(root, &list, &prog_id));
+        tally.value(delete_value(root, &list, &prog_id));
         delete_prog_id(
             &mut tally,
             root,

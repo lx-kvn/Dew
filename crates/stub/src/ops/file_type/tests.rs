@@ -978,3 +978,38 @@ fn 命令屬於其他_exe_時_空的機碼也不修改() {
     uninstall(&s.one);
     assert_eq!(s.snapshot(), before);
 }
+
+// ---- is_registered 和通知 ----
+
+#[test]
+fn is_registered_要三個預設值和清單都相同() {
+    let s = Setup::new();
+    let registered = |name: &str| is_registered(&s.one.roots, "foo", name, &s.one.exe).unwrap();
+    assert!(!registered("Foo"));
+    add(&s.one, "foo", "Foo");
+    assert!(registered("Foo"));
+    assert!(!registered("Bar"));
+    s.delete(r".foo\OpenWithProgids", &prog("foo"));
+    assert!(!registered("Foo"));
+    add(&s.one, "foo", "Foo");
+    let cmd = format!(r"{}\shell\open\command", prog("foo"));
+    s.set(&cmd, "", "other.exe");
+    assert!(!registered("Foo"));
+    assert!(is_registered(&s.one.roots, "exe", "Foo", &s.one.exe).is_err());
+}
+
+#[test]
+fn notify_在測試環境不傳送_但是重設狀態() {
+    let s = Setup::new();
+    assert!(!s.t.env.notify_environment);
+    CHANGED.set(false);
+    add(&s.one, "foo", "Foo");
+    assert!(CHANGED.get());
+    notify(&s.t.env);
+    assert!(!CHANGED.get());
+    // 刪除值也要記下變更。
+    uninstall(&s.one);
+    assert!(CHANGED.get());
+    notify(&s.t.env);
+    assert!(!CHANGED.get());
+}

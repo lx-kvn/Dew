@@ -85,6 +85,7 @@ use stub::install::{
 };
 use stub::item::Item;
 use stub::journal::{self, Op, RegRoot};
+use stub::ops::file_type;
 use stub::ops::path_env;
 use stub::ops::registry;
 use stub::product::PRODUCT_NAME;
@@ -1372,6 +1373,7 @@ impl Worker for InstallWorker {
                     *slot = Some(path);
                 }
                 for_thread.done(outcome);
+                file_type::notify(&env);
                 path_env::notify(&env, &mut |line| {
                     if let Ok(mut l) = log.lock() {
                         l.push(line.to_string());
@@ -2000,6 +2002,7 @@ fn run_install_worker(
     };
     ready.store(shortcut.is_some(), Ordering::Release);
     let sent = send_finished(&sender, finished, say);
+    file_type::notify(&env);
     path_env::notify(&env, say);
     // 9. 這一次建立了桌面捷徑時，等安裝畫面的要求，直到管道關閉（ADR-0020 第 8 節）。
     //    結果沒有送出時安裝畫面不會送出要求，所以不等待。
@@ -2066,6 +2069,7 @@ fn run_uninstall_worker(args: &WorkerArgs, conn: elevated::Conn, say: &mut dyn F
         1
     };
     send_finished(&sender, finished, say);
+    file_type::notify(&env);
     path_env::notify(&env, say);
     code
 }
@@ -2205,6 +2209,7 @@ fn run_install(env: &Env, args: &Args, exe: &Path, say: &mut dyn FnMut(&str)) ->
             1
         }
     };
+    file_type::notify(env);
     path_env::notify(env, say);
     code
 }
@@ -2332,6 +2337,7 @@ fn run_copy(
         return run_uninstall_ui(env, journal, test, say);
     }
     let code = log_uninstall(&uninstall::uninstall(env, journal), say);
+    file_type::notify(env);
     path_env::notify(env, say);
     code
 }
@@ -2649,6 +2655,7 @@ impl Worker for UninstallWorker {
                     l.extend(lines);
                 }
                 for_thread.done(uninstall_outcome(&result, &install_dir));
+                file_type::notify(&env);
                 path_env::notify(&env, &mut |line| {
                     if let Ok(mut l) = log.lock() {
                         l.push(line.to_string());

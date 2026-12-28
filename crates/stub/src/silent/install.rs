@@ -24,6 +24,7 @@ use crate::install::{
     check_machine_only, check_scopes,
 };
 use crate::journal::RegRoot;
+use crate::ops::file_type;
 use crate::ops::files::path_key;
 use crate::ops::path_env;
 use crate::uninstall::UninstallError;
@@ -312,6 +313,7 @@ fn install_checked(req: &Request, env: &Env, check: &Check, log: &mut Log) -> Co
             code_of(e, req.args.dir.is_some())
         }
     };
+    file_type::notify(env);
     path_env::notify(env, &mut |_| {
         log.line("Warning: other windows could not be notified that PATH changed.");
     });

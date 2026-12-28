@@ -13,6 +13,7 @@ use super::log::Log;
 use crate::end_apps;
 use crate::env::{Env, Scope};
 use crate::journal::{Op, RegRoot};
+use crate::ops::file_type;
 use crate::ops::path_env;
 use crate::undo::{Item, Outcome};
 use crate::uninstall::{self, UninstallError, UninstallReport};
@@ -97,6 +98,7 @@ fn remove(req: &Request, log: &mut Log) -> Code {
             code_of(e)
         }
     };
+    file_type::notify(env);
     path_env::notify(env, &mut |_| {
         log.line("Warning: other windows could not be notified that PATH changed.");
     });
