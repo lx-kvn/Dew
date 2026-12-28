@@ -302,6 +302,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [177](m8/177-update-panel.md) | 打包工具的更新畫面 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [178](m8/178-installing-window.md) | 安裝更新時的小視窗 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [179](m8/179-dist-update-keys.md) | 檢查成品中的更新公鑰 | 否 | DeepSeek | Opus | 完成 |
+| [180](m8/180-update-foreground.md) | 更新之後讓 Dew 顯示在最前方 | 否 | DeepSeek | Opus | 完成 |
 
 ## 全部單子共用的規定
 

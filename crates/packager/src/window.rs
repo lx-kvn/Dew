@@ -1874,6 +1874,7 @@ fn run_inner(
                 .auto_update,
         );
         app.can_install = update::can_install();
+        let update_result = matches!(start, Some(Start::Result(_)));
         match start {
             Some(Start::Result(outcome)) => app.show_result(outcome),
             #[cfg(update_test)]
@@ -1911,6 +1912,10 @@ fn run_inner(
         DragAcceptFiles(hwnd, true);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
+        if update_result {
+            // SAFETY: hwnd 是本程式的視窗
+            let _ = SetForegroundWindow(hwnd);
+        }
         if let Some(path) = open {
             begin(hwnd, path);
         }

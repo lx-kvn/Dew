@@ -30,7 +30,7 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     ShellExecuteExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWNORMAL};
 use windows::core::{PCWSTR, w};
 
 use super::folder::{Folder, MANIFEST, Place, SETUP, SIGNATURE, UPDATER, same_path};
@@ -199,7 +199,7 @@ fn start_updater(folder: &Folder, exe: &Path, version: &str, scope: Scope) -> io
     // 兩個複本離開這個函式時關閉，包括任何一步失敗的情況。
     let process = duplicate(current, PROCESS_SYNCHRONIZE.0)?;
     let lock = duplicate_lock(folder)?;
-    Command::new(folder.path(UPDATER))
+    let child = Command::new(folder.path(UPDATER))
         .arg(RUN_UPDATE)
         .arg((process.as_raw_handle() as isize).to_string())
         .arg((lock.as_raw_handle() as isize).to_string())
@@ -210,7 +210,15 @@ fn start_updater(folder: &Folder, exe: &Path, version: &str, scope: Scope) -> io
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn()?;
+    allow_foreground(&child);
+    Ok(child)
+}
+
+/// 把移到前景的資格交給子行程。失敗時忽略，因為這只影響視窗的前後順序。
+fn allow_foreground(child: &Child) {
+    // SAFETY: 沒有指標參數，只是允許指定的行程呼叫 SetForegroundWindow。
+    let _ = unsafe { AllowSetForegroundWindow(child.id()) };
 }
 
 /// 交給更新程式的鎖定檔 handle。接手的一方要讀取屬性，所以只有 `SYNCHRONIZE` 不夠。
@@ -519,12 +527,16 @@ fn reopen_app(app: &Path, outcome: Outcome) -> bool {
     let Some(directory) = app.parent() else {
         return false;
     };
-    Command::new(app)
+    let Ok(child) = Command::new(app)
         .arg(UPDATE_RESULT)
         .arg(outcome.to_arg())
         .current_dir(directory)
         .spawn()
-        .is_ok()
+    else {
+        return false;
+    };
+    allow_foreground(&child);
+    true
 }
 
 #[cfg(test)]
