@@ -212,6 +212,7 @@ mod tests {
             report: Report::default(),
             kept_files: Vec::new(),
             kept_dirs: Vec::new(),
+            leftovers: None,
         }
     }
 

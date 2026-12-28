@@ -44,6 +44,8 @@ use crate::undo::{
 };
 
 pub(crate) mod in_use;
+pub mod recycle;
+pub mod shell_bin;
 #[cfg(test)]
 mod tests;
 
@@ -56,6 +58,9 @@ pub struct UninstallReport {
     pub kept_files: Vec<PathBuf>,
     /// 裡面還有東西、所以留下來的資料夾（含安裝目錄本身）。
     pub kept_dirs: Vec<PathBuf>,
+    /// 可以移到資源回收筒的保留檔案（任務單 184）。只有解除安裝成功，而且至少有一個可以
+    /// 處理的檔案時才有。用 `Box` 是為了讓含有這份報告的錯誤型別維持小的大小。
+    pub leftovers: Option<Box<recycle::Leftovers>>,
 }
 
 #[derive(Debug)]
@@ -380,6 +385,7 @@ fn uninstall_with(
             report,
             kept_files,
             kept_dirs,
+            leftovers: None,
         }));
     }
 
@@ -419,10 +425,22 @@ fn uninstall_with(
         }
     }
 
+    // 7. 收尾全部完成之後，記錄保留的檔案。記錄不到不影響解除安裝的結果。
+    let dirs = runs
+        .iter()
+        .flat_map(|r| &r.ops)
+        .filter_map(|op| match op {
+            Op::CreateDir { path } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    let leftovers = recycle::Leftovers::capture(&kept_files, dirs, first, roots).map(Box::new);
+
     Ok(UninstallReport {
         report,
         kept_files,
         kept_dirs,
+        leftovers,
     })
 }
 

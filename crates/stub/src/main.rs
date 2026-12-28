@@ -3936,6 +3936,7 @@ mod tests {
             report: Report::default(),
             kept_files,
             kept_dirs,
+            leftovers: None,
         }
     }
 
@@ -3985,6 +3986,7 @@ mod tests {
                 report: busy,
                 kept_files: vec![],
                 kept_dirs: vec![],
+                leftovers: None,
             })),
             UiOutcome::UninstallIncomplete(vec![ListItem::Path("Foo.exe".into())])
         );
