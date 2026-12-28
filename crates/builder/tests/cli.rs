@@ -577,7 +577,7 @@ fn 說明的選項對齊() {
     for (lang, _) in LANGS {
         let out = help_of(lang);
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("    -")).collect();
-        assert_eq!(rows.len(), 19, "{lang}：{out}");
+        assert_eq!(rows.len(), 20, "{lang}：{out}");
         for row in rows {
             // 前 36 個字元是縮排和選項，都是 ASCII，所以位元組數就是欄數。
             let (option, description) = row.split_at_checked(36).expect(row);
@@ -879,4 +879,112 @@ fn init_desktop_shortcut_和其他不認得的選項相同() {
     assert!(text(&old.stderr).contains("無法辨識選項「--desktop-shortcut」"));
     assert!(!old_cfg.exists());
     assert!(!bogus_cfg.exists());
+}
+
+#[test]
+fn init_file_type_寫進設定檔和負載() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[
+        &"init",
+        &src,
+        &"-o",
+        &cfg,
+        &"--id",
+        &"com.dewtest.myapp",
+        &"--file-type",
+        &".Haze=Haze 專案",
+        &"--file-type",
+        &"hzt",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let out = text(&o.stdout);
+    assert!(out.contains("檔案類型：.haze、.hzt"), "{out}");
+
+    let loaded = builder::BuildConfig::load(&cfg).unwrap();
+    assert_eq!(loaded.file_types.len(), 2);
+    assert_eq!(loaded.file_types[0].ext, "haze");
+    assert_eq!(loaded.file_types[0].name.as_deref(), Some("Haze 專案"));
+    assert_eq!(loaded.file_types[1].ext, "hzt");
+    assert_eq!(loaded.file_types[1].name, None);
+
+    let exe = t.0.join("setup.exe");
+    let o = cli(&[
+        &"build",
+        &cfg,
+        &"--version",
+        &"1.0",
+        &"-o",
+        &exe,
+        &"--stub",
+        &stub(),
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let p = payload::open(&exe).unwrap().expect("要有負載");
+    assert_eq!(p.manifest().file_types, loaded.file_types);
+
+    // 英文的摘要用逗號分隔。
+    let cfg_en = t.0.join("en.dew.json");
+    let o = cli_raw(&[
+        &"--lang",
+        &"en",
+        &"init",
+        &src,
+        &"-o",
+        &cfg_en,
+        &"--id",
+        &"com.dewtest.myapp",
+        &"--file-type",
+        &"haze",
+        &"--file-type",
+        &"hzt",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stdout).contains("File types: .haze, .hzt"),
+        "{}",
+        text(&o.stdout)
+    );
+}
+
+#[test]
+fn init_file_type_不合格就失敗而且不寫設定檔() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    for (arg, message) in [
+        ("exe", "副檔名「.exe」不能設定為檔案類型"),
+        ("haze=", "副檔名「.haze」的類型名稱不正確"),
+    ] {
+        let cfg = t.0.join("app.dew.json");
+        let o = cli(&[
+            &"init",
+            &src,
+            &"-o",
+            &cfg,
+            &"--id",
+            &"com.dewtest.myapp",
+            &"--file-type",
+            &arg,
+        ]);
+        assert_eq!(o.status.code(), Some(1), "{}", text(&o.stderr));
+        assert!(
+            text(&o.stderr).contains(message),
+            "{arg}：{}",
+            text(&o.stderr)
+        );
+        assert!(!cfg.exists(), "{arg}");
+    }
+}
+
+#[test]
+fn init_沒有給_file_type_設定檔不含這個欄位() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let cfg = t.0.join("app.dew.json");
+    let o = cli(&[&"init", &src, &"-o", &cfg, &"--id", &"com.dewtest.myapp"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(!text(&o.stdout).contains("檔案類型"), "{}", text(&o.stdout));
+    let body = fs::read_to_string(&cfg).unwrap();
+    assert!(!body.contains("file_types"), "{body}");
 }

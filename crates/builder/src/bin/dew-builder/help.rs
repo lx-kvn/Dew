@@ -39,6 +39,7 @@ pub fn help(lang: Lang) -> String {
             ("--main <PATH>", texts::H_MAIN),
             ("--path-exe <PATH>", texts::H_PATH_EXE),
             ("--no-desktop-shortcut", texts::H_DESKTOP),
+            ("--file-type <EXT[=NAME]>", texts::H_FILE_TYPE),
             ("--icon <PNG>", texts::H_ICON),
             ("--round-icon", texts::H_ROUND),
             ("--folder <NAME>", texts::H_FOLDER),

@@ -205,6 +205,12 @@ ui::texts! {
         en: "The folder containing “{p}” can’t be added to PATH. Choose an .exe file, and make sure the folder names don’t contain “;” or “%”.",
         ja: "「{p}」があるフォルダーを PATH に追加できません。.exe ファイルを選択し、フォルダー名に「;」や「%」が含まれていないことを確認してください。",
     }
+    CFG_FILE_TYPE {
+        tw: "設定檔中的檔案類型不正確。",
+        cn: "配置文件中的文件类型不正确。",
+        en: "The file types in the configuration file aren’t valid.",
+        ja: "設定ファイル内のファイルの種類が正しくありません。",
+    }
     CFG_PATH {
         tw: "無法使用路徑「{p}」。",
         cn: "无法使用路径“{p}”。",

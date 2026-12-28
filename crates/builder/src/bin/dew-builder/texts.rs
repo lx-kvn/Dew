@@ -43,6 +43,48 @@ ui::texts! {
         en: "--lang must be zh-TW, zh-CN, en, or ja.",
         ja: "--lang には zh-TW、zh-CN、en、ja のいずれかを指定してください。",
     }
+    USE_FILE_TYPE_EMPTY {
+        tw: "副檔名不能是空的。",
+        cn: "文件扩展名不能为空。",
+        en: "A file extension can't be empty.",
+        ja: "拡張子を空にできません。",
+    }
+    USE_FILE_TYPE_TOO_LONG {
+        tw: "副檔名「{e}」太長。",
+        cn: "文件扩展名“{e}”太长。",
+        en: "The file extension \"{e}\" is too long.",
+        ja: "拡張子「{e}」が長すぎます。",
+    }
+    USE_FILE_TYPE_BAD_EXT {
+        tw: "副檔名「{e}」不正確。只能使用英文字母、數字、-、_ 和 +。",
+        cn: "文件扩展名“{e}”不正确。只能使用英文字母、数字、-、_ 和 +。",
+        en: "The file extension \"{e}\" isn't valid. Use only English letters, numbers, -, _, and +.",
+        ja: "拡張子「{e}」が正しくありません。英字、数字、-、_、+ のみ使用できます。",
+    }
+    USE_FILE_TYPE_BLOCKED {
+        tw: "副檔名「.{e}」不能設定為檔案類型。",
+        cn: "文件扩展名“.{e}”不能设置为文件类型。",
+        en: "The file extension \".{e}\" can't be used as a file type.",
+        ja: "拡張子「.{e}」はファイルの種類として指定できません。",
+    }
+    USE_FILE_TYPE_DUPLICATE {
+        tw: "副檔名「.{e}」重複了。",
+        cn: "文件扩展名“.{e}”重复了。",
+        en: "The file extension \".{e}\" was specified more than once.",
+        ja: "拡張子「.{e}」が重複しています。",
+    }
+    USE_FILE_TYPE_BAD_NAME {
+        tw: "副檔名「.{e}」的類型名稱不正確。",
+        cn: "文件扩展名“.{e}”的类型名称不正确。",
+        en: "The type name for the file extension \".{e}\" isn't valid.",
+        ja: "拡張子「.{e}」の種類の名前が正しくありません。",
+    }
+    USE_FILE_TYPE_TOO_MANY {
+        tw: "檔案類型最多 {n} 項。",
+        cn: "文件类型最多 {n} 项。",
+        en: "At most {n} file types can be specified.",
+        ja: "ファイルの種類は {n} 個までです。",
+    }
     USE_ONE_SOURCE {
         tw: "請指定一個來源資料夾。",
         cn: "请指定一个源文件夹。",
@@ -162,6 +204,12 @@ ui::texts! {
         cn: "桌面快捷方式",
         en: "Desktop shortcut",
         ja: "デスクトップのショートカット",
+    }
+    K_FILE_TYPES {
+        tw: "檔案類型",
+        cn: "文件类型",
+        en: "File types",
+        ja: "ファイルの種類",
     }
     K_SCOPE {
         tw: "安裝範圍",
@@ -360,6 +408,12 @@ ui::texts! {
         cn: "安装时不创建桌面快捷方式",
         en: "Do not create a desktop shortcut during installation",
         ja: "インストール時にデスクトップのショートカットを作成しない",
+    }
+    H_FILE_TYPE {
+        tw: "App 可以開啟的檔案類型，可重複使用",
+        cn: "App 可以打开的文件类型，可重复使用",
+        en: "A file type the app can open; can be repeated",
+        ja: "App で開けるファイルの種類（複数回指定可）",
     }
     H_ICON {
         tw: "PNG 格式的圖示。未指定時使用主程式圖示",

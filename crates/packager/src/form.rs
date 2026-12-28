@@ -6,7 +6,7 @@ use builder::{
     BuildConfig, IconSource, IdError, NameError, Scan, default_folder_name, normalize_readable_id,
     suggest_readable_id,
 };
-use payload::InstallScope;
+use payload::{FileType, InstallScope};
 use ui::i18n::Lang;
 
 use crate::texts;
@@ -99,6 +99,8 @@ pub struct Form {
     path_ok: bool,
     /// 安裝時要不要建立桌面捷徑（ADR-0020）。
     desktop_shortcut: bool,
+    /// App 可以開啟的檔案類型（ADR-0022）。畫面上不能改，存設定檔時原樣寫回。
+    file_types: Vec<FileType>,
     pub icon: IconSource,
     pub round_icon: bool,
     /// 預設的安裝範圍（ADR-0015）。
@@ -151,6 +153,7 @@ impl Form {
             path_exe,
             path_ok,
             desktop_shortcut: config.is_none_or(|c| c.desktop_shortcut),
+            file_types: config.map(|c| c.file_types.clone()).unwrap_or_default(),
             icon: config.map_or(IconSource::FromMainExe, |c| c.icon.clone()),
             round_icon: config.is_some_and(|c| c.round_icon),
             scope_default: config.map_or(InstallScope::User, |c| c.scope_default),
@@ -320,6 +323,7 @@ impl Form {
             main_exe: self.main.clone(),
             path_exe: self.path_exe.clone(),
             desktop_shortcut: self.desktop_shortcut,
+            file_types: self.file_types.clone(),
             icon: self.icon.clone(),
             round_icon: self.round_icon,
             scope_default: self.scope_default,
@@ -419,6 +423,7 @@ mod tests {
             main_exe: "Haze.exe".into(),
             path_exe: None,
             desktop_shortcut: false,
+            file_types: Vec::new(),
             icon: IconSource::None,
             round_icon: true,
             scope_default: InstallScope::User,
@@ -562,6 +567,29 @@ mod tests {
         f.version = "1.0".into();
         f.id.user_edit("com.lai.haze");
         assert_eq!(f.build_config().unwrap().0.path_exe, None);
+    }
+
+    #[test]
+    fn 設定檔的_file_types_原樣寫回() {
+        let mut cfg = config("com.lai.haze");
+        cfg.file_types = vec![
+            payload::FileType {
+                ext: "haze".into(),
+                name: Some("Haze 專案".into()),
+            },
+            payload::FileType {
+                ext: "hzt".into(),
+                name: None,
+            },
+        ];
+        let mut f = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+        f.version = "1.0".into();
+        let (out, _) = f.build_config().unwrap();
+        assert_eq!(out.file_types, cfg.file_types);
+        let mut f = Form::new(&scan(&["Haze.exe"]), None);
+        f.version = "1.0".into();
+        f.id.user_edit("com.lai.haze");
+        assert!(f.build_config().unwrap().0.file_types.is_empty());
     }
 
     #[test]

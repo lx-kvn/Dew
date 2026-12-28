@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! dew init  <SOURCE> -o <CONFIG> [--id <ID>] [--name <NAME>] [--publisher <NAME>]
-//!           [--main <PATH>] [--path-exe <PATH>] [--no-desktop-shortcut] [--icon <PNG>] [--round-icon]
+//!           [--main <PATH>] [--path-exe <PATH>] [--no-desktop-shortcut]
+//!           [--file-type <EXT[=NAME]>]... [--icon <PNG>] [--round-icon]
 //!           [--folder <NAME>] [--conflict-folder-name <NAME>] [--scope <user|machine>]
 //!           [--lock-scope]
 //! dew build <CONFIG> [--source <SOURCE>] [--version <VERSION>] [-o <EXE>] [--stub <EXE>]
@@ -25,7 +26,7 @@ use builder::{
     BuildConfig, BuildError, ConfigError, IconSource, IdError, Progress, Stub, build_details,
     build_message, config_details, config_message, id_message,
 };
-use payload::InstallScope;
+use payload::{FileType, FileTypeError, InstallScope, MAX_FILE_TYPES};
 use ui::i18n::{Lang, Text};
 use windows::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
@@ -93,6 +94,26 @@ fn warn(text: Text, lang: Lang, args: &[(&str, &str)]) {
     eprintln!("{}", texts::WARNING.fill(lang, &[("m", &message)]));
 }
 
+/// 檔案類型不合格時的錯誤訊息。
+fn file_type_failure(e: &FileTypeError, lang: Lang) -> Fail {
+    use FileTypeError as E;
+    let message = match e {
+        E::EmptyExt => texts::USE_FILE_TYPE_EMPTY.get(lang).to_string(),
+        E::ExtTooLong(ext) => texts::USE_FILE_TYPE_TOO_LONG.fill(lang, &[("e", ext)]),
+        E::BadExt(ext) => texts::USE_FILE_TYPE_BAD_EXT.fill(lang, &[("e", ext)]),
+        E::BlockedExt(ext) => texts::USE_FILE_TYPE_BLOCKED.fill(lang, &[("e", ext)]),
+        E::DuplicateExt(ext) => texts::USE_FILE_TYPE_DUPLICATE.fill(lang, &[("e", ext)]),
+        E::BadName(ext) => texts::USE_FILE_TYPE_BAD_NAME.fill(lang, &[("e", ext)]),
+        E::TooMany => {
+            texts::USE_FILE_TYPE_TOO_MANY.fill(lang, &[("n", &MAX_FILE_TYPES.to_string())])
+        }
+    };
+    Fail::Build {
+        message,
+        details: None,
+    }
+}
+
 /// 拿掉 `flag <值>`（也收 `alias`），回傳值；有 flag 沒值是使用錯誤；重複給也是。
 fn take_opt(a: &mut Vec<String>, flags: &[&str], lang: Lang) -> Result<Option<String>, Fail> {
     let mut found = None;
@@ -105,6 +126,19 @@ fn take_opt(a: &mut Vec<String>, flags: &[&str], lang: Lang) -> Result<Option<St
             return usage(texts::USE_REPEAT, lang, &[("o", &flag)]);
         }
         found = Some(a.remove(i));
+    }
+    Ok(found)
+}
+
+/// 拿掉可以重複的 `flag <值>`，依出現順序回傳所有值；有 flag 沒值是使用錯誤。
+fn take_multi(a: &mut Vec<String>, flag: &str, lang: Lang) -> Result<Vec<String>, Fail> {
+    let mut found = Vec::new();
+    while let Some(i) = a.iter().position(|x| x.as_str() == flag) {
+        a.remove(i);
+        if i >= a.len() {
+            return usage(texts::USE_VALUE, lang, &[("o", flag)]);
+        }
+        found.push(a.remove(i));
     }
     Ok(found)
 }
@@ -142,6 +176,21 @@ fn parse_scope(v: &str, lang: Lang) -> Result<InstallScope, Fail> {
     }
 }
 
+/// 把 `--file-type` 的值整理成檔案類型清單並檢查。
+fn parse_file_types(args: Vec<String>, lang: Lang) -> Result<Vec<FileType>, Fail> {
+    let mut types = Vec::with_capacity(args.len());
+    for arg in args {
+        let (ext_text, name) = match arg.split_once('=') {
+            Some((ext, name)) => (ext, Some(name.trim().to_string())),
+            None => (arg.as_str(), None),
+        };
+        let ext = payload::normalize_ext(ext_text).map_err(|e| file_type_failure(&e, lang))?;
+        types.push(FileType { ext, name });
+    }
+    payload::check_file_types(&types).map_err(|e| file_type_failure(&e, lang))?;
+    Ok(types)
+}
+
 /// 剩下的引數必須剛好是一個位置引數，而且不能還有 `-` 開頭的（不認得的選項）。
 /// 個數不對時顯示 `wrong_count`。
 fn one_positional(mut a: Vec<String>, wrong_count: Text, lang: Lang) -> Result<String, Fail> {
@@ -172,6 +221,7 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
     let main_arg = take_opt(&mut a, &["--main"], lang)?;
     let path_exe_arg = take_opt(&mut a, &["--path-exe"], lang)?;
     let desktop_shortcut = !take_flag(&mut a, "--no-desktop-shortcut");
+    let file_type_args = take_multi(&mut a, "--file-type", lang)?;
     let icon_arg = take_opt(&mut a, &["--icon"], lang)?;
     let folder_arg = take_opt(&mut a, &["--folder"], lang)?;
     let conflict_folder_arg = take_opt(&mut a, &["--conflict-folder-name"], lang)?;
@@ -210,6 +260,7 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
         let e = BuildError::PathExeNotFound { path: p.clone() };
         return Err(build_failure(&e, lang));
     }
+    let file_types = parse_file_types(file_type_args, lang)?;
     let name = name_arg.unwrap_or_else(|| scan.guess_name(&main));
     let publisher = publisher_arg.unwrap_or_default();
 
@@ -250,6 +301,7 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
         main_exe: main,
         path_exe,
         desktop_shortcut,
+        file_types,
         icon,
         round_icon,
         scope_default,
@@ -287,6 +339,16 @@ fn print_saved(config: &BuildConfig, config_path: &Path, lang: Lang) {
     }
     if config.desktop_shortcut {
         field(texts::K_DESKTOP, texts::V_ON.get(lang));
+    }
+    if !config.file_types.is_empty() {
+        let sep = if lang == Lang::En { ", " } else { "、" };
+        let list = config
+            .file_types
+            .iter()
+            .map(|ft| format!(".{}", ft.ext))
+            .collect::<Vec<_>>()
+            .join(sep);
+        field(texts::K_FILE_TYPES, &list);
     }
     let scope = match (config.scope_default, config.scope_locked) {
         (InstallScope::User, false) => texts::V_USER,

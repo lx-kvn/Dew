@@ -20,7 +20,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use payload::{FileEntry, InstallScope, Manifest};
+use payload::{FileEntry, FileType, InstallScope, Manifest};
 
 pub use config::{BuildConfig, ConfigError};
 pub use error::BuildError;
@@ -68,6 +68,8 @@ pub struct Plan {
     pub path_exe: Option<String>,
     /// 安裝時要不要建立桌面捷徑（ADR-0020）。
     pub desktop_shortcut: bool,
+    /// App 可以開啟的檔案類型（ADR-0022）。
+    pub file_types: Vec<FileType>,
     pub icon: IconSource,
     /// 圖示要不要切成 Apple 範本的 G3 圓角（任務單 035）。沒有圖示時不管它。
     pub round_icon: bool,
@@ -185,6 +187,7 @@ pub fn build(
         main_exe: plan.main_exe.clone(),
         path_exe: plan.path_exe.clone(),
         desktop_shortcut: plan.desktop_shortcut,
+        file_types: plan.file_types.clone(),
         files: entries,
         icon_png,
         scope_default: plan.scope_default,

@@ -35,6 +35,7 @@ fn sample(root: &Path) -> BuildConfig {
         main_exe: "Haze.exe".into(),
         path_exe: None,
         desktop_shortcut: false,
+        file_types: Vec::new(),
         icon: IconSource::Png(root.join("assets").join("icon.png")),
         round_icon: true,
         scope_default: InstallScope::User,
@@ -623,4 +624,99 @@ fn 沒有_desktop_shortcut_時設定檔不含這個欄位() {
     sample(&root).save(&file).unwrap();
     let text = fs::read_to_string(&file).unwrap();
     assert!(!text.contains("desktop_shortcut"), "{text}");
+}
+
+#[test]
+fn 檔案類型_存了再讀回來一樣() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    let mut c = sample(&root);
+    c.file_types = vec![
+        FileType {
+            ext: "haze".into(),
+            name: Some("Haze 專案".into()),
+        },
+        FileType {
+            ext: "hzt".into(),
+            name: None,
+        },
+    ];
+    c.save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains(
+            "\"file_types\": [\n    {\n      \"ext\": \"haze\",\n      \"name\": \"Haze 專案\"\n    },\n    {\n      \"ext\": \"hzt\"\n    }\n  ]"
+        ),
+        "{text}"
+    );
+    assert_eq!(BuildConfig::load(&file).unwrap(), c);
+    let p = c.to_plan("1.0").unwrap();
+    assert_eq!(p.file_types, c.file_types);
+}
+
+#[test]
+fn 檔案類型_大寫和開頭的點讀成小寫() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    fs::write(
+        &file,
+        "{\"format\":1,\"readable_id\":\"com.lai.haze\",\"name\":\"Haze\",\
+         \"folder_name\":\"Haze\",\"main_exe\":\"Haze.exe\",\
+         \"icon\":{\"kind\":\"none\"},\"source\":\"s\",\
+         \"file_types\":[{\"ext\":\".Haze\",\"name\":\"Haze 專案\"}]}",
+    )
+    .unwrap();
+    let c = BuildConfig::load(&file).unwrap();
+    assert_eq!(c.file_types.len(), 1);
+    assert_eq!(c.file_types[0].ext, "haze");
+    assert_eq!(c.file_types[0].name.as_deref(), Some("Haze 專案"));
+}
+
+#[test]
+fn 檔案類型_不合格時讀檔存檔和_to_plan_都失敗而且原檔不變() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    let bad = FileType {
+        ext: "exe".into(),
+        name: None,
+    };
+    let mut c = sample(&root);
+    c.file_types = vec![bad.clone()];
+    fs::write(&file, "舊內容").unwrap();
+    let e = c.save(&file).unwrap_err();
+    assert!(matches!(e, ConfigError::BadFileType(_)), "{e}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "舊內容");
+    assert!(!temp_path(&file).exists());
+    assert!(matches!(
+        c.to_plan("1.0"),
+        Err(ConfigError::BadFileType(FileTypeError::BlockedExt(_)))
+    ));
+
+    fs::write(
+        &file,
+        "{\"format\":1,\"readable_id\":\"com.lai.haze\",\"name\":\"Haze\",\
+         \"folder_name\":\"Haze\",\"main_exe\":\"Haze.exe\",\
+         \"icon\":{\"kind\":\"none\"},\"source\":\"s\",\
+         \"file_types\":[{\"ext\":\"exe\"}]}",
+    )
+    .unwrap();
+    let e = BuildConfig::load(&file).unwrap_err();
+    assert!(
+        matches!(e, ConfigError::BadFileType(FileTypeError::BlockedExt(_))),
+        "{e}"
+    );
+    assert!(e.to_string().starts_with("檔案類型不合格："), "{e}");
+}
+
+#[test]
+fn 沒有檔案類型時設定檔不含這個欄位() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    sample(&root).save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("file_types"), "{text}");
 }

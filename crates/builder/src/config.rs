@@ -15,7 +15,9 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
-use payload::{InstallScope, path_dir_is_safe};
+use payload::{
+    FileType, FileTypeError, InstallScope, check_file_types, normalize_ext, path_dir_is_safe,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::name::check_folder_name;
@@ -45,6 +47,8 @@ pub enum ConfigError {
     BadConflictFolderName(String),
     /// 要加進 PATH 的執行檔不合格。內容是 `path_exe` 的值。
     BadPathExe(String),
+    /// 檔案類型不合格。
+    BadFileType(FileTypeError),
     /// 路徑轉絕對路徑失敗。
     BadPath { path: String, source: io::Error },
 }
@@ -67,6 +71,7 @@ impl fmt::Display for ConfigError {
                 f,
                 "無法將 {p} 所在的資料夾加入 PATH，檔案必須是 .exe，而且資料夾名稱不能包含「;」、「%」和引號。"
             ),
+            Self::BadFileType(e) => write!(f, "檔案類型不合格：{e}"),
             Self::BadPath { path, source } => write!(f, "路徑 {path} 無法使用：{source}"),
         }
     }
@@ -93,6 +98,8 @@ pub struct BuildConfig {
     pub path_exe: Option<String>,
     /// 安裝時要不要建立桌面捷徑（ADR-0020）。
     pub desktop_shortcut: bool,
+    /// App 可以開啟的檔案類型（ADR-0022）。
+    pub file_types: Vec<FileType>,
     pub icon: IconSource,
     /// 圖示要不要套 G3 圓角（任務單 035）。
     pub round_icon: bool,
@@ -135,6 +142,8 @@ struct FileRepr {
     path_exe: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     desktop_shortcut: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    file_types: Vec<FileType>,
     icon: IconRepr,
     #[serde(default)]
     round_icon: bool,
@@ -181,6 +190,11 @@ impl BuildConfig {
             IconRepr::FromMainExe => IconSource::FromMainExe,
             IconRepr::Png { path } => IconSource::Png(resolve(&dir, &path)?),
         };
+        let mut file_types = Vec::with_capacity(repr.file_types.len());
+        for ft in repr.file_types {
+            let ext = normalize_ext(&ft.ext).map_err(ConfigError::BadFileType)?;
+            file_types.push(FileType { ext, name: ft.name });
+        }
         let config = BuildConfig {
             readable_id: normalize_readable_id(&repr.readable_id).map_err(ConfigError::BadId)?,
             name: repr.name,
@@ -191,6 +205,7 @@ impl BuildConfig {
             main_exe: repr.main_exe,
             path_exe: repr.path_exe,
             desktop_shortcut: repr.desktop_shortcut,
+            file_types,
             icon,
             round_icon: repr.round_icon,
             scope_default: repr.scope_default,
@@ -199,6 +214,7 @@ impl BuildConfig {
         };
         config.check_folder_names()?;
         config.check_path_exe()?;
+        check_file_types(&config.file_types).map_err(ConfigError::BadFileType)?;
         Ok(config)
     }
 
@@ -241,6 +257,7 @@ impl BuildConfig {
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         self.check_folder_names()?;
         self.check_path_exe()?;
+        check_file_types(&self.file_types).map_err(ConfigError::BadFileType)?;
         let dir = config_dir(path)?;
         let icon = match &self.icon {
             IconSource::None => IconRepr::None,
@@ -260,6 +277,7 @@ impl BuildConfig {
             main_exe: self.main_exe.clone(),
             path_exe: self.path_exe.clone(),
             desktop_shortcut: self.desktop_shortcut,
+            file_types: self.file_types.clone(),
             icon,
             round_icon: self.round_icon,
             scope_default: self.scope_default,
@@ -291,6 +309,7 @@ impl BuildConfig {
     pub fn to_plan(&self, version: &str) -> Result<Plan, ConfigError> {
         self.check_folder_names()?;
         self.check_path_exe()?;
+        check_file_types(&self.file_types).map_err(ConfigError::BadFileType)?;
         let readable = normalize_readable_id(&self.readable_id).map_err(ConfigError::BadId)?;
         Ok(Plan {
             source: self.source.clone(),
@@ -304,6 +323,7 @@ impl BuildConfig {
             main_exe: self.main_exe.clone(),
             path_exe: self.path_exe.clone(),
             desktop_shortcut: self.desktop_shortcut,
+            file_types: self.file_types.clone(),
             icon: self.icon.clone(),
             round_icon: self.round_icon,
             scope_default: self.scope_default,

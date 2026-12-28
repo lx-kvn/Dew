@@ -118,6 +118,7 @@ mod tests {
             main_exe: "App.exe".into(),
             path_exe: None,
             desktop_shortcut: false,
+            file_types: Vec::new(),
             icon: IconSource::None,
             round_icon: false,
             scope_default: payload::InstallScope::User,

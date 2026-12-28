@@ -65,6 +65,7 @@ pub fn config_message(e: &ConfigError, lang: Lang) -> String {
         C::BadConflictFolderName(_) => plain(texts::CFG_CONFLICT),
         // 這裡顯示完整的相對路徑，打包的人才知道是哪一個資料夾。
         C::BadPathExe(p) => texts::CFG_PATH_EXE.fill(lang, &[("p", p)]),
+        C::BadFileType(_) => plain(texts::CFG_FILE_TYPE),
         C::BadPath { path, source } => with_reason(with_path(texts::CFG_PATH, path), source, lang),
     }
 }
@@ -117,6 +118,7 @@ pub fn config_details(e: &ConfigError, lang: Lang) -> Option<String> {
         C::NewerFormat(_) | C::BadFormat(_) | C::BadPathExe(_) => None,
         C::BadId(e) => chinese(e.to_string()),
         C::BadFolderName(why) | C::BadConflictFolderName(why) => chinese(why.clone()),
+        C::BadFileType(e) => chinese(e.to_string()),
     }
 }
 

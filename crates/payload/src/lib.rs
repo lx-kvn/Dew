@@ -4,6 +4,7 @@
 //! 讀的是外來的檔案，所以任何輸入都只能得到錯誤或正確的資料，不能讓程式崩潰或吃光記憶體。
 
 mod error;
+mod file_type;
 mod format;
 mod manifest;
 mod pe;
@@ -12,6 +13,10 @@ pub mod version;
 mod write;
 
 pub use error::PayloadError;
+pub use file_type::{
+    FileType, FileTypeError, MAX_EXT_LEN, MAX_FILE_TYPES, MAX_TYPE_NAME_LEN, check_file_types,
+    normalize_ext,
+};
 pub use format::{Codec, HEADER_LEN, MAGIC, MAX_MANIFEST_LEN, VERSION};
 pub use manifest::{
     FileEntry, InstallScope, MAX_COMPONENT_LEN, MAX_ICON_LEN, MAX_PATH_LEN, Manifest, NameError,

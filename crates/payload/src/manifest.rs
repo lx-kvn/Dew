@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::PayloadError;
+use crate::file_type::{FileType, check_file_types};
 
 /// 單一路徑元件的長度上限（UTF-16 字元數，跟 Windows 一樣算法）。
 pub const MAX_COMPONENT_LEN: usize = 255;
@@ -50,6 +51,9 @@ pub struct Manifest {
     /// 安裝時要不要建立桌面捷徑。省略時不建立（ADR-0020）。
     #[serde(default, skip_serializing_if = "is_false")]
     pub desktop_shortcut: bool,
+    /// App 可以開啟的檔案類型。省略時是空的清單（ADR-0022）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_types: Vec<FileType>,
     /// 依資料區的順序排列。
     pub files: Vec<FileEntry>,
     /// 程式圖示：一張 PNG 檔的內容，JSON 裡用 base64 寫。可以省略，省略時畫面用一般的程式圖示
@@ -266,6 +270,9 @@ impl Manifest {
                     return invalid("path_exe 所在的資料夾名稱不能含有 ; % \"");
                 }
             }
+        }
+        if let Err(e) = check_file_types(&self.file_types) {
+            return invalid(&format!("file_types {e}"));
         }
         if self.total_size().is_none() {
             return invalid("檔案總大小溢位");

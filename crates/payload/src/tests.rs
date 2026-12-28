@@ -44,6 +44,7 @@ fn manifest_for(files: &[(&str, &[u8])]) -> Manifest {
         main_exe: files.first().map(|f| f.0).unwrap_or("app.exe").into(),
         path_exe: None,
         desktop_shortcut: false,
+        file_types: Vec::new(),
         files: files
             .iter()
             .map(|(p, d)| FileEntry {
@@ -1294,4 +1295,255 @@ fn desktop_shortcut_不是布林值就讀取失敗() {
     v["desktop_shortcut"] = serde_json::json!("yes");
     let r = serde_json::from_value::<Manifest>(v);
     assert!(r.is_err(), "{r:?}");
+}
+
+// ---------- 檔案類型（任務單 181） ----------
+
+#[test]
+fn normalize_ext_整理大小寫和開頭的點() {
+    for input in [".Haze", " haze ", "HAZE"] {
+        assert_eq!(normalize_ext(input).unwrap(), "haze", "{input:?}");
+    }
+}
+
+#[test]
+fn normalize_ext_拒絕不合格的副檔名() {
+    for bad in [
+        "", ".", "..haze", "tar.gz", "a b", "中文", "a\\b", "a/b", "a*",
+    ] {
+        let r = normalize_ext(bad);
+        assert!(r.is_err(), "{bad:?} 應該失敗：{r:?}");
+    }
+    let long = "a".repeat(MAX_EXT_LEN + 1);
+    assert!(
+        matches!(normalize_ext(&long), Err(FileTypeError::ExtTooLong(_))),
+        "{long}"
+    );
+    let ok = "a".repeat(MAX_EXT_LEN);
+    assert_eq!(normalize_ext(&ok).unwrap(), ok);
+}
+
+#[test]
+fn 每一個拒絕的副檔名都不可以使用() {
+    const BLOCKED: &[&str] = &[
+        "ade",
+        "adp",
+        "app",
+        "appref-ms",
+        "application",
+        "appx",
+        "appxbundle",
+        "bat",
+        "chm",
+        "cmd",
+        "com",
+        "cpl",
+        "desktop",
+        "dll",
+        "drv",
+        "exe",
+        "gadget",
+        "hlp",
+        "hta",
+        "inf",
+        "ins",
+        "isp",
+        "jar",
+        "js",
+        "jse",
+        "lnk",
+        "mmc",
+        "msc",
+        "msh",
+        "msi",
+        "msix",
+        "msixbundle",
+        "msp",
+        "mst",
+        "ocx",
+        "pif",
+        "ps1",
+        "ps1xml",
+        "ps2",
+        "psc1",
+        "psd1",
+        "psm1",
+        "reg",
+        "scf",
+        "scr",
+        "search-ms",
+        "settingcontent-ms",
+        "sct",
+        "shb",
+        "shs",
+        "sys",
+        "theme",
+        "themepack",
+        "url",
+        "vb",
+        "vbe",
+        "vbs",
+        "website",
+        "ws",
+        "wsc",
+        "wsf",
+        "wsh",
+        "xbap",
+    ];
+    for ext in BLOCKED {
+        let r = check_file_types(&[FileType {
+            ext: (*ext).into(),
+            name: None,
+        }]);
+        assert!(
+            matches!(&r, Err(FileTypeError::BlockedExt(e)) if e == ext),
+            "{ext}：{r:?}"
+        );
+        for input in [
+            ext.to_uppercase(),
+            format!(".{ext}"),
+            format!(".{}", ext.to_uppercase()),
+        ] {
+            let normalized = normalize_ext(&input).unwrap();
+            let r = check_file_types(&[FileType {
+                ext: normalized,
+                name: None,
+            }]);
+            assert!(
+                matches!(r, Err(FileTypeError::BlockedExt(_))),
+                "{input}：{r:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn check_file_types_檢查數量和項目() {
+    let many: Vec<FileType> = (0..MAX_FILE_TYPES + 1)
+        .map(|i| FileType {
+            ext: format!("f{i}"),
+            name: None,
+        })
+        .collect();
+    assert_eq!(check_file_types(&many), Err(FileTypeError::TooMany));
+    assert_eq!(check_file_types(&many[..MAX_FILE_TYPES]), Ok(()));
+
+    let dup = [
+        FileType {
+            ext: "haze".into(),
+            name: None,
+        },
+        FileType {
+            ext: "haze".into(),
+            name: None,
+        },
+    ];
+    assert_eq!(
+        check_file_types(&dup),
+        Err(FileTypeError::DuplicateExt("haze".into()))
+    );
+
+    let upper = [FileType {
+        ext: "Haze".into(),
+        name: None,
+    }];
+    assert_eq!(
+        check_file_types(&upper),
+        Err(FileTypeError::BadExt("Haze".into()))
+    );
+
+    for bad in [" ", "a\u{7}b", &"a".repeat(MAX_TYPE_NAME_LEN + 1)] {
+        let item = [FileType {
+            ext: "haze".into(),
+            name: Some(bad.into()),
+        }];
+        assert_eq!(
+            check_file_types(&item),
+            Err(FileTypeError::BadName("haze".into())),
+            "{bad:?}"
+        );
+    }
+    let ok = [FileType {
+        ext: "haze".into(),
+        name: Some("a".repeat(MAX_TYPE_NAME_LEN)),
+    }];
+    assert_eq!(check_file_types(&ok), Ok(()));
+}
+
+#[test]
+fn 檔案類型_寫得出也讀得回() {
+    let files = sample_files();
+    let mut m = manifest_for(&files);
+    m.file_types = vec![
+        FileType {
+            ext: "haze".into(),
+            name: Some("Haze 專案".into()),
+        },
+        FileType {
+            ext: "hzt".into(),
+            name: None,
+        },
+    ];
+    for opts in [xz_fast(), plain()] {
+        let bytes = build_manifest(&m, &files, &opts);
+        let (got, _) = read_all(&bytes).unwrap().unwrap();
+        assert_eq!(got, m);
+    }
+}
+
+#[test]
+fn 檔案類型_舊的清單沒有這個欄位_照樣讀得懂() {
+    let files = sample_files();
+    let entries: Vec<String> = files
+        .iter()
+        .map(|(p, d)| {
+            format!(
+                r#"{{"path":{},"size":{},"crc32":"{:08x}"}}"#,
+                serde_json::to_string(p).unwrap(),
+                d.len(),
+                crc32fast::hash(d)
+            )
+        })
+        .collect();
+    let json = format!(
+        r#"{{"app_id":"0123456789abcdef0123456789abcdef","app_name":"測試程式","app_version":"1.2.3","folder_name":"TestApp","main_exe":"app.exe","files":[{}]}}"#,
+        entries.join(",")
+    );
+    let (m, _) = read_all(&build_raw_json(&json, &files)).unwrap().unwrap();
+    assert_eq!(m, manifest_for(&files));
+    assert!(m.file_types.is_empty());
+}
+
+#[test]
+fn 檔案類型_空的時候_json_不含這個欄位() {
+    let m = manifest_for(&[("app.exe", b"")]);
+    let json = serde_json::to_string(&m).unwrap();
+    assert!(!json.contains("file_types"), "{json}");
+    let parsed: Manifest = serde_json::from_str(&json).unwrap();
+    assert!(parsed.file_types.is_empty());
+}
+
+#[test]
+fn 檔案類型_含有_exe_時讀取和寫入都失敗() {
+    let files = sample_files();
+    let mut m = manifest_for(&files);
+    m.file_types = vec![FileType {
+        ext: "exe".into(),
+        name: None,
+    }];
+    let mut c = Cursor::new(Vec::new());
+    let r = write_payload_with(&mut c, &m, files.iter().map(|f| f.1), &plain());
+    let Err(PayloadError::ManifestInvalid(msg)) = r else {
+        panic!("寫入應該失敗：{r:?}");
+    };
+    assert!(msg.starts_with("file_types "), "{msg}");
+    assert!(c.into_inner().is_empty());
+
+    let mut v = serde_json::to_value(manifest_for(&files)).unwrap();
+    v["file_types"] = serde_json::json!([{ "ext": "exe" }]);
+    let r = read_all(&build_raw_json(&v.to_string(), &files));
+    let Err(PayloadError::ManifestInvalid(msg)) = r else {
+        panic!("讀取應該失敗：{r:?}");
+    };
+    assert!(msg.starts_with("file_types "), "{msg}");
 }

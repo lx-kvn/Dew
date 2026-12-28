@@ -162,6 +162,7 @@ mod tests {
                 main_exe: "a.exe".into(),
                 path_exe: None,
                 desktop_shortcut: false,
+                file_types: Vec::new(),
                 files: vec![FileEntry {
                     path: "a.exe".into(),
                     size: 1,

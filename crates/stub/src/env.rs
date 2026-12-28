@@ -303,6 +303,7 @@ pub mod testing {
             main_exe: files.first().map(|f| f.0).unwrap_or("app.exe").into(),
             path_exe: None,
             desktop_shortcut: false,
+            file_types: Vec::new(),
             files: files
                 .iter()
                 .map(|(p, d)| payload::FileEntry {

@@ -54,6 +54,7 @@ fn plan(src: &Path) -> Plan {
         main_exe: "app.exe".into(),
         path_exe: None,
         desktop_shortcut: false,
+        file_types: Vec::new(),
         icon: IconSource::None,
         round_icon: false,
         scope_default: InstallScope::User,
@@ -200,6 +201,27 @@ fn desktop_shortcut_寫進負載() {
     build(&p, &stub(), &out, &mut no_progress()).unwrap();
     let opened = payload::open(&out).unwrap().expect("要有負載");
     assert!(opened.manifest().desktop_shortcut);
+}
+
+#[test]
+fn file_types_寫進負載() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let out = t.0.join("setup.exe");
+    let mut p = plan(&src);
+    p.file_types = vec![
+        payload::FileType {
+            ext: "haze".into(),
+            name: Some("Haze 專案".into()),
+        },
+        payload::FileType {
+            ext: "hzt".into(),
+            name: None,
+        },
+    ];
+    build(&p, &stub(), &out, &mut no_progress()).unwrap();
+    let opened = payload::open(&out).unwrap().expect("要有負載");
+    assert_eq!(opened.manifest().file_types, p.file_types);
 }
 
 #[test]
