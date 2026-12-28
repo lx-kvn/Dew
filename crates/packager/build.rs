@@ -3,8 +3,11 @@
 //! MSVC 的 `link.exe` 直接吃 `.res` 檔，格式很簡單，所以自己寫，不用多一個相依套件，
 //! 也不用找 `rc.exe`。換圖示只要換掉 `dew.ico`。
 
+use std::env::{self, VarError};
+use std::fs;
 use std::path::PathBuf;
 
+const KEYS_VAR: &str = "DEW_UPDATE_TEST_KEYS";
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const RT_VERSION: u16 = 16;
@@ -13,20 +16,43 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/dew.ico");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+    println!("cargo:rerun-if-env-changed={KEYS_VAR}");
+    println!("cargo:rustc-check-cfg=cfg(update_test)");
+
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("沒有 OUT_DIR"));
+    let test_path = match env::var(KEYS_VAR) {
+        Ok(v) => v,
+        Err(VarError::NotPresent) => String::new(),
+        Err(e) => panic!("無法讀取環境變數 {KEYS_VAR}：{e}"),
+    };
+    let keys_path = if test_path.is_empty() {
+        println!("cargo:rerun-if-changed=update-keys.txt");
+        "update-keys.txt".to_string()
+    } else {
+        println!("cargo:rerun-if-changed={test_path}");
+        println!("cargo:rustc-cfg=update_test");
+        test_path
+    };
+    let keys = fs::read(&keys_path).unwrap_or_else(|e| panic!("讀不到公鑰清單 {keys_path}：{e}"));
+    fs::write(out_dir.join("update-keys.txt"), keys)
+        .unwrap_or_else(|e| panic!("寫不出 update-keys.txt：{e}"));
+
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
     // 匯入表中的 DLL 只從 System32 載入。這個旗標只有 MSVC 連結器認得。
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     // WinHTTP 會再載入其他系統 DLL，所以要等到 main 限制載入位置之後才載入。
     println!("cargo:rustc-link-arg-bins=/DELAYLOAD:winhttp.dll");
+    // 驗證更新的 CNG 也一樣要延後載入，等 main 限制載入位置之後才載入。
+    println!("cargo:rustc-link-arg-bins=/DELAYLOAD:bcrypt.dll");
     println!("cargo:rustc-link-arg-bins=delayimp.lib");
-    let ico = std::fs::read("assets/dew.ico").expect("讀不到 assets/dew.ico");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("沒有 OUT_DIR")).join("dew.res");
-    let version = std::env::var("CARGO_PKG_VERSION").expect("沒有 CARGO_PKG_VERSION");
+    let ico = fs::read("assets/dew.ico").expect("讀不到 assets/dew.ico");
+    let out = out_dir.join("dew.res");
+    let version = env::var("CARGO_PKG_VERSION").expect("沒有 CARGO_PKG_VERSION");
     let mut data = res(&ico);
     entry(&mut data, RT_VERSION, 1, &version_info(&version));
-    std::fs::write(&out, data).expect("寫不出 dew.res");
+    fs::write(&out, data).expect("寫不出 dew.res");
     println!("cargo:rustc-link-arg-bins={}", out.display());
 }
 

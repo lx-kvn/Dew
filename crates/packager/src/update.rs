@@ -1,5 +1,9 @@
 //! 查詢 GitHub 的發布清單，檢查有沒有新版本。
 
+// 更新下載流程還沒接上，等後續的任務單呼叫之後會移除這個允許設定。
+#[allow(dead_code)]
+mod verify;
+
 use std::ffi::c_void;
 use std::path::Path;
 use std::sync::mpsc;
