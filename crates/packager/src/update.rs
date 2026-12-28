@@ -3,7 +3,13 @@
 // 更新下載流程還沒接上，等後續的任務單呼叫之後會移除這個允許設定。
 #[allow(dead_code)]
 mod download;
+// 更新資料夾由任務單 176 使用，在那之前保留這個允許設定。
+#[allow(dead_code)]
+mod folder;
 mod http;
+// 安裝範圍由任務單 176 使用，在那之前保留這個允許設定。
+#[allow(dead_code)]
+mod installed;
 // 更新下載流程還沒接上，等後續的任務單呼叫之後會移除這個允許設定。
 #[allow(dead_code)]
 mod verify;

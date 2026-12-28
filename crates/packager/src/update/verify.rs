@@ -12,7 +12,7 @@ use windows::core::PCWSTR;
 use super::version_of;
 
 /// 產品的可讀 ID。這個值和 `packaging/dew.dew.json` 的 `readable_id` 相同。
-const PRODUCT_ID: &str = "io.github.lx-kvn.dew";
+pub(super) const PRODUCT_ID: &str = "io.github.lx-kvn.dew";
 const MAX_MANIFEST: usize = 4096;
 const MAX_SIGNATURE: usize = 256;
 const MAX_SIZE: u64 = 64 * 1024 * 1024;
