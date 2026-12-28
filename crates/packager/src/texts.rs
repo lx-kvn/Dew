@@ -115,6 +115,120 @@ ui::texts! {
         en: "Couldn’t open the browser.",
         ja: "ブラウザーを開けません。",
     }
+    UPDATE_NOW {
+        tw: "更新",
+        cn: "更新",
+        en: "Update",
+        ja: "アップデート",
+    }
+    UPDATE_AVAILABLE {
+        tw: "可以更新至 {v}",
+        cn: "可以更新至 {v}",
+        en: "{v} is available",
+        ja: "{v} にアップデートできます",
+    }
+    UPDATE_DOWNLOADING {
+        tw: "正在下載更新",
+        cn: "正在下载更新",
+        en: "Downloading Update",
+        ja: "アップデートをダウンロード中",
+    }
+    UPDATE_PREPARING {
+        tw: "正在準備下載…",
+        cn: "正在准备下载…",
+        en: "Preparing to download…",
+        ja: "ダウンロードを準備中…",
+    }
+    UPDATE_PROGRESS {
+        tw: "{a} MB／{b} MB",
+        cn: "{a} MB／{b} MB",
+        en: "{a} MB of {b} MB",
+        ja: "{a} MB／{b} MB",
+    }
+    UPDATE_STARTING {
+        tw: "正在準備安裝",
+        cn: "正在准备安装",
+        en: "Preparing to Install",
+        ja: "インストールを準備中",
+    }
+    UPDATE_DONE {
+        tw: "已更新 Dew",
+        cn: "已更新 Dew",
+        en: "Dew Has Been Updated",
+        ja: "Dew をアップデートしました",
+    }
+    UPDATE_FAIL_TITLE {
+        tw: "無法更新 Dew",
+        cn: "无法更新 Dew",
+        en: "Couldn’t Update Dew",
+        ja: "Dew をアップデートできません",
+    }
+    UPDATE_FAIL_NETWORK {
+        tw: "無法下載更新。請確認網路連線。",
+        cn: "无法下载更新。请确认网络连接。",
+        en: "The update couldn’t be downloaded. Check your connection.",
+        ja: "ダウンロードできませんでした。ネットワーク接続を確認してください。",
+    }
+    UPDATE_FAIL_DISK {
+        tw: "無法儲存更新檔案。請確認磁碟空間。",
+        cn: "无法保存更新文件。请确认磁盘空间。",
+        en: "The update couldn’t be saved. Check your disk space.",
+        ja: "保存できませんでした。ディスクの空き容量を確認してください。",
+    }
+    UPDATE_FAIL_UNTRUSTED {
+        tw: "無法確認更新的來源，因此未安裝。",
+        cn: "无法确认更新的来源，因此未安装。",
+        en: "The source of the update couldn’t be verified, so it wasn’t installed.",
+        ja: "提供元を確認できないため、インストールしませんでした。",
+    }
+    UPDATE_FAIL_UPDATING {
+        tw: "其他 Dew 視窗正在更新。",
+        cn: "其他 Dew 窗口正在更新。",
+        en: "Another Dew window is updating.",
+        ja: "別の Dew ウインドウがアップデート中です。",
+    }
+    UPDATE_FAIL_IN_USE {
+        tw: "Dew 正在使用中。請結束其他 Dew 視窗和命令列，再試一次。",
+        cn: "Dew 正在使用中。请结束其他 Dew 窗口和命令行，再试一次。",
+        en: "Dew is in use. Close other Dew windows and command lines, then try again.",
+        ja: "Dew は使用中です。ほかのウインドウとコマンドラインを終了してください。",
+    }
+    UPDATE_FAIL_PERMISSION {
+        tw: "未取得系統管理員權限。",
+        cn: "未获得管理员权限。",
+        en: "Administrator permission wasn’t granted.",
+        ja: "管理者の権限を取得できませんでした。",
+    }
+    UPDATE_FAIL_INSTALL {
+        tw: "無法安裝更新。目前的版本沒有變更。",
+        cn: "无法安装更新。当前版本没有更改。",
+        en: "The update couldn’t be installed. The current version hasn’t changed.",
+        ja: "インストールできませんでした。現在のバージョンは変更されていません。",
+    }
+    UPDATE_FAIL_INCOMPLETE {
+        tw: "更新未完成。請從下載頁重新安裝 Dew。",
+        cn: "更新未完成。请从下载页重新安装 Dew。",
+        en: "The update didn’t finish. Reinstall Dew from the download page.",
+        ja: "完了しませんでした。ダウンロードページから再インストールしてください。",
+    }
+    CANCEL {
+        tw: "取消",
+        cn: "取消",
+        en: "Cancel",
+        ja: "キャンセル",
+    }
+    CLOSE {
+        tw: "關閉",
+        cn: "关闭",
+        en: "Close",
+        ja: "閉じる",
+    }
+    RETRY {
+        tw: "再試一次",
+        cn: "重试",
+        en: "Try Again",
+        ja: "再試行",
+    }
     PICK_CONFIG {
         tw: "開啟設定檔",
         cn: "打开配置文件",

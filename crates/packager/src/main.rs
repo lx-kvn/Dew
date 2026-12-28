@@ -3,7 +3,7 @@
 
 //! 打包工具 `Dew.exe`：把一個程式的資料夾打包成安裝檔的畫面。
 //!
-//! 檔案拆法：`window` 是視窗和訊息迴圈，`form` 是填資料頁的欄位和規則，`view` 是狀態、版面和畫畫，`welcome` 是歡迎頁和設定面板的版面和畫畫，`make` 是背景製作和存設定檔，`settings` 是打包工具自己的設定，`dialog` 是系統的檔案對話框。
+//! 檔案拆法：`window` 是視窗和訊息迴圈，`form` 是填資料頁的欄位和規則，`view` 是狀態、版面和畫畫，`welcome` 是歡迎頁和設定面板的版面和畫畫，`update_panel` 是更新面板的版面和畫畫，`make` 是背景製作和存設定檔，`settings` 是打包工具自己的設定，`dialog` 是系統的檔案對話框。
 
 mod dialog;
 mod form;
@@ -11,6 +11,7 @@ mod make;
 mod settings;
 mod texts;
 mod update;
+mod update_panel;
 mod view;
 mod welcome;
 mod window;
@@ -43,6 +44,8 @@ fn main() {
         update::RunCommand::Invalid => std::process::exit(2),
     }
     let mut update_result = None;
+    #[cfg(update_test)]
+    let mut update_view = false;
     let mut dark = None;
     let mut open = None;
     let mut out = None;
@@ -71,7 +74,10 @@ fn main() {
                         .map(std::path::PathBuf::from),
                 )
             }
-            // 更新程式重新開啟 Dew 時傳入結果。結果由任務單 177 顯示
+            // 給截圖用、不公開、只在測試更新的版本中存在：顯示下載中的更新面板，不連線
+            #[cfg(update_test)]
+            "--update-view" => update_view = args.next().as_deref() == Some("downloading"),
+            // 更新程式重新開啟 Dew 時傳入結果
             update::UPDATE_RESULT => {
                 update_result = args.next().and_then(|v| update::Outcome::from_arg(&v));
             }
@@ -91,7 +97,10 @@ fn main() {
         .map(LangChoice::Fixed)
         .unwrap_or_else(|| store.as_ref().map(Store::load).unwrap_or_default().language);
     let lang = choice.lang();
-    if let Err(e) = window::run(dark, open, out, choice, store, update_json) {
+    let start = update_result.map(update_panel::Start::Result);
+    #[cfg(update_test)]
+    let start = start.or(update_view.then_some(update_panel::Start::Downloading));
+    if let Err(e) = window::run(dark, open, out, choice, store, update_json, start) {
         // 沒有主控台可以印，只能跳訊息框
         window::fatal(&format!(
             "{} (0x{:08X})",

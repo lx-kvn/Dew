@@ -166,8 +166,6 @@ fn parse_run(values: &[OsString]) -> Option<RunArgs> {
 }
 
 #[derive(Debug)]
-// 兩個欄位由任務單 177 讀取，在那之前保留這個允許設定。
-#[allow(dead_code)]
 pub struct LaunchError {
     /// 失敗時交還資料夾，由呼叫的人刪除。
     pub folder: Folder,
@@ -175,8 +173,6 @@ pub struct LaunchError {
 }
 
 /// 把目前的程式複製到更新資料夾並啟動。成功之後，呼叫的人要立即結束 Dew。
-// 由任務單 177 呼叫，在那之前保留這個允許設定。
-#[allow(dead_code)]
 pub fn launch(folder: Folder, version: &str, scope: Scope) -> Result<(), LaunchError> {
     let started =
         std::env::current_exe().and_then(|exe| start_updater(&folder, &exe, version, scope));

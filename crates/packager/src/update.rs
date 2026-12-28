@@ -1,14 +1,9 @@
 //! 查詢 GitHub 的發布清單，檢查有沒有新版本。
 
-// 更新下載流程還沒接上，等後續的任務單呼叫之後會移除這個允許設定。
-#[allow(dead_code)]
 mod download;
-// 建立和移除更新資料夾由任務單 177 呼叫，在那之前保留這個允許設定。
-#[allow(dead_code)]
+mod flow;
 mod folder;
 mod http;
-// 判斷安裝範圍由任務單 177 呼叫，在那之前保留這個允許設定。
-#[allow(dead_code)]
 mod installed;
 mod updater;
 mod verify;
@@ -23,14 +18,22 @@ use serde_json::Value;
 #[cfg(test)]
 use ui::product::PRODUCT_NAME;
 
+pub use flow::{Control, Event, Failure, Remedy, start};
 use folder::{Cleaned, FolderError, Place};
-// 啟動更新程式由任務單 177 呼叫，在那之前保留這個允許設定。
-#[allow(unused_imports)]
-pub use updater::{LaunchError, launch};
+pub use installed::Scope;
 pub use updater::{Outcome, RunCommand, UPDATE_RESULT, run, run_command};
 
 const CLEAN_INTERVAL: Duration = Duration::from_millis(200);
 const CLEAN_LIMIT: Duration = Duration::from_secs(10);
+
+/// 目前的 Dew 可以直接安裝更新時傳回安裝範圍。沒有內嵌公鑰，或不是由安裝檔安裝時
+/// 是 `None`。
+pub fn can_install() -> Option<Scope> {
+    if verify::keys().is_empty() {
+        return None;
+    }
+    installed::scope()
+}
 
 /// 在背景執行緒清除上次的更新資料夾。`retry` 用於剛由更新程式重新開啟的情況，
 /// 更新程式的檔案在它結束之前無法刪除。所有錯誤都忽略，下次開啟時會再處理。

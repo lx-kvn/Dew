@@ -187,6 +187,11 @@ pub fn save_failed_rect(lang: Lang) -> D2D_RECT_F {
     rect(124.0, 327.0, done_rect(lang).left - 12.0, 345.0)
 }
 
+/// 可以直接安裝更新時取代「開啟下載頁」的「更新」，位置的算法相同。
+pub fn update_now_rect(lang: Lang) -> D2D_RECT_F {
+    button_rect(texts::UPDATE_NOW.get(lang), 88.0, 250.0)
+}
+
 /// 「完成」：右緣固定，寬度跟著文字，最少 80。
 pub fn done_rect(lang: Lang) -> D2D_RECT_F {
     button_rect(texts::DONE.get(lang), 80.0, 320.0)
@@ -194,12 +199,17 @@ pub fn done_rect(lang: Lang) -> D2D_RECT_F {
 
 /// 面板裡靠右的按鈕：右緣 436、高 32，寬度是估計的文字寬度加 32，最少 `min`。
 fn button_rect(label: &str, min: f32, top: f32) -> D2D_RECT_F {
+    rect(436.0 - button_width(label, min), top, 436.0, top + 32.0)
+}
+
+/// 面板裡按鈕的寬度。
+pub fn button_width(label: &str, min: f32) -> f32 {
     let w: f32 = label
         .chars()
         .map(|c| if c.is_ascii() { 7.0 } else { 13.0 })
         .sum::<f32>()
         + 32.0;
-    rect(436.0 - w.max(min), top, 436.0, top + 32.0)
+    w.max(min)
 }
 
 /// 歡迎頁上可以點的東西。面板開啟時只有面板裡的項目。
@@ -247,6 +257,16 @@ pub fn update_text(update: &UpdateState, lang: Lang) -> Option<String> {
     })
 }
 
+/// 畫面上實際顯示的字。可以直接安裝更新時，新版本使用另一段文字。
+pub fn shown_update_text(update: &UpdateState, lang: Lang, installable: bool) -> Option<String> {
+    match update {
+        UpdateState::Newer(v) if installable => {
+            Some(texts::UPDATE_AVAILABLE.fill(lang, &[("v", v)]))
+        }
+        _ => update_text(update, lang),
+    }
+}
+
 // ---------- 圖示 ----------
 
 /// `Dew` 的圖示：`assets/dew.ico` 裡最大的那一張。
@@ -286,20 +306,37 @@ pub struct Welcome<'a> {
     pub kfocus: Option<Hit>,
     /// 目前選擇的語言
     pub choice: LangChoice,
-    /// 面板的透明度。0 是沒有面板。
+    /// 設定面板內容的透明度。0 是沒有內容。
     pub panel: f32,
+    /// 背景變暗和面板外框的透明度。0 是沒有面板。
+    pub surface: f32,
+    /// 面板外框目前的位置。設定面板和更新面板之間切換時會改變大小。
+    pub frame: D2D_RECT_F,
+    /// 可以直接安裝更新嗎。
+    pub installable: bool,
     pub save_failed: bool,
     /// 下載頁沒有開啟成功
     pub open_failed: bool,
-    /// 面板開著嗎。開著時歡迎頁的新版本不畫滑過和焦點，因為面板裡也有同一個 `Hit`。
-    pub settings_open: bool,
+    /// 有面板開著嗎。開著時歡迎頁的新版本不畫滑過和焦點，因為面板裡也有同一個 `Hit`。
+    pub covered: bool,
     pub update: &'a UpdateState,
 }
 
-struct Pen<'a> {
-    g: &'a Gfx,
+/// 歡迎頁、設定面板和更新面板共用的畫筆。
+pub struct Pen<'a> {
+    pub g: &'a Gfx,
     /// 之後畫的東西都乘上這個透明度
-    alpha: f32,
+    pub alpha: f32,
+}
+
+/// 按鈕的狀態。
+#[derive(Clone, Copy, Default)]
+pub struct ButtonState {
+    pub primary: bool,
+    pub hot: bool,
+    pub down: bool,
+    pub disabled: bool,
+    pub focus: bool,
 }
 
 impl Pen<'_> {
@@ -314,7 +351,7 @@ impl Pen<'_> {
         &self.g.brush
     }
 
-    fn fill(&self, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
+    pub fn fill(&self, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
         // SAFETY: 一般 COM 呼叫
         unsafe {
             self.g
@@ -339,7 +376,7 @@ impl Pen<'_> {
         self.stroke(rr, radius + o, accent, 2.0);
     }
 
-    fn text(&self, s: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, c: D2D1_COLOR_F) {
+    pub fn text(&self, s: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, c: D2D1_COLOR_F) {
         // SAFETY: 一般 COM 呼叫
         unsafe {
             self.g.rt.DrawText(
@@ -353,7 +390,38 @@ impl Pen<'_> {
         };
     }
 
-    fn bitmap(&self, bmp: Option<&ID2D1Bitmap>, r: D2D_RECT_F) {
+    /// 面板後面的變暗背景，以及面板的底色和外框。
+    fn surface(&self, p: D2D_RECT_F, t: &Theme) {
+        self.fill(rect(0.0, 0.0, W, H), 0.0, hex(0x000000, 0.35));
+        self.fill(p, 10.0, t.box_bg);
+        self.stroke(p, 10.0, t.box_border, 1.0);
+    }
+
+    pub fn button(&self, t: &Theme, fonts: &Fonts, r: D2D_RECT_F, label: &str, state: ButtonState) {
+        let (bg, fg) = if state.primary {
+            (
+                if state.hot { t.accent_hover } else { t.accent },
+                hex(0xffffff, 1.0),
+            )
+        } else {
+            (
+                if state.hot { t.btn2_hover } else { t.btn2 },
+                if state.disabled { t.sub } else { t.text },
+            )
+        };
+        let shown = if state.down {
+            rect(r.left + 1.0, r.top + 0.5, r.right - 1.0, r.bottom - 0.5)
+        } else {
+            r
+        };
+        self.fill(shown, 8.0, bg);
+        self.text(label, &fonts.button, shown, fg);
+        if state.focus {
+            self.ring(r, 8.0, t.accent);
+        }
+    }
+
+    pub fn bitmap(&self, bmp: Option<&ID2D1Bitmap>, r: D2D_RECT_F) {
         if let Some(bmp) = bmp {
             // SAFETY: 一般 COM 呼叫
             unsafe {
@@ -381,6 +449,13 @@ impl Welcome<'_> {
     pub fn draw(&self, g: &Gfx, fonts: &Fonts) {
         let pen = Pen { g, alpha: 1.0 };
         self.draw_page(&pen, fonts);
+        if self.surface > 0.0 {
+            let pen = Pen {
+                g,
+                alpha: self.surface.clamp(0.0, 1.0),
+            };
+            pen.surface(self.frame, &self.theme);
+        }
         if self.panel > 0.0 {
             let pen = Pen {
                 g,
@@ -405,7 +480,6 @@ impl Welcome<'_> {
         label: Text,
         primary: bool,
     ) {
-        let t = &self.theme;
         // 檢查中的「檢查更新」是停用的
         let disabled = hit == Hit::CheckUpdate && *self.update == UpdateState::Checking;
         let (hot, down) = if disabled {
@@ -413,27 +487,14 @@ impl Welcome<'_> {
         } else {
             self.state(hit)
         };
-        let (bg, fg) = if primary {
-            (
-                if hot { t.accent_hover } else { t.accent },
-                hex(0xffffff, 1.0),
-            )
-        } else {
-            (
-                if hot { t.btn2_hover } else { t.btn2 },
-                if disabled { t.sub } else { t.text },
-            )
+        let state = ButtonState {
+            primary,
+            hot,
+            down,
+            disabled,
+            focus: self.kfocus == Some(hit),
         };
-        let shown = if down {
-            rect(r.left + 1.0, r.top + 0.5, r.right - 1.0, r.bottom - 0.5)
-        } else {
-            r
-        };
-        pen.fill(shown, 8.0, bg);
-        pen.text(label.get(self.lang), &fonts.button, shown, fg);
-        if self.kfocus == Some(hit) {
-            pen.ring(r, 8.0, t.accent);
-        }
+        pen.button(&self.theme, fonts, r, label.get(self.lang), state);
     }
 
     fn draw_page(&self, pen: &Pen, fonts: &Fonts) {
@@ -546,12 +607,12 @@ impl Welcome<'_> {
         if !matches!(self.update, UpdateState::Newer(_)) {
             return;
         }
-        let Some(label) = update_text(self.update, self.lang) else {
+        let Some(label) = shown_update_text(self.update, self.lang, self.installable) else {
             return;
         };
         let t = &self.theme;
         let r = download_rect();
-        let (hot, down) = if self.settings_open {
+        let (hot, down) = if self.covered {
             (false, false)
         } else {
             self.state(Hit::Download)
@@ -560,17 +621,13 @@ impl Welcome<'_> {
             pen.fill(r, 8.0, if down { t.btn2_hover } else { t.btn2 });
         }
         pen.text(&label, &fonts.button, r, t.accent_text);
-        if !self.settings_open && self.kfocus == Some(Hit::Download) {
+        if !self.covered && self.kfocus == Some(Hit::Download) {
             pen.ring(r, 8.0, t.accent);
         }
     }
 
     fn draw_panel(&self, pen: &Pen, fonts: &Fonts) {
         let t = &self.theme;
-        pen.fill(rect(0.0, 0.0, W, H), 0.0, hex(0x000000, 0.35));
-        let p = panel_rect();
-        pen.fill(p, 10.0, t.box_bg);
-        pen.stroke(p, 10.0, t.box_border, 1.0);
         pen.text(
             texts::SETTINGS.get(self.lang),
             &fonts.title,
@@ -626,7 +683,14 @@ impl Welcome<'_> {
             t.sub,
         );
         // 條件和 `layout` 相同，兩個按鈕只畫其中一個
-        let (hit, r, label) = if matches!(self.update, UpdateState::Newer(_)) {
+        let newer = matches!(self.update, UpdateState::Newer(_));
+        let (hit, r, label) = if newer && self.installable {
+            (
+                Hit::UpdateNow,
+                update_now_rect(self.lang),
+                texts::UPDATE_NOW,
+            )
+        } else if newer {
             (
                 Hit::Download,
                 open_download_rect(self.lang),
@@ -640,7 +704,7 @@ impl Welcome<'_> {
             )
         };
         self.button(pen, fonts, hit, r, label, false);
-        if let Some(result) = update_text(self.update, self.lang) {
+        if let Some(result) = shown_update_text(self.update, self.lang, self.installable) {
             let color = match self.update {
                 UpdateState::Failed => t.danger_text,
                 _ => t.sub,

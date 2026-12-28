@@ -34,6 +34,7 @@ use crate::make;
 use crate::settings::{LangChoice, Store};
 use crate::texts;
 use crate::update::{self, CheckError, Checked};
+use crate::update_panel::{self, Start};
 use crate::view::{
     App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop, UpdateState, W,
     adv_edit_rect, edit_rect, field_box, form_height, path_box,
@@ -61,6 +62,8 @@ const WM_UPDATE: u32 = WM_APP + 6;
 const WM_PICK_SOURCE: u32 = WM_APP + 7;
 /// 背景掃描完要換上的資料夾，結果放在 [`CHANGE_INBOX`]。
 const WM_CHANGED: u32 = WM_APP + 8;
+/// 更新的背景工作有新的事件，放在 [`JOB_INBOX`]。
+const WM_JOB: u32 = WM_APP + 9;
 /// 動畫中一格從開始算起，最多花多久處理訊息（ms）。照空殼的做法：剩下的留到下一格。
 const MSG_BUDGET_MS: f64 = 2.5;
 /// 打字欄位的控制項 ID 從這個開始（名稱、版本、發行者、可讀 ID、撞名時的名稱）。
@@ -95,6 +98,9 @@ static RECENT_GEN: AtomicU64 = AtomicU64::new(0);
 /// 檢查更新的結果。查詢中不會開始另一次，所以同時最多只有一份。
 static UPDATE_INBOX: Mutex<Option<std::result::Result<Checked, CheckError>>> = Mutex::new(None);
 
+/// 更新的背景工作的事件，依照發生的順序，附上工作的編號。
+static JOB_INBOX: Mutex<Vec<(u64, update::Event)>> = Mutex::new(Vec::new());
+
 // ---------- 共用資源 ----------
 
 struct Res {
@@ -118,6 +124,8 @@ struct Res {
     store: Option<Store>,
     /// 截圖和手測用：檢查更新時讀這個檔案，不連線
     update_json: Option<PathBuf>,
+    /// 開啟視窗時的自動檢查還沒執行，因為更新面板開著
+    check_deferred: bool,
 }
 
 thread_local! {
@@ -317,7 +325,20 @@ fn auto_check(hwnd: HWND) {
         return;
     };
     if claim_auto_check(&store, now.as_secs()) {
-        start_update_check(hwnd, false);
+        // 更新面板剛查到已是最新版本時，這次的檢查仍然要顯示結果
+        let manual = with_app(|a| a.update == UpdateState::Latest).unwrap_or(false);
+        start_update_check(hwnd, manual);
+    }
+}
+
+/// 更新面板關閉之後，執行延後的自動檢查。
+fn run_deferred_check(hwnd: HWND) {
+    if with_app(|a| a.update_panel.is_some()).unwrap_or(true) {
+        return;
+    }
+    let deferred = with_res(|r| std::mem::take(&mut r.check_deferred)).unwrap_or(false);
+    if deferred {
+        auto_check(hwnd);
     }
 }
 
@@ -356,6 +377,11 @@ fn open_download(hwnd: HWND) {
         }
     })
     .flatten();
+    open_page(hwnd, url);
+}
+
+/// 用瀏覽器開啟下載頁。沒有網址時不處理。
+fn open_page(hwnd: HWND, url: Option<String>) {
     let Some(url) = url else {
         return;
     };
@@ -374,6 +400,51 @@ fn open_download(hwnd: HWND) {
     if result.0 as usize <= 32 {
         with_app(|a| a.open_download_failed());
     }
+}
+
+// ---------- 安裝更新 ----------
+
+/// 按下「更新」或「再試一次」：重新確認可以安裝，再開始背景工作。
+fn start_update_job(hwnd: HWND) {
+    let scope = update::can_install();
+    let Some(job) = with_app(|a| a.start_update(scope)).flatten() else {
+        return;
+    };
+    let file = with_res(|r| r.update_json.clone()).flatten();
+    let hwnd_raw = hwnd.0 as usize;
+    let id = job.id;
+    let spawned = update::start(job.control, job.version, job.scope, file, move |event| {
+        if let Ok(mut slot) = JOB_INBOX.lock() {
+            slot.push((id, event));
+        }
+        // SAFETY: 視窗已經關掉的話 PostMessage 只會失敗，不會出事
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd_raw as _)), WM_JOB, WPARAM(0), LPARAM(0));
+        }
+    });
+    if spawned.is_err() {
+        with_app(|a| a.update_event(id, update::Event::Failed(update::Failure::Install)));
+    }
+}
+
+/// 處理背景工作的事件。更新程式啟動之後關閉視窗。
+fn handle_job_events(hwnd: HWND) {
+    let events = JOB_INBOX
+        .lock()
+        .map(|mut slot| std::mem::take(&mut *slot))
+        .unwrap_or_default();
+    for (id, event) in events {
+        if with_app(|a| a.update_event(id, event)).unwrap_or(false) {
+            // 不經過 `WM_CLOSE`，因為「正在啟動」時它會被忽略
+            // SAFETY: hwnd 是本程式的視窗；這裡沒有借用狀態
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return;
+        }
+    }
+    invalidate(hwnd);
+    run_deferred_check(hwnd);
 }
 
 // ---------- 拖放和掃描 ----------
@@ -458,6 +529,10 @@ fn load_config(path: PathBuf, source: Option<PathBuf>, lang: Lang) -> LoadResult
 
 /// 收下一個路徑：能用就開始背景掃描，不能用就顯示紅字。
 fn begin(hwnd: HWND, path: PathBuf) {
+    // 更新面板開著時不能換頁
+    if with_app(|a| a.update_panel.is_some()).unwrap_or(false) {
+        return;
+    }
     let target = classify(&path);
     let Some(lang) = with_app(|a| a.lang) else {
         return;
@@ -545,7 +620,10 @@ fn pick_missing_source(hwnd: HWND) {
     let Some(config) = MISSING_SOURCE.lock().ok().and_then(|mut slot| slot.take()) else {
         return;
     };
-    let on_welcome = || with_app(|a| a.page == Page::Empty && !a.settings_open).unwrap_or(false);
+    let on_welcome = || {
+        with_app(|a| a.page == Page::Empty && !a.settings_open && a.update_panel.is_none())
+            .unwrap_or(false)
+    };
     let Some(lang) = with_app(|a| a.lang).filter(|_| on_welcome()) else {
         return;
     };
@@ -618,6 +696,7 @@ fn render(hwnd: HWND) {
                             icon: None,
                             icon_ver: None,
                             logo: None,
+                            logo_small: None,
                             stock: None,
                             recent: Vec::new(),
                             recent_ver: None,
@@ -694,6 +773,9 @@ fn welcome_bitmaps(wic: &IWICImagingFactory, g: &mut Gfx, dpi: f32) {
     let scaled = |src, side| welcome::scaled(wic, &rt, &src, side, dpi).ok();
     if g.logo.is_none() {
         g.logo = welcome::logo(wic).and_then(|b| scaled(b, welcome::LOGO_D));
+    }
+    if g.logo_small.is_none() {
+        g.logo_small = welcome::logo(wic).and_then(|b| scaled(b, update_panel::LOGO_D));
     }
     if g.stock.is_none() {
         g.stock = image::stock_icon(wic, SIID_APPLICATION).and_then(|b| scaled(b, welcome::ICON_D));
@@ -1007,7 +1089,22 @@ fn do_action(hwnd: HWND, hit: Hit) {
         Hit::Language => pick_language(hwnd),
         Hit::AutoUpdate => toggle_auto_update(),
         Hit::CheckUpdate => start_update_check(hwnd, true),
-        Hit::Download => open_download(hwnd),
+        Hit::Download => {
+            // 只有歡迎頁會在可以直接安裝時出現這個項目
+            if with_app(|a| a.can_install.is_some()).unwrap_or(false) {
+                with_app(|a| a.open_settings_for_update());
+            } else {
+                open_download(hwnd);
+            }
+        }
+        Hit::UpdateNow | Hit::UpdateRetry => start_update_job(hwnd),
+        Hit::UpdateCancel => {
+            with_app(|a| a.cancel_update(false));
+        }
+        Hit::UpdateClose => {
+            with_app(|a| a.close_update(false));
+        }
+        Hit::UpdatePage => open_page(hwnd, update::download_url(env!("CARGO_PKG_VERSION"))),
         Hit::Recent(i) => open_recent(hwnd, i),
         Hit::Reveal => {
             if let Some(path) = with_app(|a| a.built_path()).flatten() {
@@ -1021,6 +1118,7 @@ fn do_action(hwnd: HWND, hit: Hit) {
         }
     }
     invalidate(hwnd);
+    run_deferred_check(hwnd);
 }
 
 /// 鍵盤：Tab／Shift+Tab 依序走過輸入框和自己畫的元件；空白鍵按下有焦點的元件；
@@ -1145,7 +1243,11 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             hit.is_some() || in_edit
         }
         _ => {
-            if with_app(|a| a.settings_open).unwrap_or(false) {
+            if with_app(|a| a.escape_update()).unwrap_or(false) {
+                invalidate(hwnd);
+                run_deferred_check(hwnd);
+                true
+            } else if with_app(|a| a.settings_open).unwrap_or(false) {
                 with_app(|a| a.close_settings(true));
                 invalidate(hwnd);
                 true
@@ -1488,6 +1590,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             invalidate(hwnd);
             LRESULT(0)
         }
+        WM_JOB => {
+            handle_job_events(hwnd);
+            LRESULT(0)
+        }
         // 製作中不能關：硬關會留下沒做完的暫存檔
         WM_CLOSE => {
             if with_app(|a| a.block_close()).unwrap_or(false) {
@@ -1599,7 +1705,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 
 /// 開視窗、跑到使用者關掉為止。`dark` 是命令列強制的深淺色，`None` 就跟系統；
 /// `open` 是手測用的，開起來就當作這個路徑被拖進來；`out` 也是手測用的，按下製作時不跳存檔對話框；
-/// `update_json` 給截圖和手測用，檢查更新時讀這個檔案。
+/// `update_json` 給截圖和手測用，檢查更新時讀這個檔案；`start` 是開啟視窗時要顯示的更新面板。
 pub fn run(
     dark: Option<bool>,
     open: Option<PathBuf>,
@@ -1607,13 +1713,14 @@ pub fn run(
     choice: LangChoice,
     store: Option<Store>,
     update_json: Option<PathBuf>,
+    start: Option<Start>,
 ) -> Result<()> {
     // SAFETY: 一般的行程設定和 COM 初始化
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
-    let ran = run_inner(dark, open, out, choice, store, update_json);
+    let ran = run_inner(dark, open, out, choice, store, update_json, start);
     // 先放掉所有 COM 物件，再收掉 COM
     APP.with(|a| a.borrow_mut().take());
     if let Some(r) = RES.with(|r| r.borrow_mut().take()) {
@@ -1641,6 +1748,7 @@ fn run_inner(
     choice: LangChoice,
     store: Option<Store>,
     update_json: Option<PathBuf>,
+    start: Option<Start>,
 ) -> Result<()> {
     let lang = choice.lang();
     // SAFETY: 以下都是建立視窗、COM 物件的一般呼叫
@@ -1751,6 +1859,13 @@ fn run_inner(
                 .unwrap_or_default()
                 .auto_update,
         );
+        app.can_install = update::can_install();
+        match start {
+            Some(Start::Result(outcome)) => app.show_result(outcome),
+            #[cfg(update_test)]
+            Some(Start::Downloading) => app.show_downloading(),
+            None => {}
+        }
         APP.with(|a| *a.borrow_mut() = Some(app));
         RES.with(|r| {
             *r.borrow_mut() = Some(Res {
@@ -1768,6 +1883,7 @@ fn run_inner(
                 test_out,
                 store,
                 update_json,
+                check_deferred: false,
             })
         });
         apply_theme(dark);
@@ -1784,8 +1900,9 @@ fn run_inner(
         if let Some(path) = open {
             begin(hwnd, path);
         }
-        // 第一格已經畫好才檢查，不延後畫面
-        auto_check(hwnd);
+        // 第一格已經畫好才檢查，不延後畫面。更新面板開著時，等它關閉之後才檢查
+        with_res(|r| r.check_deferred = true);
+        run_deferred_check(hwnd);
 
         let mut msg = MSG::default();
         loop {

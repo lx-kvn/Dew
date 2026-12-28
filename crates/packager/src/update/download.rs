@@ -193,6 +193,10 @@ fn setup_with(
     if cancel.load(Ordering::Relaxed) {
         return Err(DownloadError::Cancelled);
     }
+    // 沒有 `Content-Length` 時，只能以寫入的大小判斷傳輸有沒有中斷。
+    if written < update.size {
+        return Err(DownloadError::Network(0));
+    }
     file.sync_all()
         .map_err(|_| cancelled(cancel, DownloadError::Disk))?;
     if cancel.load(Ordering::Relaxed) {
@@ -296,11 +300,14 @@ fn fetch(
         struct State {
             outcome: Option<DownloadError>,
             redirect: Option<Option<String>>,
+            /// 狀態是 200 的回應宣告的 `Content-Length`。
+            length: Option<u64>,
             received: u64,
         }
         let state = std::cell::RefCell::new(State {
             outcome: None,
             redirect: None,
+            length: None,
             received: 0,
         });
         let result = super::http::get(
@@ -333,6 +340,7 @@ fn fetch(
                     state.outcome = Some(DownloadError::Size);
                     return false;
                 }
+                state.length = head.length;
                 true
             },
             &mut |chunk| {
@@ -400,6 +408,10 @@ fn fetch(
                     }
                     redirects += 1;
                     continue;
+                }
+                // 伺服器提早關閉連線時，WinHTTP 不一定傳回錯誤。
+                if state.length.is_some_and(|length| state.received < length) {
+                    return Err(DownloadError::Network(0));
                 }
                 return Ok(());
             }
@@ -1138,7 +1150,11 @@ mod tests {
         assert_eq!(setup_result(&more, None), Err(DownloadError::Size));
         assert_eq!(
             setup_result(&original[..5], Some(10)),
-            Err(DownloadError::Verify(VerifyError::File))
+            Err(DownloadError::Network(0))
+        );
+        assert_eq!(
+            setup_result(&original[..5], None),
+            Err(DownloadError::Network(0))
         );
         let mut changed = original.clone();
         changed[0] ^= 1;
@@ -1146,6 +1162,57 @@ mod tests {
             setup_result(&changed, Some(10)),
             Err(DownloadError::Verify(VerifyError::File))
         );
+    }
+
+    #[test]
+    fn 簽章和_update_json_提早中斷是_network() {
+        for short in ["update.json.sig", "update.json"] {
+            let server = Server::start(move |_index, head, mut stream, _port| {
+                let path = path_of(head);
+                let body = if path.ends_with("update.json.sig") {
+                    test_sig()
+                } else {
+                    test_json()
+                };
+                let sent = if path.ends_with(short) {
+                    body.len() / 2
+                } else {
+                    body.len()
+                };
+                send_with_length(&mut stream, "200 OK", &[], body.len(), &body[..sent]);
+            });
+            let cancel = AtomicBool::new(false);
+            let result = manifest_with(&local(server.port), "9.8.7", "9.8.6", &cancel);
+            let _ = server.finish();
+            assert_eq!(result, Err(DownloadError::Network(0)), "{short}");
+        }
+    }
+
+    #[test]
+    fn 中斷時已經取消是_cancelled() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_server = cancel.clone();
+        let server = Server::start(move |_index, _head, mut stream, _port| {
+            cancel_server.store(true, Ordering::Relaxed);
+            send_with_length(&mut stream, "200 OK", &[], 10, b"01234");
+        });
+        let path = temp_path("short-cancel", b"old");
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let result = setup_with(
+            &local(server.port),
+            &test_update(),
+            &mut file,
+            &cancel,
+            &mut |_| {},
+        );
+        drop(file);
+        let _ = fs::remove_file(&path);
+        let _ = server.finish();
+        assert_eq!(result, Err(DownloadError::Cancelled));
     }
 
     #[test]

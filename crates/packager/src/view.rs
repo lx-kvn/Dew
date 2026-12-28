@@ -4,6 +4,7 @@
 //! 點擊判斷用的也是同一份 [`layout`]，不會兩邊各算一次。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use builder::{BuildConfig, IconSource, Scan, id_message};
@@ -24,7 +25,8 @@ use crate::form::Form;
 use crate::make::Built;
 use crate::settings::{LangChoice, Recent};
 use crate::texts;
-use crate::update::{CheckError, Checked};
+use crate::update::{CheckError, Checked, Control, Event, Failure, Outcome, Scope};
+use crate::update_panel::{self, Panel, State};
 use crate::welcome::{self, RecentItem, Welcome};
 
 /// 視窗內容的大小（DIP），照實驗 07。
@@ -70,8 +72,19 @@ pub enum Hit {
     AutoUpdate,
     /// 設定面板的「檢查更新」
     CheckUpdate,
-    /// 有新版本時開啟下載頁。歡迎頁和設定面板各有一個位置。
+    /// 有新版本時開啟下載頁。歡迎頁和設定面板各有一個位置。可以直接安裝更新時，
+    /// 歡迎頁的這個項目改成開啟設定面板。
     Download,
+    /// 設定面板的「更新」
+    UpdateNow,
+    /// 更新面板的「取消」
+    UpdateCancel,
+    /// 更新面板的「關閉」或「完成」
+    UpdateClose,
+    /// 更新面板的「再試一次」
+    UpdateRetry,
+    /// 更新面板的「開啟下載頁」
+    UpdatePage,
     /// 設定面板以外的地方
     Backdrop,
     /// 「套用圓角」開關
@@ -696,6 +709,16 @@ pub fn format_size(bytes: u64) -> String {
 
 // ---------- 狀態 ----------
 
+/// 要在背景執行的一次更新。
+#[derive(Debug)]
+pub struct Job {
+    pub id: u64,
+    pub control: Arc<Control>,
+    /// 沒有版本時，背景工作先查詢。
+    pub version: Option<String>,
+    pub scope: Scope,
+}
+
 pub struct App {
     pub dpi: f32,
     pub dark: bool,
@@ -793,6 +816,22 @@ pub struct App {
     update_manual: bool,
     /// 開始檢查之前已經找到的新版本。檢查失敗時恢復。
     update_previous: Option<String>,
+    /// 目前的 Dew 可以直接安裝更新時的安裝範圍。建立之後設定一次。
+    pub can_install: Option<Scope>,
+    /// 開著的更新面板。和設定面板不會同時開啟。
+    pub update_panel: Option<Panel>,
+    /// 已經關閉、正在淡出的更新面板。只用於畫畫。
+    leaving: Option<Panel>,
+    /// 更新面板內容的透明度
+    update_alpha: f32,
+    /// 背景變暗和面板外框的透明度
+    surface: f32,
+    /// 面板外框的大小。0 是設定面板，1 是更新面板。
+    morph: Spring,
+    /// 設定面板和更新面板之間切換中。減少動態時仍然保留淡入。
+    crossfade: bool,
+    /// 最近一次更新工作的編號
+    job_id: u64,
 }
 
 /// 畫一個下拉選單需要的東西。兩個下拉選單共用 [`App::draw_dropdown`]。
@@ -884,12 +923,22 @@ impl App {
             update: UpdateState::Idle,
             update_manual: false,
             update_previous: None,
+            can_install: None,
+            update_panel: None,
+            leaving: None,
+            update_alpha: 0.0,
+            surface: 0.0,
+            morph: Spring::new(0.0, 0.3, 1.0),
+            crossfade: false,
+            job_id: 0,
         }
     }
 
     /// 可不可以接新的拖放或選資料夾（只有歡迎頁和填資料頁收，設定面板開著時不收）。
     pub fn accepts_input(&self) -> bool {
-        matches!(self.page, Page::Empty | Page::Form) && !self.settings_open
+        matches!(self.page, Page::Empty | Page::Form)
+            && !self.settings_open
+            && self.update_panel.is_none()
     }
 
     /// 這個按鈕現在能不能按。
@@ -909,19 +958,36 @@ impl App {
             Hit::Recent(i) => i < self.recent.len(),
             Hit::CheckUpdate => self.update != UpdateState::Checking,
             Hit::Download => matches!(self.update, UpdateState::Newer(_)),
+            Hit::UpdateNow => {
+                self.can_install.is_some() && matches!(self.update, UpdateState::Newer(_))
+            }
+            Hit::UpdateCancel | Hit::UpdateClose | Hit::UpdateRetry | Hit::UpdatePage => self
+                .update_panel
+                .as_ref()
+                .is_some_and(|p| p.layout(self.lang).iter().any(|(h, _)| *h == hit)),
             _ => true,
         }
     }
 
     /// 這一頁現在可以點的東西和位置（完成頁有沒有提醒會影響位置）。
     pub fn layout(&self) -> Vec<(Hit, D2D_RECT_F)> {
+        if let Some(panel) = &self.update_panel {
+            return panel.layout(self.lang);
+        }
         if self.page == Page::Empty {
-            return welcome::layout(
+            let mut v = welcome::layout(
                 self.recent.len(),
                 self.settings_open,
                 self.lang,
                 &self.update,
             );
+            // 可以直接安裝更新時，設定面板的「開啟下載頁」換成「更新」
+            if self.settings_open && self.can_install.is_some() {
+                for item in v.iter_mut().filter(|(h, _)| *h == Hit::Download) {
+                    *item = (Hit::UpdateNow, welcome::update_now_rect(self.lang));
+                }
+            }
+            return v;
         }
         let (note, msg) = self.text_lines();
         layout_with(self.page, note, msg, self.adv_open, self.lang)
@@ -941,16 +1007,20 @@ impl App {
                 .map(|h| Stop::Btn(*h))
                 .collect::<Vec<_>>()
         };
+        if let Some(panel) = &self.update_panel {
+            return panel
+                .layout(self.lang)
+                .into_iter()
+                .map(|(h, _)| Stop::Btn(h))
+                .collect();
+        }
         match self.page {
-            Page::Empty if self.settings_open => {
-                // 有新版本時面板上是「開啟下載頁」，否則是「檢查更新」
-                let action = if matches!(self.update, UpdateState::Newer(_)) {
-                    Hit::Download
-                } else {
-                    Hit::CheckUpdate
-                };
-                btns(&[Hit::Language, Hit::AutoUpdate, action, Hit::Done])
-            }
+            Page::Empty if self.settings_open => btns(&[
+                Hit::Language,
+                Hit::AutoUpdate,
+                self.update_action(),
+                Hit::Done,
+            ]),
             Page::Empty => {
                 let mut v = btns(&[
                     Hit::PickFolder,
@@ -1020,7 +1090,11 @@ impl App {
         let Some(Hit::Recent(i)) = self.kfocus else {
             return false;
         };
-        if self.page != Page::Empty || self.settings_open || rows == 0 {
+        if self.page != Page::Empty
+            || self.settings_open
+            || self.update_panel.is_some()
+            || rows == 0
+        {
             return false;
         }
         let next = if up { i.saturating_sub(1) } else { i + 1 };
@@ -1074,9 +1148,15 @@ impl App {
     }
 
     pub fn open_settings(&mut self) {
-        if self.page != Page::Empty {
+        if self.page != Page::Empty || self.update_panel.is_some() {
             return;
         }
+        // 畫面上沒有面板時，外框直接使用設定面板的大小
+        if self.surface <= 0.0 {
+            self.morph = Spring::new(0.0, 0.3, 1.0);
+        }
+        self.morph.target = 0.0;
+        self.leaving = None;
         self.settings_open = true;
         self.save_failed = false;
         self.open_failed = false;
@@ -1105,8 +1185,15 @@ impl App {
 
     fn kick_panel(&mut self) {
         self.kick();
+        self.crossfade = false;
         if self.reduced {
             self.panel = if self.settings_open { 1.0 } else { 0.0 };
+            self.surface = if self.settings_open || self.update_panel.is_some() {
+                1.0
+            } else {
+                0.0
+            };
+            self.morph.settle();
         }
     }
 
@@ -1149,6 +1236,7 @@ impl App {
         };
         self.update_manual = manual;
         self.move_focus(Hit::Download, Hit::CheckUpdate);
+        self.move_focus(Hit::UpdateNow, Hit::CheckUpdate);
         true
     }
 
@@ -1169,7 +1257,16 @@ impl App {
             },
         };
         if matches!(self.update, UpdateState::Newer(_)) {
-            self.move_focus(Hit::CheckUpdate, Hit::Download);
+            self.move_focus(Hit::CheckUpdate, self.update_action());
+        }
+    }
+
+    /// 設定面板中檢查結果旁邊的按鈕。
+    fn update_action(&self) -> Hit {
+        match self.update {
+            UpdateState::Newer(_) if self.can_install.is_some() => Hit::UpdateNow,
+            UpdateState::Newer(_) => Hit::Download,
+            _ => Hit::CheckUpdate,
         }
     }
 
@@ -1191,7 +1288,208 @@ impl App {
         }
     }
 
+    // ---------- 更新面板 ----------
+
+    /// 歡迎頁的新版本在可以直接安裝時開啟設定面板。用鍵盤操作時焦點放在「更新」。
+    pub fn open_settings_for_update(&mut self) {
+        let keyboard = self.kfocus.is_some();
+        self.open_settings();
+        if keyboard && self.settings_open {
+            self.kfocus = Some(self.update_action());
+        }
+    }
+
+    /// 按下「更新」或「再試一次」。`scope` 是按下時重新檢查的結果，`None` 顯示安裝失敗。
+    /// 傳回要在背景執行的工作。
+    pub fn start_update(&mut self, scope: Option<Scope>) -> Option<Job> {
+        let version = match (&self.update_panel, &self.update) {
+            (Some(panel), _) if matches!(panel.state, State::Failed(_)) => panel.version.clone(),
+            (None, UpdateState::Newer(v)) if self.settings_open => Some(v.clone()),
+            _ => return None,
+        };
+        self.job_id += 1;
+        let mut panel = Panel::new(version.clone());
+        let job = match scope {
+            Some(scope) => {
+                let control = Arc::new(Control::default());
+                panel.job = Some((self.job_id, control.clone()));
+                Some(Job {
+                    id: self.job_id,
+                    control,
+                    version,
+                    scope,
+                })
+            }
+            None => {
+                panel.state = State::Failed(Failure::Install);
+                None
+            }
+        };
+        let from_settings = self.update_panel.is_none();
+        self.update_panel = Some(panel);
+        if from_settings {
+            self.settings_open = false;
+            self.panel = 0.0;
+            self.update_alpha = 0.0;
+            self.morph.target = 1.0;
+            self.crossfade = true;
+        }
+        self.hover = None;
+        self.pressed = None;
+        self.kfocus = self.kfocus.and_then(|_| self.first_update_button());
+        self.kick();
+        if self.reduced {
+            self.morph.settle();
+        }
+        job
+    }
+
+    /// 更新面板目前的主要按鈕，沒有時是第一個按鈕。
+    fn first_update_button(&self) -> Option<Hit> {
+        self.primary().or_else(|| {
+            let panel = self.update_panel.as_ref()?;
+            panel.layout(self.lang).first().map(|(h, _)| *h)
+        })
+    }
+
+    /// 開啟視窗時顯示更新程式傳回的結果，沒有淡入。
+    pub fn show_result(&mut self, outcome: Outcome) {
+        let mut panel = Panel::new(None);
+        panel.state = match Failure::from_outcome(outcome) {
+            Some(failure) => State::Failed(failure),
+            None => State::Done,
+        };
+        self.show_panel(panel);
+    }
+
+    /// 給截圖用：下載到 60% 的面板。不連線，也沒有背景工作。
+    #[cfg(update_test)]
+    pub fn show_downloading(&mut self) {
+        const TOTAL: u64 = 3 * 1024 * 1024;
+        let mut panel = Panel::new(None);
+        panel.progress(TOTAL * 6 / 10, TOTAL);
+        panel.bar.settle();
+        self.show_panel(panel);
+    }
+
+    fn show_panel(&mut self, panel: Panel) {
+        self.update_panel = Some(panel);
+        self.update_alpha = 1.0;
+        self.surface = 1.0;
+        self.morph = Spring::new(1.0, 0.3, 1.0);
+    }
+
+    /// 取消下載，回到設定面板。已經開始啟動更新程式時不處理。
+    pub fn cancel_update(&mut self, by_keyboard: bool) {
+        let Some(panel) = &self.update_panel else {
+            return;
+        };
+        if !matches!(panel.state, State::Preparing | State::Downloading) {
+            return;
+        }
+        if let Some((_, control)) = &panel.job
+            && !control.cancel()
+        {
+            return;
+        }
+        self.back_to_settings(by_keyboard);
+    }
+
+    /// 更新面板換成設定面板。更新面板的內容立即消失，設定面板的內容淡入。
+    fn back_to_settings(&mut self, by_keyboard: bool) {
+        let keyboard = by_keyboard || self.kfocus.is_some();
+        self.update_panel = None;
+        self.settings_open = true;
+        self.panel = 0.0;
+        self.save_failed = false;
+        self.open_failed = false;
+        self.hover = None;
+        self.pressed = None;
+        self.kfocus = keyboard.then(|| self.update_action());
+        self.morph.target = 0.0;
+        self.crossfade = true;
+        self.kick();
+        if self.reduced {
+            self.morph.settle();
+        }
+    }
+
+    /// 失敗和完成的面板按下「關閉」或「完成」，回到歡迎頁。
+    pub fn close_update(&mut self, by_keyboard: bool) {
+        let closable = self
+            .update_panel
+            .as_ref()
+            .is_some_and(|p| matches!(p.state, State::Failed(_) | State::Done));
+        if !closable {
+            return;
+        }
+        self.leaving = self.update_panel.take();
+        self.hover = None;
+        self.pressed = None;
+        self.kfocus = (by_keyboard || self.kfocus.is_some()).then_some(Hit::Settings);
+        self.kick_panel();
+        if self.surface <= 0.0 {
+            self.leaving = None;
+        }
+    }
+
+    /// 更新面板開著時的 Esc。面板沒有開啟時傳回 `false`。
+    pub fn escape_update(&mut self) -> bool {
+        let Some(panel) = &self.update_panel else {
+            return false;
+        };
+        match panel.state {
+            State::Preparing | State::Downloading => self.cancel_update(true),
+            State::Failed(_) | State::Done => self.close_update(true),
+            State::Starting => {}
+        }
+        true
+    }
+
+    /// 背景工作的事件。編號不同的事件忽略。傳回 `true` 時視窗要關閉。
+    pub fn update_event(&mut self, id: u64, event: Event) -> bool {
+        let Some(panel) = self.update_panel.as_mut() else {
+            return false;
+        };
+        if panel.job.as_ref().is_none_or(|(current, _)| *current != id) {
+            return false;
+        }
+        match event {
+            Event::Found(version) => {
+                panel.version = Some(version.clone());
+                self.update = UpdateState::Newer(version);
+            }
+            Event::Latest => {
+                self.update = UpdateState::Latest;
+                self.back_to_settings(false);
+            }
+            Event::Progress { done, total } => panel.progress(done, total),
+            Event::Starting => {
+                panel.starting();
+                self.hover = None;
+                self.pressed = None;
+                self.kfocus = None;
+            }
+            Event::Launched => return true,
+            Event::Failed(failure) => {
+                panel.state = State::Failed(failure);
+                panel.job = None;
+                self.hover = None;
+                self.pressed = None;
+                self.kfocus = self.kfocus.and_then(|_| self.first_update_button());
+            }
+        }
+        self.kick();
+        if self.reduced
+            && let Some(panel) = self.update_panel.as_mut()
+        {
+            panel.bar.settle();
+        }
+        false
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        // 更新面板開著時只有它的按鈕，點面板以外的地方沒有作用
         if self.page == Page::Empty && self.settings_open && !inside(&welcome::panel_rect(), x, y) {
             return Some(Hit::Backdrop);
         }
@@ -1271,6 +1569,8 @@ impl App {
         self.lift = Spring::new(0.0, 0.15, 1.0);
         self.settings_open = false;
         self.panel = 0.0;
+        self.surface = 0.0;
+        self.leaving = None;
         // 動畫還在播就換頁：直接停
         self.done_t = None;
         self.adv_t = None;
@@ -1662,15 +1962,41 @@ impl App {
                 moving = true;
             }
         }
+        let fade = if self.reduced && !self.crossfade {
+            1.0
+        } else {
+            dt / PANEL_FADE
+        };
+        let toward = |x: f32, open: bool| {
+            if open {
+                (x + fade).min(1.0)
+            } else {
+                (x - fade).max(0.0)
+            }
+        };
         let panel_target = if self.settings_open { 1.0 } else { 0.0 };
         if self.panel != panel_target {
-            let step = if self.reduced { 1.0 } else { dt / PANEL_FADE };
-            self.panel = if self.settings_open {
-                (self.panel + step).min(1.0)
-            } else {
-                (self.panel - step).max(0.0)
-            };
+            self.panel = toward(self.panel, self.settings_open);
             moving |= self.panel != panel_target;
+        }
+        let open = self.settings_open || self.update_panel.is_some();
+        let surface_target = if open { 1.0 } else { 0.0 };
+        if self.surface != surface_target {
+            self.surface = toward(self.surface, open);
+            moving |= self.surface != surface_target;
+        }
+        if self.surface <= 0.0 {
+            self.leaving = None;
+        }
+        if self.update_panel.is_some() && self.update_alpha < 1.0 {
+            self.update_alpha = (self.update_alpha + dt / PANEL_FADE).min(1.0);
+            moving |= self.update_alpha < 1.0;
+        }
+        moving |= self.morph.run(dt, 0.002, self.reduced);
+        if let Some(panel) = self.update_panel.as_mut() {
+            moving |= panel.bar.run(dt, 0.0005, self.reduced);
+            // 彈簧的數值誤差不能讓進度條超過實際進度
+            panel.bar.x = panel.bar.x.min(panel.bar.target);
         }
         if self.page == Page::Done
             && let Some(t) = self.done_t
@@ -1797,6 +2123,12 @@ impl App {
 
     /// 製作中按了關閉：不關，顯示提示。回傳要不要擋掉這次關閉。
     pub fn block_close(&mut self) -> bool {
+        // 下載中先取消再關閉。已經開始啟動更新程式時忽略關閉的要求。
+        if let Some((_, control)) = self.update_panel.as_ref().and_then(|p| p.job.as_ref())
+            && !control.cancel()
+        {
+            return true;
+        }
         if self.page != Page::Working {
             return false;
         }
@@ -1819,6 +2151,9 @@ impl App {
 
     /// 現在這一頁的主要按鈕（按 Enter 等於按它）。
     pub fn primary(&self) -> Option<Hit> {
+        if let Some(panel) = &self.update_panel {
+            return panel.primary();
+        }
         match self.page {
             Page::Empty if self.settings_open => Some(Hit::Done),
             Page::Empty => Some(Hit::PickFolder),
@@ -2000,12 +2335,41 @@ impl App {
                         kfocus: self.kfocus,
                         choice: self.lang_choice,
                         panel: self.panel,
+                        surface: self.surface,
+                        frame: lerp_rect(
+                            welcome::panel_rect(),
+                            update_panel::panel_rect(),
+                            self.morph.x,
+                        ),
+                        installable: self.can_install.is_some(),
                         save_failed: self.save_failed,
                         open_failed: self.open_failed,
-                        settings_open: self.settings_open,
+                        covered: self.settings_open || self.update_panel.is_some(),
                         update: &self.update,
                     }
                     .draw(g, fonts);
+                    let shown = match (&self.update_panel, &self.leaving) {
+                        (Some(panel), _) => Some((panel, self.update_alpha)),
+                        (None, Some(panel)) => Some((panel, self.surface)),
+                        (None, None) => None,
+                    };
+                    if let Some((panel, alpha)) = shown {
+                        update_panel::View {
+                            theme: t,
+                            lang: self.lang,
+                            panel,
+                            hover: self.hover,
+                            pressed: self.pressed,
+                            kfocus: self.kfocus,
+                        }
+                        .draw(
+                            &welcome::Pen {
+                                g,
+                                alpha: alpha.clamp(0.0, 1.0),
+                            },
+                            fonts,
+                        );
+                    }
                     // 面板裡的開關和填資料頁的開關使用同一份畫法
                     if self.panel > 0.0 {
                         self.draw_switch(
@@ -2752,6 +3116,8 @@ pub struct Gfx {
     pub icon_ver: Option<u64>,
     /// 歡迎頁的 Dew 圖示
     pub logo: Option<ID2D1Bitmap>,
+    /// 更新面板的 Dew 圖示
+    pub logo_small: Option<ID2D1Bitmap>,
     /// Windows 一般的應用程式圖示，清單的圖示還沒讀到時使用
     pub stock: Option<ID2D1Bitmap>,
     /// 清單各列的圖示，跟著 `App::recent_version` 重做
@@ -2761,6 +3127,8 @@ pub struct Gfx {
 
 pub struct Fonts {
     pub title: IDWriteTextFormat,
+    /// 更新面板的標題（靠左）
+    pub heading: IDWriteTextFormat,
     pub body: IDWriteTextFormat,
     pub button: IDWriteTextFormat,
     pub error: IDWriteTextFormat,
@@ -2827,6 +3195,7 @@ impl Fonts {
         )?;
         Ok(Self {
             title: one_line(20.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, Align::Center)?,
+            heading: one_line(16.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, Align::Leading)?,
             body: one_line(13.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center)?,
             button: centered(
                 13.0,
@@ -5241,5 +5610,298 @@ mod tests {
         app.close_settings(false);
         app.open_settings();
         assert!(!app.open_failed);
+    }
+
+    // ---------- 更新面板 ----------
+
+    /// 設定面板開著、查到新版本的 App。
+    fn settings_with_newer(installable: bool) -> App {
+        let mut app = welcome_app(2);
+        app.can_install = installable.then_some(Scope::CurrentUser);
+        app.update = UpdateState::Newer("9.8.7".into());
+        app.open_settings();
+        app
+    }
+
+    fn press(app: &mut App, hit: Hit) -> Option<Hit> {
+        let (x, y) = center(&hit_rect(&app.layout(), hit));
+        app.mouse_down(x, y);
+        app.mouse_up(x, y)
+    }
+
+    /// 按下「更新」，傳回背景工作。
+    fn start_job(app: &mut App) -> Job {
+        app.start_update(Some(Scope::CurrentUser)).unwrap()
+    }
+
+    fn state_of(app: &App) -> Option<State> {
+        app.update_panel.as_ref().map(|p| p.state)
+    }
+
+    fn settle(app: &mut App) {
+        let now = Instant::now();
+        for _ in 0..240 {
+            app.step_dt(1.0 / 60.0, now);
+        }
+    }
+
+    #[test]
+    fn 可以安裝時設定面板和歡迎頁的文字和按鈕() {
+        let mut app = settings_with_newer(true);
+        let hits: Vec<Hit> = app.layout().iter().map(|(h, _)| *h).collect();
+        assert_eq!(
+            hits,
+            [Hit::Language, Hit::AutoUpdate, Hit::UpdateNow, Hit::Done]
+        );
+        assert_eq!(
+            app.tab_stops(),
+            [Hit::Language, Hit::AutoUpdate, Hit::UpdateNow, Hit::Done].map(Stop::Btn)
+        );
+        assert_eq!(app.primary(), Some(Hit::Done));
+        assert_eq!(press(&mut app, Hit::UpdateNow), Some(Hit::UpdateNow));
+        assert_eq!(
+            welcome::shown_update_text(&app.update, Lang::ZhTw, true).as_deref(),
+            Some("可以更新至 9.8.7")
+        );
+
+        // 歡迎頁的新版本開啟設定面板，不開始下載。滑鼠操作不顯示焦點框
+        let mut app = welcome_app(0);
+        app.can_install = Some(Scope::CurrentUser);
+        app.update = UpdateState::Newer("9.8.7".into());
+        assert_eq!(press(&mut app, Hit::Download), Some(Hit::Download));
+        app.open_settings_for_update();
+        assert!(app.settings_open && app.update_panel.is_none());
+        assert_eq!(app.kfocus, None);
+        app.close_settings(false);
+        app.kfocus = Some(Hit::Download);
+        app.open_settings_for_update();
+        assert_eq!(app.kfocus, Some(Hit::UpdateNow));
+    }
+
+    #[test]
+    fn 不可以安裝時和原本相同() {
+        let app = settings_with_newer(false);
+        let hits: Vec<Hit> = app.layout().iter().map(|(h, _)| *h).collect();
+        assert_eq!(
+            hits,
+            [Hit::Language, Hit::AutoUpdate, Hit::Download, Hit::Done]
+        );
+        assert!(!app.enabled(Hit::UpdateNow));
+        assert_eq!(
+            welcome::shown_update_text(&app.update, Lang::ZhTw, false).as_deref(),
+            Some("可以下載 9.8.7")
+        );
+    }
+
+    #[test]
+    fn 檢查結果讓按鈕換成更新時焦點跟著移動() {
+        let mut app = welcome_app(0);
+        app.can_install = Some(Scope::CurrentUser);
+        app.open_settings();
+        app.kfocus = Some(Hit::CheckUpdate);
+        assert!(app.begin_update_check(true));
+        app.finish_update_check(newer("9.8.7"));
+        assert_eq!(app.kfocus, Some(Hit::UpdateNow));
+    }
+
+    #[test]
+    fn 按下更新換成更新面板() {
+        let mut app = settings_with_newer(true);
+        let job = start_job(&mut app);
+        assert_eq!(job.version.as_deref(), Some("9.8.7"));
+        assert!(!app.settings_open);
+        assert_eq!(app.panel, 0.0, "舊的內容立即消失");
+        assert_eq!(state_of(&app), Some(State::Preparing));
+        assert!(!app.accepts_input());
+        let hits: Vec<Hit> = app.layout().iter().map(|(h, _)| *h).collect();
+        assert_eq!(hits, [Hit::UpdateCancel]);
+        assert_eq!(app.tab_stops(), [Stop::Btn(Hit::UpdateCancel)]);
+        assert_eq!(app.primary(), None, "取消不是主要按鈕");
+        assert_eq!(app.hit(1.0, 1.0), None, "面板以外的地方沒有作用");
+        // 沒有開啟設定面板時不能開始
+        assert!(
+            welcome_app(0)
+                .start_update(Some(Scope::CurrentUser))
+                .is_none()
+        );
+        // 下載中不能重新開始
+        assert!(app.start_update(Some(Scope::CurrentUser)).is_none());
+        app.open_settings();
+        assert!(!app.settings_open);
+    }
+
+    #[test]
+    fn 取消回到設定面板() {
+        for keyboard in [false, true] {
+            let mut app = settings_with_newer(true);
+            settle(&mut app);
+            app.kfocus = keyboard.then_some(Hit::UpdateNow);
+            let job = start_job(&mut app);
+            assert_eq!(app.kfocus, keyboard.then_some(Hit::UpdateCancel));
+            settle(&mut app);
+            assert_eq!(app.morph.x, 1.0);
+            assert!(app.escape_update());
+            assert!(job.control.cancelled());
+            assert!(app.settings_open && app.update_panel.is_none());
+            assert_eq!(app.panel, 0.0);
+            assert_eq!(app.surface, 1.0, "背景和外框保留");
+            assert_eq!(app.kfocus, Some(Hit::UpdateNow));
+            settle(&mut app);
+            assert_eq!((app.panel, app.morph.x), (1.0, 0.0));
+            assert!(!app.animating());
+        }
+    }
+
+    #[test]
+    fn 外框的動畫可以反轉_減少動態時直接到位() {
+        let mut app = settings_with_newer(true);
+        settle(&mut app);
+        start_job(&mut app);
+        let now = Instant::now();
+        for _ in 0..4 {
+            app.step_dt(1.0 / 60.0, now);
+        }
+        let mid = app.morph.x;
+        assert!(mid > 0.0 && mid < 1.0);
+        app.cancel_update(false);
+        assert_eq!(app.morph.x, mid, "反轉時不跳動");
+        settle(&mut app);
+        assert_eq!(app.morph.x, 0.0);
+
+        app.read_reduced = || true;
+        start_job(&mut app);
+        assert_eq!(app.morph.x, 1.0);
+        // 減少動態時內容仍然淡入
+        assert_eq!(app.update_alpha, 0.0);
+        app.step_dt(PANEL_FADE / 3.0, now);
+        assert!(app.update_alpha > 0.0 && app.update_alpha < 1.0);
+        app.cancel_update(false);
+        assert_eq!(app.morph.x, 0.0);
+        app.step_dt(PANEL_FADE / 3.0, now);
+        assert!(app.panel > 0.0 && app.panel < 1.0);
+    }
+
+    #[test]
+    fn 編號不同的事件忽略() {
+        let mut app = settings_with_newer(true);
+        let old = start_job(&mut app);
+        app.cancel_update(false);
+        let job = start_job(&mut app);
+        assert_ne!(old.id, job.id);
+        for event in [
+            Event::Progress { done: 1, total: 2 },
+            Event::Starting,
+            Event::Launched,
+            Event::Latest,
+            Event::Found("1.0.0".into()),
+            Event::Failed(Failure::Network),
+        ] {
+            assert!(!app.update_event(old.id, event));
+        }
+        assert_eq!(state_of(&app), Some(State::Preparing));
+        assert_eq!(app.update, UpdateState::Newer("9.8.7".into()));
+    }
+
+    #[test]
+    fn 正在啟動時不能取消_也不能關閉() {
+        let mut app = settings_with_newer(true);
+        app.kfocus = Some(Hit::UpdateNow);
+        let job = start_job(&mut app);
+        app.update_event(job.id, Event::Progress { done: 0, total: 10 });
+        assert_eq!(state_of(&app), Some(State::Downloading));
+        // 背景工作已經進入「正在啟動」，事件還沒送到視窗
+        job.control.start_for_test();
+        app.cancel_update(true);
+        assert!(app.update_panel.is_some());
+        assert!(app.block_close());
+        app.update_event(job.id, Event::Starting);
+        assert_eq!(state_of(&app), Some(State::Starting));
+        assert!(app.layout().is_empty() && app.tab_stops().is_empty());
+        assert_eq!((app.primary(), app.kfocus), (None, None));
+        assert!(app.escape_update());
+        assert_eq!(state_of(&app), Some(State::Starting));
+        assert!(app.block_close());
+        assert!(app.update_event(job.id, Event::Launched));
+    }
+
+    #[test]
+    fn 下載中關閉視窗先取消() {
+        let mut app = settings_with_newer(true);
+        let job = start_job(&mut app);
+        assert!(!app.block_close());
+        assert!(job.control.cancelled());
+        assert!(!app.block_close());
+    }
+
+    #[test]
+    fn 失敗時的按鈕_enter_和_esc() {
+        let mut app = settings_with_newer(true);
+        app.kfocus = Some(Hit::UpdateNow);
+        let job = start_job(&mut app);
+        app.update_event(job.id, Event::Failed(Failure::Network));
+        assert_eq!(app.primary(), Some(Hit::UpdateRetry));
+        assert_eq!(app.kfocus, Some(Hit::UpdateRetry));
+        assert_eq!(
+            app.tab_stops(),
+            [Stop::Btn(Hit::UpdateClose), Stop::Btn(Hit::UpdateRetry)]
+        );
+        assert!(!app.block_close(), "失敗之後可以關閉視窗");
+
+        // 「再試一次」使用原本的版本
+        app.update = UpdateState::Idle;
+        let retry = start_job(&mut app);
+        assert_eq!(retry.version.as_deref(), Some("9.8.7"));
+        assert_eq!(state_of(&app), Some(State::Preparing));
+        app.update_event(retry.id, Event::Failed(Failure::Untrusted));
+        assert_eq!(app.primary(), Some(Hit::UpdateClose));
+        assert!(!app.enabled(Hit::UpdateRetry) && !app.enabled(Hit::UpdatePage));
+
+        assert!(app.escape_update());
+        assert!(app.update_panel.is_none() && !app.settings_open);
+        assert_eq!(app.kfocus, Some(Hit::Settings));
+        assert!(app.accepts_input());
+        settle(&mut app);
+        assert!(app.leaving.is_none() && app.surface == 0.0 && !app.animating());
+        assert!(!app.escape_update());
+    }
+
+    #[test]
+    fn 按下時無法安裝顯示安裝失敗() {
+        let mut app = settings_with_newer(true);
+        assert!(app.start_update(None).is_none());
+        assert_eq!(state_of(&app), Some(State::Failed(Failure::Install)));
+    }
+
+    #[test]
+    fn 查詢的結果是最新版本() {
+        let mut app = welcome_app(0);
+        app.can_install = Some(Scope::CurrentUser);
+        app.show_result(Outcome::Exit(11));
+        assert_eq!(state_of(&app), Some(State::Failed(Failure::InUse)));
+        // 更新結果的面板沒有版本，所以從查詢開始
+        let job = start_job(&mut app);
+        assert_eq!(job.version, None);
+        app.update_event(job.id, Event::Latest);
+        assert!(app.settings_open && app.update_panel.is_none());
+        assert_eq!(app.update, UpdateState::Latest);
+    }
+
+    #[test]
+    fn 開啟視窗時顯示更新結果_沒有淡入() {
+        for (outcome, state) in [
+            (Outcome::Exit(0), State::Done),
+            (Outcome::Declined, State::Failed(Failure::Permission)),
+        ] {
+            let mut app = welcome_app(0);
+            app.show_result(outcome);
+            assert_eq!(state_of(&app), Some(state));
+            assert_eq!(
+                (app.update_alpha, app.surface, app.morph.x),
+                (1.0, 1.0, 1.0)
+            );
+            assert!(!app.animating() && !app.accepts_input());
+            app.close_update(false);
+            assert!(app.update_panel.is_none());
+        }
     }
 }
