@@ -300,6 +300,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [175](m8/175-update-folder.md) | 更新資料夾和安裝範圍 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [176](m8/176-updater.md) | 更新程式和重新開啟 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 | [177](m8/177-update-panel.md) | 打包工具的更新畫面 | 是 | Sonnet | Opus 逐行審查 | 完成 |
+| [178](m8/178-installing-window.md) | 安裝更新時的小視窗 | 是 | Sonnet | Opus 逐行審查 | 完成 |
 
 ## 全部單子共用的規定
 

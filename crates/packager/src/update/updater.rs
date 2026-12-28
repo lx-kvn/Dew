@@ -15,7 +15,7 @@ use std::process::{Child, Command, Stdio};
 
 use windows::Win32::Foundation::{
     DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, ERROR_CANCELLED, GetHandleInformation, HANDLE,
-    HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation, WAIT_OBJECT_0, WIN32_ERROR,
+    HANDLE_FLAG_INHERIT, HANDLE_FLAGS, HWND, SetHandleInformation, WAIT_OBJECT_0, WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -291,8 +291,9 @@ struct Context {
     current: String,
 }
 
-/// 更新程式的主要流程。傳回結束代碼。
-pub fn run(args: &RunArgs) -> i32 {
+/// 更新程式的主要流程。傳回結束代碼。`owner` 是進度視窗的代碼，權限確認視窗會顯示在
+/// 它的前方。沒有視窗時是 `None`。
+pub fn run(args: &RunArgs, owner: Option<isize>) -> i32 {
     let Some((parent, lock)) = take_handles(args.parent, args.lock) else {
         return 2;
     };
@@ -302,7 +303,7 @@ pub fn run(args: &RunArgs) -> i32 {
         keys: verify::keys(),
         current: env!("CARGO_PKG_VERSION").into(),
     };
-    execute(&mut Windows, &context, args, parent, lock)
+    execute(&mut Windows { owner }, &context, args, parent, lock)
 }
 
 fn execute(
@@ -408,7 +409,9 @@ fn read_limited(file: &File, limit: u64) -> io::Result<Option<Vec<u8>>> {
     Ok((bytes.len() as u64 <= limit).then_some(bytes))
 }
 
-struct Windows;
+struct Windows {
+    owner: Option<isize>,
+}
 
 impl System for Windows {
     fn wait(&mut self, parent: &OwnedHandle) -> bool {
@@ -421,7 +424,7 @@ impl System for Windows {
         };
         match scope {
             Scope::CurrentUser => run_setup(setup, &["/quiet", scope.argument()], &directory),
-            Scope::AllUsers => run_elevated(setup, scope, &directory),
+            Scope::AllUsers => run_elevated(setup, scope, &directory, self.owner),
         }
     }
 
@@ -467,7 +470,7 @@ fn run_setup(setup: &Path, args: &[&str], directory: &Path) -> Outcome {
 }
 
 /// 要求系統管理員權限執行安裝檔。這個函式只在虛擬機測試。
-fn run_elevated(setup: &Path, scope: Scope, directory: &Path) -> Outcome {
+fn run_elevated(setup: &Path, scope: Scope, directory: &Path, owner: Option<isize>) -> Outcome {
     let wide = |text: &std::ffi::OsStr| -> Vec<u16> { text.encode_wide().chain([0]).collect() };
     let file = wide(setup.as_os_str());
     let parameters = wide(format!("/quiet {}", scope.argument()).as_ref());
@@ -475,6 +478,7 @@ fn run_elevated(setup: &Path, scope: Scope, directory: &Path) -> Outcome {
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd: HWND(owner.unwrap_or(0) as *mut _),
         lpVerb: w!("runas"),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(parameters.as_ptr()),

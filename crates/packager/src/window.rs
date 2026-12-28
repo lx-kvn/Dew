@@ -658,52 +658,75 @@ fn first_dropped(drop: HDROP) -> Option<PathBuf> {
 
 // ---------- 畫 ----------
 
+/// 建立跟視窗大小和 DPI 綁在一起的畫圖資源。圖片之後需要時才建立。
+pub(crate) fn make_gfx(
+    d2d: &ID2D1Factory,
+    hwnd: HWND,
+    dpi: f32,
+    round: &ID2D1StrokeStyle,
+) -> Result<Gfx> {
+    let mut rc = RECT::default();
+    // SAFETY: hwnd 是本程式建立、還活著的視窗
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut rc);
+    }
+    let props = D2D1_RENDER_TARGET_PROPERTIES {
+        // 用 CPU 畫（ADR-0005）
+        r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        ..Default::default()
+    };
+    let hprops = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+        hwnd,
+        pixelSize: D2D_SIZE_U {
+            width: rc.right as u32,
+            height: rc.bottom as u32,
+        },
+        presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+    };
+    // SAFETY: 一般 COM 呼叫
+    unsafe {
+        d2d.CreateHwndRenderTarget(&props, &hprops).and_then(|rt| {
+            // 之後畫的座標都是 DIP，由 Direct2D 縮放
+            rt.SetDpi(dpi, dpi);
+            let rt2: ID2D1RenderTarget = rt.cast()?;
+            let brush = rt2.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
+            Ok(Gfx {
+                rt,
+                brush,
+                round: round.clone(),
+                icon: None,
+                icon_ver: None,
+                logo: None,
+                logo_small: None,
+                stock: None,
+                recent: Vec::new(),
+                recent_ver: None,
+            })
+        })
+    }
+}
+
+/// 完成頁的勾使用的線：兩端和轉角都是圓的。
+pub(crate) fn make_round(d2d: &ID2D1Factory) -> Result<ID2D1StrokeStyle> {
+    // SAFETY: 一般 COM 呼叫
+    unsafe {
+        d2d.CreateStrokeStyle(
+            &D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                ..Default::default()
+            },
+            None,
+        )
+    }
+}
+
 fn render(hwnd: HWND) {
     let dpi = with_app(|a| a.dpi).unwrap_or(96.0);
     with_res(|r| {
         if r.gfx.is_none() {
-            let mut rc = RECT::default();
-            // SAFETY: hwnd 是本程式建立、還活著的視窗
-            unsafe {
-                let _ = GetClientRect(hwnd, &mut rc);
-            }
-            let props = D2D1_RENDER_TARGET_PROPERTIES {
-                // 用 CPU 畫（ADR-0005）
-                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                ..Default::default()
-            };
-            let hprops = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                hwnd,
-                pixelSize: D2D_SIZE_U {
-                    width: rc.right as u32,
-                    height: rc.bottom as u32,
-                },
-                presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-            };
-            // SAFETY: 一般 COM 呼叫
-            let made = unsafe {
-                r.d2d
-                    .CreateHwndRenderTarget(&props, &hprops)
-                    .and_then(|rt| {
-                        // 之後畫的座標都是 DIP，由 Direct2D 縮放
-                        rt.SetDpi(dpi, dpi);
-                        let rt2: ID2D1RenderTarget = rt.cast()?;
-                        let brush = rt2.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
-                        Ok(Gfx {
-                            rt,
-                            brush,
-                            round: r.round.clone(),
-                            icon: None,
-                            icon_ver: None,
-                            logo: None,
-                            logo_small: None,
-                            stock: None,
-                            recent: Vec::new(),
-                            recent_ver: None,
-                        })
-                    })
-            };
-            match made {
+            match make_gfx(&r.d2d, hwnd, dpi, &r.round) {
                 Ok(g) => r.gfx = Some(g),
                 Err(_) => return,
             }
@@ -803,7 +826,7 @@ fn invalidate(hwnd: HWND) {
 }
 
 /// 標題列跟著深淺色。
-fn set_dark_titlebar(hwnd: HWND, dark: bool) {
+pub(crate) fn set_dark_titlebar(hwnd: HWND, dark: bool) {
     let v = BOOL(dark as i32);
     // SAFETY: hwnd 是本程式的視窗，參數大小正確
     unsafe {
@@ -1756,16 +1779,7 @@ fn run_inner(
         let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let fonts = Fonts::new(&dw, lang)?;
-        // 完成頁的勾：兩端和轉角都圓的線
-        let round = d2d.CreateStrokeStyle(
-            &D2D1_STROKE_STYLE_PROPERTIES {
-                startCap: D2D1_CAP_STYLE_ROUND,
-                endCap: D2D1_CAP_STYLE_ROUND,
-                lineJoin: D2D1_LINE_JOIN_ROUND,
-                ..Default::default()
-            },
-            None,
-        )?;
+        let round = make_round(&d2d)?;
         let dark = forced_dark.unwrap_or_else(system_dark);
 
         let instance = GetModuleHandleW(None)?;

@@ -21,7 +21,7 @@ use ui::product::PRODUCT_NAME;
 pub use flow::{Control, Event, Failure, Remedy, start};
 use folder::{Cleaned, FolderError, Place};
 pub use installed::Scope;
-pub use updater::{Outcome, RunCommand, UPDATE_RESULT, run, run_command};
+pub use updater::{Outcome, RunArgs, RunCommand, UPDATE_RESULT, run, run_command};
 
 const CLEAN_INTERVAL: Duration = Duration::from_millis(200);
 const CLEAN_LIMIT: Duration = Duration::from_secs(10);

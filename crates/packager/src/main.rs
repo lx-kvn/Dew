@@ -3,7 +3,7 @@
 
 //! 打包工具 `Dew.exe`：把一個程式的資料夾打包成安裝檔的畫面。
 //!
-//! 檔案拆法：`window` 是視窗和訊息迴圈，`form` 是填資料頁的欄位和規則，`view` 是狀態、版面和畫畫，`welcome` 是歡迎頁和設定面板的版面和畫畫，`update_panel` 是更新面板的版面和畫畫，`make` 是背景製作和存設定檔，`settings` 是打包工具自己的設定，`dialog` 是系統的檔案對話框。
+//! 檔案拆法：`window` 是視窗和訊息迴圈，`form` 是填資料頁的欄位和規則，`view` 是狀態、版面和畫畫，`welcome` 是歡迎頁和設定面板的版面和畫畫，`update_panel` 是更新面板的版面和畫畫，`update_window` 是安裝更新時的小視窗，`make` 是背景製作和存設定檔，`settings` 是打包工具自己的設定，`dialog` 是系統的檔案對話框。
 
 mod dialog;
 mod form;
@@ -12,6 +12,7 @@ mod settings;
 mod texts;
 mod update;
 mod update_panel;
+mod update_window;
 mod view;
 mod welcome;
 mod window;
@@ -40,12 +41,12 @@ fn main() {
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     match update::run_command(&raw) {
         update::RunCommand::Absent => {}
-        update::RunCommand::Valid(args) => std::process::exit(update::run(&args)),
+        update::RunCommand::Valid(args) => std::process::exit(update_window::run(&args)),
         update::RunCommand::Invalid => std::process::exit(2),
     }
     let mut update_result = None;
     #[cfg(update_test)]
-    let mut update_view = false;
+    let mut update_view = None;
     let mut dark = None;
     let mut open = None;
     let mut out = None;
@@ -74,15 +75,22 @@ fn main() {
                         .map(std::path::PathBuf::from),
                 )
             }
-            // 給截圖用、不公開、只在測試更新的版本中存在：顯示下載中的更新面板，不連線
+            // 給截圖用、不公開、只在測試更新的版本中存在。`downloading` 顯示下載中的
+            // 更新面板，`installing` 顯示安裝更新的小視窗。兩者都不連線
             #[cfg(update_test)]
-            "--update-view" => update_view = args.next().as_deref() == Some("downloading"),
+            "--update-view" => update_view = args.next(),
             // 更新程式重新開啟 Dew 時傳入結果
             update::UPDATE_RESULT => {
                 update_result = args.next().and_then(|v| update::Outcome::from_arg(&v));
             }
             _ => {}
         }
+    }
+    // 只顯示視窗，不清除更新資料夾，也不讀取設定檔
+    #[cfg(update_test)]
+    if update_view.as_deref() == Some("installing") {
+        let lang = lang.unwrap_or_else(|| LangChoice::default().lang());
+        std::process::exit(update_window::preview(dark, lang));
     }
     // 測試和手測指定設定檔時，不可以接觸使用者的資料
     if settings.is_none() {
@@ -99,7 +107,9 @@ fn main() {
     let lang = choice.lang();
     let start = update_result.map(update_panel::Start::Result);
     #[cfg(update_test)]
-    let start = start.or(update_view.then_some(update_panel::Start::Downloading));
+    let start = start
+        .or((update_view.as_deref() == Some("downloading"))
+            .then_some(update_panel::Start::Downloading));
     if let Err(e) = window::run(dark, open, out, choice, store, update_json, start) {
         // 沒有主控台可以印，只能跳訊息框
         window::fatal(&format!(

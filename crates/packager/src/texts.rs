@@ -157,6 +157,18 @@ ui::texts! {
         en: "Dew Has Been Updated",
         ja: "Dew をアップデートしました",
     }
+    INSTALLING_TITLE {
+        tw: "正在安裝更新",
+        cn: "正在安装更新",
+        en: "Installing Update",
+        ja: "アップデートをインストール中",
+    }
+    INSTALLING_BODY {
+        tw: "完成後會重新開啟 Dew。",
+        cn: "完成后会重新打开 Dew。",
+        en: "Dew will reopen when it’s finished.",
+        ja: "完了後に Dew が再び開きます。",
+    }
     UPDATE_FAIL_TITLE {
         tw: "無法更新 Dew",
         cn: "无法更新 Dew",
