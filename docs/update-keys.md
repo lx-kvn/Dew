@@ -77,4 +77,4 @@ pwsh -File scripts/update-key.ps1 check -Public 備用金鑰的公鑰 -Clipboard
 
 | 日期 | 結果 |
 |---|---|
-| 尚未產生正式的金鑰 | |
+| 2026-12-28 | 使用者產生兩把正式的金鑰，並確認四份備份都可以使用 |

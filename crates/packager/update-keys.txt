@@ -4,3 +4,5 @@
 # 編號是 64 個位元組的公鑰計算 SHA-256 之後，前 8 個位元組的小寫十六進位，共 16 個字元。
 # 公鑰和簽章的格式見 docs/adr/0021-install-updates.md 第 2、3 節。
 # 私鑰的每一份備份都要實際解鎖、簽署測試資料並以公鑰驗證，全部確認之後才能把公鑰加入這個檔案。
+main d5d1869b307ff5ee igaQY/X5vGLjQlSLJEKCiighix/AtNxmubP842mV24wpWvRzMCFv7djp4uMyCTlGCa7TUrtAWI/rzWbUpDBdEA==
+backup f377355ab4301525 BHIsMMzwAi5b5CQABOWOFFB/IrYj7YRzYW0KzNHmUGegrysEYXmOp95EyveA0Abinj5imr1j1Aj9JhVnyQ3kRA==
