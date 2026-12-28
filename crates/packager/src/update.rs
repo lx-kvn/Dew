@@ -2,21 +2,25 @@
 
 // 更新下載流程還沒接上，等後續的任務單呼叫之後會移除這個允許設定。
 #[allow(dead_code)]
+mod download;
+mod http;
+// 更新下載流程還沒接上，等後續的任務單呼叫之後會移除這個允許設定。
+#[allow(dead_code)]
 mod verify;
 
-use std::ffi::c_void;
 use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use payload::version::{VersionOrder, compare};
 use serde_json::Value;
+#[cfg(test)]
 use ui::product::PRODUCT_NAME;
-use windows::Win32::Networking::WinHttp::*;
-use windows::core::{Error, HSTRING, PCWSTR, w};
 
+#[cfg(not(update_test))]
 const HOST: &str = "api.github.com";
+#[cfg(not(update_test))]
 const PORT: u16 = 443;
 const PATH: &str = "/repos/lx-kvn/Dew/releases?per_page=30";
 const MAX_BODY: usize = 1024 * 1024;
@@ -59,11 +63,21 @@ struct Target {
 
 impl Target {
     fn github() -> Self {
+        #[cfg(update_test)]
+        let (host, port, tls) = (
+            "127.0.0.1".into(),
+            env!("DEW_UPDATE_TEST_PORT_VALUE")
+                .parse::<u16>()
+                .unwrap_or(0),
+            false,
+        );
+        #[cfg(not(update_test))]
+        let (host, port, tls) = (HOST.into(), PORT, true);
         Self {
-            host: HOST.into(),
-            port: PORT,
+            host,
+            port,
             path: PATH.into(),
-            tls: true,
+            tls,
             step: STEP,
             total: TOTAL,
         }
@@ -94,114 +108,52 @@ fn query(target: &Target, current: &str) -> Result<Checked, CheckError> {
     pick(&body, current)
 }
 
-/// 離開範圍時關閉 WinHTTP 的 handle。
-struct Handle(*mut c_void);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: handle 由 WinHTTP 傳回，而且只在這裡關閉一次。
-            let _ = unsafe { WinHttpCloseHandle(self.0) };
-        }
-    }
-}
-
-fn handle(p: *mut c_void) -> Result<Handle, CheckError> {
-    if p.is_null() {
-        Err(win_error())
-    } else {
-        Ok(Handle(p))
-    }
-}
-
-/// 取得執行緒上最後一個 Windows 錯誤的代碼。
-fn win_error() -> CheckError {
-    CheckError::Network((Error::from_thread().code().0 & 0xffff) as u32)
-}
-
 /// 送出要求並讀取回應內容。狀態不是 200 時不讀取內容。
 fn fetch(target: &Target) -> Result<Vec<u8>, CheckError> {
-    let start = Instant::now();
-    let agent = format!("{PRODUCT_NAME}/{}", env!("CARGO_PKG_VERSION"));
-    let step = target.step.as_millis().min(i32::MAX as u128) as i32;
-    // 所有指標參數都指向這個函式內的區域變數。
-    // SAFETY: 字串在每一次呼叫期間都有效，handle 由 Handle 管理。
-    unsafe {
-        let session = handle(WinHttpOpen(
-            &HSTRING::from(&agent),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        ))?;
-        WinHttpSetTimeouts(session.0, step, step, step, step).map_err(|_| win_error())?;
-        let conn = handle(WinHttpConnect(
-            session.0,
-            &HSTRING::from(&target.host),
-            target.port,
-            0,
-        ))?;
-        let req = handle(WinHttpOpenRequest(
-            conn.0,
-            w!("GET"),
-            &HSTRING::from(&target.path),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            if target.tls {
-                WINHTTP_FLAG_SECURE
-            } else {
-                WINHTTP_OPEN_REQUEST_FLAGS(0)
-            },
-        ))?;
-        // 不跟隨轉址，也不傳送 cookie 和帳號。
-        let off =
-            (WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION)
-                .to_le_bytes();
-        WinHttpSetOption(Some(req.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off))
-            .map_err(|_| win_error())?;
-        let head: Vec<u16> = "Accept: application/vnd.github+json\r\n"
-            .encode_utf16()
-            .collect();
-        WinHttpSendRequest(req.0, Some(&head), None, 0, 0, 0).map_err(|_| win_error())?;
-        WinHttpReceiveResponse(req.0, std::ptr::null_mut()).map_err(|_| win_error())?;
-        let (mut status, mut len) = (0u32, 4u32);
-        WinHttpQueryHeaders(
-            req.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some((&raw mut status).cast()),
-            &mut len,
-            std::ptr::null_mut(),
-        )
-        .map_err(|_| win_error())?;
-        if status != 200 {
-            return Err(CheckError::Status(status));
+    let host = http::Host {
+        name: target.host.clone(),
+        port: target.port,
+        tls: target.tls,
+    };
+    let limits = http::Limits {
+        step: target.step,
+        total: target.total,
+    };
+    let mut status = None;
+    let mut too_large = false;
+    let mut body = Vec::new();
+    let result = http::get(
+        &host,
+        &target.path,
+        Some("application/vnd.github+json"),
+        limits,
+        &mut |head| {
+            status = Some(head.status);
+            head.status == 200
+        },
+        &mut |chunk| {
+            if body.len().saturating_add(chunk.len()) > MAX_BODY {
+                too_large = true;
+                return false;
+            }
+            body.extend_from_slice(chunk);
+            true
+        },
+    );
+    match result {
+        Ok(()) => {
+            let Some(status) = status else {
+                return Err(CheckError::Network(0));
+            };
+            if status != 200 {
+                return Err(CheckError::Status(status));
+            }
+            Ok(body)
         }
-        let mut body = Vec::new();
-        let mut buf = vec![0u8; 16 * 1024];
-        loop {
-            if start.elapsed() > target.total {
-                return Err(CheckError::TimedOut);
-            }
-            // 直接呼叫 `WinHttpReadData` 會等到緩衝區填滿。先查詢可以讀取的大小，
-            // 有資料時立即讀取，才能檢查整體的時間。
-            let mut n = 0u32;
-            WinHttpQueryDataAvailable(req.0, &mut n).map_err(|_| win_error())?;
-            let want = n.min(buf.len() as u32);
-            if want > 0 {
-                WinHttpReadData(req.0, buf.as_mut_ptr().cast(), want, &mut n)
-                    .map_err(|_| win_error())?;
-            }
-            if n == 0 {
-                break;
-            }
-            body.extend_from_slice(&buf[..n as usize]);
-            if body.len() > MAX_BODY {
-                return Err(CheckError::TooLarge);
-            }
-        }
-        Ok(body)
+        Err(http::HttpError::Network(code)) => Err(CheckError::Network(code)),
+        Err(http::HttpError::TimedOut) => Err(CheckError::TimedOut),
+        Err(http::HttpError::Stopped) if too_large => Err(CheckError::TooLarge),
+        Err(http::HttpError::Stopped) => Err(CheckError::Network(0)),
     }
 }
 

@@ -296,7 +296,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 |---|---|---|---|---|---|
 | [172](m8/172-update-key-scripts.md) | 產生金鑰、確認備份和簽署更新的指令碼 | 否 | DeepSeek | Opus 逐行審查 | 完成 |
 | [173](m8/173-update-verify.md) | 驗證更新的簽章和內容 | 否 | DeepSeek | Opus 逐行審查 | 完成 |
-| [174](m8/174-update-download.md) | 下載更新 | 否 | DeepSeek | Opus 逐行審查 | 進行中 |
+| [174](m8/174-update-download.md) | 下載更新 | 否 | DeepSeek、Sonnet | Opus 逐行審查 | 完成 |
 
 ## 全部單子共用的規定
 

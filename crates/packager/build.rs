@@ -8,6 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 
 const KEYS_VAR: &str = "DEW_UPDATE_TEST_KEYS";
+const PORT_VAR: &str = "DEW_UPDATE_TEST_PORT";
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const RT_VERSION: u16 = 16;
@@ -17,6 +18,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
     println!("cargo:rerun-if-env-changed={KEYS_VAR}");
+    println!("cargo:rerun-if-env-changed={PORT_VAR}");
     println!("cargo:rustc-check-cfg=cfg(update_test)");
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("沒有 OUT_DIR"));
@@ -25,12 +27,32 @@ fn main() {
         Err(VarError::NotPresent) => String::new(),
         Err(e) => panic!("無法讀取環境變數 {KEYS_VAR}：{e}"),
     };
+    let test_port = match env::var(PORT_VAR) {
+        Ok(v) => v,
+        Err(VarError::NotPresent) => String::new(),
+        Err(e) => panic!("無法讀取環境變數 {PORT_VAR}：{e}"),
+    };
+    match (test_path.is_empty(), test_port.is_empty()) {
+        (true, false) => panic!("設定了 {PORT_VAR}，但是缺少 {KEYS_VAR}"),
+        (false, true) => panic!("設定了 {KEYS_VAR}，但是缺少 {PORT_VAR}"),
+        _ => {}
+    }
     let keys_path = if test_path.is_empty() {
         println!("cargo:rerun-if-changed=update-keys.txt");
         "update-keys.txt".to_string()
     } else {
+        if test_port.is_empty() || !test_port.bytes().all(|b| b.is_ascii_digit()) {
+            panic!("{PORT_VAR} 要是 1 到 65535 的十進位整數：{test_port:?}");
+        }
+        let port: u16 = test_port
+            .parse()
+            .unwrap_or_else(|_| panic!("{PORT_VAR} 要是 1 到 65535 的十進位整數：{test_port:?}"));
+        if port == 0 {
+            panic!("{PORT_VAR} 要是 1 到 65535 的十進位整數：{test_port:?}");
+        }
         println!("cargo:rerun-if-changed={test_path}");
         println!("cargo:rustc-cfg=update_test");
+        println!("cargo:rustc-env=DEW_UPDATE_TEST_PORT_VALUE={port}");
         test_path
     };
     let keys = fs::read(&keys_path).unwrap_or_else(|e| panic!("讀不到公鑰清單 {keys_path}：{e}"));

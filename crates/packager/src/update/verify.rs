@@ -107,7 +107,7 @@ pub fn setup(update: &Update, file: &mut File) -> Result<(), VerifyError> {
 }
 
 /// 讀取公鑰清單。任何一行不符合時傳回 `None`。
-fn parse_keys(text: &str) -> Option<Vec<PublicKey>> {
+pub(super) fn parse_keys(text: &str) -> Option<Vec<PublicKey>> {
     let mut keys = Vec::new();
     let (mut has_main, mut has_backup) = (false, false);
     for raw in text.lines() {
