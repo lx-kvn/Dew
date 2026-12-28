@@ -29,7 +29,7 @@
 |---|---|---|---|
 | 1 | 在 Dew 中安裝更新（[Issue 6](https://github.com/lx-kvn/Dew/issues/6)） | ADR-0021 | 簽章、下載、更新程式和發布流程 |
 | 2 | 檔案關聯（[Issue 3](https://github.com/lx-kvn/Dew/issues/3)） | ADR-0022 | 登錄表、日誌、升級和打包工具的欄位，屬於危險區 |
-| 3 | 解除安裝後移除修改過的檔案（[Issue 13](https://github.com/lx-kvn/Dew/issues/13)） | ADR-0024 | 完成畫面的按鈕和寫檔程式，屬於危險區 |
+| 3 | 解除安裝後移除修改過的檔案（[Issue 13](https://github.com/lx-kvn/Dew/issues/13)） | ADR-0024 | 2026-12-29 確認資源回收筒的行為（實驗 23）。接著製作核心和完成畫面的按鈕，屬於危險區 |
 | 4 | 自訂背景和視窗比例（[Issue 7](https://github.com/lx-kvn/Dew/issues/7)） | ADR-0023 | 雛形、排版、負載和打包工具的預覽 |
 
 更新功能排在最前面，因為它的未知情況最多，而且需要使用者準備金鑰。背景排在最後面，因為其他功能也會修改完成畫面，排版應該在內容確定之後調整。
