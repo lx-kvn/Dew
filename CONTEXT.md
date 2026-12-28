@@ -1,7 +1,7 @@
 # 領域詞彙表
 
 > 專案名稱是 **Dew**。
-> 隨著討論持續更新。決策紀錄放在 `docs/adr/`，路線圖在 `docs/roadmap.md`。
+> 隨著討論持續更新。決策紀錄放在 `docs/adr/`，路線圖在 `docs/roadmap.md`，已完成的里程碑在 `docs/milestones/`。
 
 ## 產品的兩半
 

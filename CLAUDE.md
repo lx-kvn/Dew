@@ -18,7 +18,8 @@
 |---|---|
 | `CONTEXT.md` | 領域詞彙表，用詞以這份為準 |
 | `docs/adr/` | 已定案（或提議中）的設計決策 |
-| `docs/roadmap.md` | 里程碑、內部的技術待辦、還沒決定的事 |
+| `docs/roadmap.md` | 進行中的里程碑、考慮中的功能、內部的技術待辦、還沒決定的事。做完的項目要刪除，不加刪除線 |
+| `docs/milestones/` | 已完成里程碑的紀錄，每個里程碑一份 |
 | [GitHub Issues](https://github.com/lx-kvn/Dew/issues) | 考慮中和進行中的功能，見下面「功能規劃」 |
 | `docs/tasks/` | 任務單（見下面「模型分工」），照里程碑分資料夾：`m1/`、`m2/`…；總表 `README.md` 放在外面 |
 | `.claude/skills/` | 只有特定工作才需要的規則，Claude Code 和 OpenCode 共用 |
