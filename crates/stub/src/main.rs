@@ -1766,7 +1766,13 @@ fn left_over(report: &Report, install_dir: &Path) -> Vec<Item> {
             Op::RegCreateKey { .. }
             | Op::RegSetValue { .. }
             | Op::AddPathEntry { .. }
-            | Op::RemovePathEntry { .. } => Item::Registry,
+            | Op::RemovePathEntry { .. }
+            | Op::AddFileType { .. }
+            | Op::RemoveFileType { .. }
+            | Op::AddAppCommand { .. }
+            | Op::RemoveAppCommand { .. }
+            | Op::AddSupportedType { .. }
+            | Op::RemoveSupportedType { .. } => Item::Registry,
         };
         if !left.contains(&entry) {
             left.push(entry);

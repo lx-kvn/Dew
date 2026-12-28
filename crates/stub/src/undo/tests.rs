@@ -1313,3 +1313,89 @@ fn 上層是_junction_就停止_目標沒有改變() {
         assert!(target.join("P2").is_dir());
     }
 }
+
+// ---- 檔案關聯（ADR-0022） ----
+
+#[test]
+fn 檔案關聯的副檔名不正確時_還原之前就拒絕() {
+    let s = Setup::new();
+    // `.exe` 的機碼放一個別人的內容，確認沒有被修改。
+    let classes = s.t.env.classes_key.clone();
+    assert!(classes.starts_with(&s.t.reg_root));
+    let list = format!(r"{classes}\.exe\OpenWithProgids");
+    let prog_id = s.roots.prog_id("exe");
+    registry::create_key(RegRoot::Hkcu, &list).unwrap();
+    set_raw(&list, &prog_id, REG_SZ.0, &sz("x"));
+    let before = registry::read_value(RegRoot::Hkcu, &list, &prog_id).unwrap();
+
+    for ext in ["exe", r"a\b"] {
+        for mode in [Mode::Rollback, Mode::Uninstall] {
+            let run = Run {
+                id: RUN_ID.into(),
+                begin: RunBegin {
+                    scope: RunScope::User,
+                    app_id: APP.into(),
+                    app_version: "1.0".into(),
+                    install_dir: s.dir.clone(),
+                    install_dir_created: true,
+                    parents_created: 0,
+                },
+                ops: vec![
+                    Op::AddFileType {
+                        ext: ext.into(),
+                        name: "n".into(),
+                        exe: s.dir.join("a.exe"),
+                        created_ext: true,
+                        created_list: true,
+                    },
+                    Op::AddSupportedType {
+                        ext: ext.into(),
+                        exe: s.dir.join("a.exe"),
+                    },
+                ],
+                committed: true,
+                aborted: false,
+            };
+            let report = undo(&[run], mode, &s.roots);
+            for item in &report.items {
+                assert!(matches!(item.outcome, Outcome::Refused(_)), "{item:?}");
+            }
+        }
+    }
+    assert_eq!(
+        registry::read_value(RegRoot::Hkcu, &list, &prog_id).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn 移除類的檔案關聯項目_解除安裝時跳過() {
+    let s = Setup::new();
+    let exe = s.dir.join("a.exe");
+    let mut w = s.begin();
+    w.record(&[
+        Op::RemoveFileType {
+            ext: "foo".into(),
+            name: "n".into(),
+            exe: exe.clone(),
+            listed: true,
+        },
+        Op::RemoveAppCommand { exe: exe.clone() },
+        Op::RemoveSupportedType {
+            ext: "foo".into(),
+            exe,
+        },
+    ])
+    .unwrap();
+    w.commit().unwrap();
+    let report = undo(&s.runs(), Mode::Uninstall, &s.roots);
+    assert_eq!(report.items.len(), 3);
+    for item in &report.items {
+        assert!(
+            matches!(item.outcome, Outcome::Skipped(Why::NotFound)),
+            "{item:?}"
+        );
+    }
+    let classes = &s.t.env.classes_key;
+    assert!(!registry::key_exists(RegRoot::Hkcu, classes).unwrap());
+}

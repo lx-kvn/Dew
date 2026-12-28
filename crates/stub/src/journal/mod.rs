@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::ops::files::path_key;
+
 pub use read::{JournalError, Run, read};
 pub use write::{JournalWriter, write_abort};
 
@@ -121,11 +123,36 @@ pub enum Op {
     CreateDesktopShortcut { name: String, target: PathBuf },
     /// 從桌面移除由舊版建立的捷徑。`target` 用來在回滾時重新建立。
     RemoveDesktopShortcut { name: String, target: PathBuf },
+    /// 登錄 ProgID，並加入副檔名的 `OpenWithProgids`（ADR-0022）。`created_ext` 表示寫入之前
+    /// `.ext` 機碼不存在，`created_list` 表示 `OpenWithProgids` 機碼不存在。
+    /// 登錄表的位置由 `Env` 決定，日誌不記錄。
+    AddFileType {
+        ext: String,
+        name: String,
+        exe: PathBuf,
+        created_ext: bool,
+        created_list: bool,
+    },
+    /// 移除由舊版登錄的檔案類型。`listed` 表示移除之前 `OpenWithProgids` 有這個值。
+    RemoveFileType {
+        ext: String,
+        name: String,
+        exe: PathBuf,
+        listed: bool,
+    },
+    /// 在 App 的機碼寫入開啟的命令。
+    AddAppCommand { exe: PathBuf },
+    /// 移除由舊版寫入的開啟命令。
+    RemoveAppCommand { exe: PathBuf },
+    /// 在 App 的機碼的 `SupportedTypes` 加入副檔名。
+    AddSupportedType { ext: String, exe: PathBuf },
+    /// 移除由舊版加入的 `SupportedTypes` 副檔名。
+    RemoveSupportedType { ext: String, exe: PathBuf },
 }
 
 impl Op {
     /// 所有種類在日誌裡的 `op` 名稱，順序與列舉的宣告順序相同。讀日誌時用來判斷一行是不是動作。
-    pub const NAMES: [&'static str; 11] = [
+    pub const NAMES: [&'static str; 17] = [
         "create_dir",
         "create_file",
         "reg_create_key",
@@ -137,6 +164,12 @@ impl Op {
         "remove_path_entry",
         "create_desktop_shortcut",
         "remove_desktop_shortcut",
+        "add_file_type",
+        "remove_file_type",
+        "add_app_command",
+        "remove_app_command",
+        "add_supported_type",
+        "remove_supported_type",
     ];
 
     /// 這一項之後，日誌認為這個檔案路徑上應該是什麼內容。
@@ -146,6 +179,7 @@ impl Op {
     /// - `create_dir`、`create_shortcut`、`reg_create_key`、`reg_set_value`、`add_path_entry`、
     ///   `remove_path_entry`、`create_desktop_shortcut`、`remove_desktop_shortcut`：`None`。
     ///   捷徑沒有記錄大小和 CRC32，所以不算。
+    /// - 檔案關聯的六種項目只修改登錄表：`None`。
     pub fn file_content(&self) -> Option<(&Path, Option<(u64, u32)>)> {
         match self {
             Op::CreateFile { path, size, crc32 }
@@ -160,7 +194,13 @@ impl Op {
             | Op::AddPathEntry { .. }
             | Op::RemovePathEntry { .. }
             | Op::CreateDesktopShortcut { .. }
-            | Op::RemoveDesktopShortcut { .. } => None,
+            | Op::RemoveDesktopShortcut { .. }
+            | Op::AddFileType { .. }
+            | Op::RemoveFileType { .. }
+            | Op::AddAppCommand { .. }
+            | Op::RemoveAppCommand { .. }
+            | Op::AddSupportedType { .. }
+            | Op::RemoveSupportedType { .. } => None,
         }
     }
 
@@ -187,7 +227,13 @@ impl Op {
             | Op::AddPathEntry { .. }
             | Op::RemovePathEntry { .. }
             | Op::CreateDesktopShortcut { .. }
-            | Op::RemoveDesktopShortcut { .. } => None,
+            | Op::RemoveDesktopShortcut { .. }
+            | Op::AddFileType { .. }
+            | Op::RemoveFileType { .. }
+            | Op::AddAppCommand { .. }
+            | Op::RemoveAppCommand { .. }
+            | Op::AddSupportedType { .. }
+            | Op::RemoveSupportedType { .. } => None,
         }
     }
 
@@ -205,6 +251,12 @@ impl Op {
             Op::RemovePathEntry { .. } => "remove_path_entry",
             Op::CreateDesktopShortcut { .. } => "create_desktop_shortcut",
             Op::RemoveDesktopShortcut { .. } => "remove_desktop_shortcut",
+            Op::AddFileType { .. } => "add_file_type",
+            Op::RemoveFileType { .. } => "remove_file_type",
+            Op::AddAppCommand { .. } => "add_app_command",
+            Op::RemoveAppCommand { .. } => "remove_app_command",
+            Op::AddSupportedType { .. } => "add_supported_type",
+            Op::RemoveSupportedType { .. } => "remove_supported_type",
         }
     }
 
@@ -243,9 +295,109 @@ impl Op {
                     return Err("name 不是桌面捷徑的檔名");
                 }
             }
+            Op::AddFileType { ext, name, exe, .. } | Op::RemoveFileType { ext, name, exe, .. } => {
+                check_file_ext(ext)?;
+                check_app_exe(exe)?;
+                if !type_name_ok(name) {
+                    return Err("name 不是正確的類型名稱");
+                }
+            }
+            Op::AddSupportedType { ext, exe } | Op::RemoveSupportedType { ext, exe } => {
+                check_file_ext(ext)?;
+                check_app_exe(exe)?;
+            }
+            Op::AddAppCommand { exe } | Op::RemoveAppCommand { exe } => check_app_exe(exe)?,
         }
         Ok(())
     }
+}
+
+/// 類型名稱的長度上限（字元數）。
+const MAX_LOGGED_TYPE_NAME: usize = 512;
+
+/// `ext` 是不是可以登錄的副檔名：已經整理過，而且不是系統會執行的類型。
+pub(crate) fn file_ext_ok(ext: &str) -> bool {
+    matches!(payload::normalize_ext(ext), Ok(n) if n == ext)
+        && payload::check_file_types(&[payload::FileType {
+            ext: ext.to_string(),
+            name: None,
+        }])
+        .is_ok()
+}
+
+/// `exe` 是不是可以放進開啟命令的主程式路徑：絕對路徑、副檔名是 `.exe`，
+/// 不含 `%`（Windows 會當作參數）和 `"`。
+pub(crate) fn app_exe_ok(exe: &Path) -> bool {
+    exe.is_absolute()
+        && exe.to_str().is_some_and(|s| !s.contains(['%', '"', '\0']))
+        && exe
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+}
+
+/// 類型名稱是否正確：不是空白、沒有控制字元，長度不超過上限。
+pub(crate) fn type_name_ok(name: &str) -> bool {
+    !name.trim().is_empty()
+        && !name.chars().any(char::is_control)
+        && name.chars().count() <= MAX_LOGGED_TYPE_NAME
+}
+
+fn check_file_ext(ext: &str) -> Result<(), &'static str> {
+    if !file_ext_ok(ext) {
+        return Err("ext 不是可以登錄的副檔名");
+    }
+    Ok(())
+}
+
+fn check_app_exe(exe: &Path) -> Result<(), &'static str> {
+    if !app_exe_ok(exe) {
+        return Err("exe 不是正確的主程式路徑");
+    }
+    Ok(())
+}
+
+/// 目前由 Dew 登錄的檔案關聯。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnedFileTypes {
+    /// 以 ProgID 登錄的項目：ext、name、exe。
+    pub types: Vec<(String, String, PathBuf)>,
+    /// 以 SupportedTypes 登錄的項目：ext、exe。
+    pub supported: Vec<(String, PathBuf)>,
+    /// 已經寫入命令的 exe。
+    pub commands: Vec<PathBuf>,
+}
+
+/// 依照順序走過沒有回滾的段，計算目前由 Dew 登錄的檔案關聯。呼叫的人只傳入已經完成的段。
+pub fn owned_file_types(runs: &[Run]) -> OwnedFileTypes {
+    let same_exe = |a: &Path, b: &Path| path_key(a) == path_key(b);
+    let mut owned = OwnedFileTypes::default();
+    for op in live_runs(runs).flat_map(|r| &r.ops) {
+        match op {
+            Op::AddFileType { ext, name, exe, .. } => {
+                owned.types.retain(|(e, _, _)| e != ext);
+                owned.types.push((ext.clone(), name.clone(), exe.clone()));
+            }
+            Op::RemoveFileType { ext, .. } => owned.types.retain(|(e, _, _)| e != ext),
+            Op::AddSupportedType { ext, exe } => {
+                owned
+                    .supported
+                    .retain(|(e, x)| !(e == ext && same_exe(x, exe)));
+                owned.supported.push((ext.clone(), exe.clone()));
+            }
+            Op::RemoveSupportedType { ext, exe } => {
+                owned
+                    .supported
+                    .retain(|(e, x)| !(e == ext && same_exe(x, exe)));
+            }
+            Op::AddAppCommand { exe } => {
+                owned.commands.retain(|x| !same_exe(x, exe));
+                owned.commands.push(exe.clone());
+            }
+            Op::RemoveAppCommand { exe } => owned.commands.retain(|x| !same_exe(x, exe)),
+            _ => {}
+        }
+    }
+    owned
 }
 
 /// 最後一段已經完成的安裝（ADR-0013 第 1 點：版本、安裝目錄以它為準）。

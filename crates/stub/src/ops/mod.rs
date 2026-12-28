@@ -2,6 +2,7 @@
 //! 才真的去做。`remove` 是刪除的底層工具，本身不記日誌，由呼叫的人負責。
 
 pub mod desktop;
+pub mod file_type;
 pub mod files;
 pub mod path_env;
 pub mod recorder;

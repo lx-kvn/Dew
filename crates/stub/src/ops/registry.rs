@@ -157,8 +157,9 @@ pub fn restore_value(
 
 /// 機碼是空的（沒有子機碼、沒有值）才刪。不存在 → Skipped；不空 → Kept。
 ///
-/// 檢查和刪除之間如果剛好有人寫了一個值進去，那個值會一起被刪掉；
-/// 這個空檔很短，而且機碼本來就是本程式自己的解除安裝機碼底下。
+/// 這個函式用於本程式自己的解除安裝機碼，也用於和其他程式共用的 `Software\Classes`。
+/// 呼叫的人只能在 Dew 剛移除自己的內容，或正在還原自己的項目時呼叫。
+/// 檢查和刪除之間如果有其他程式寫入值，那個值會一起被刪除。這段時間很短。
 pub fn delete_key_if_empty(root: RegRoot, key: &str) -> io::Result<Outcome> {
     let Some(k) = open(root, key, KEY_READ)? else {
         return Ok(Outcome::Skipped(Why::NotFound));
@@ -364,8 +365,25 @@ pub fn ensure_parent_key(root: RegRoot, key: &str) -> io::Result<()> {
     create_key(root, key)
 }
 
+/// 刪除一個值。機碼或值本來就不存在時回傳 `false`。
+pub(crate) fn delete_value(root: RegRoot, key: &str, name: &str) -> io::Result<bool> {
+    let Some(k) = open(root, key, KEY_SET_VALUE)? else {
+        return Ok(false);
+    };
+    let name = HSTRING::from(name);
+    // SAFETY: k 是開著的機碼。
+    let err = unsafe { RegDeleteValueW(k.raw(), &name) };
+    if err == ERROR_SUCCESS {
+        Ok(true)
+    } else if not_found(err) {
+        Ok(false)
+    } else {
+        Err(win_err(err))
+    }
+}
+
 /// 建一個機碼（`RegCreateKeyExW` 會一併建出所有不存在的上層）。
-fn create_key(root: RegRoot, key: &str) -> io::Result<()> {
+pub(crate) fn create_key(root: RegRoot, key: &str) -> io::Result<()> {
     let name = HSTRING::from(key);
     let mut h = HKEY::default();
     // SAFETY: h 是我們自己的輸出變數，成功後立刻包成 Key 關掉。

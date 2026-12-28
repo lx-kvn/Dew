@@ -472,7 +472,13 @@ fn split(runs: &[Run], roots: &AllowedRoots) -> (Vec<Run>, Vec<Run>) {
         | Op::AddPathEntry { .. }
         | Op::RemovePathEntry { .. }
         | Op::CreateDesktopShortcut { .. }
-        | Op::RemoveDesktopShortcut { .. } => false,
+        | Op::RemoveDesktopShortcut { .. }
+        | Op::AddFileType { .. }
+        | Op::RemoveFileType { .. }
+        | Op::AddAppCommand { .. }
+        | Op::RemoveAppCommand { .. }
+        | Op::AddSupportedType { .. }
+        | Op::RemoveSupportedType { .. } => false,
     };
     let part = |keep: &dyn Fn(&Op) -> bool| -> Vec<Run> {
         runs.iter()

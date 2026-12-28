@@ -76,6 +76,33 @@ fn every_op(dir: &Path) -> Vec<Op> {
             name: "Old.lnk".into(),
             target: dir.join("bin").join("old.exe"),
         },
+        Op::AddFileType {
+            ext: "foo".into(),
+            name: "中文檔案".into(),
+            exe: dir.join("bin").join("中文.exe"),
+            created_ext: true,
+            created_list: false,
+        },
+        Op::RemoveFileType {
+            ext: "bar".into(),
+            name: "Bar".into(),
+            exe: dir.join("bin").join("old.exe"),
+            listed: true,
+        },
+        Op::AddAppCommand {
+            exe: dir.join("bin").join("中文.exe"),
+        },
+        Op::RemoveAppCommand {
+            exe: dir.join("bin").join("old.exe"),
+        },
+        Op::AddSupportedType {
+            ext: "c++".into(),
+            exe: dir.join("bin").join("中文.exe"),
+        },
+        Op::RemoveSupportedType {
+            ext: "a-b_c".into(),
+            exe: dir.join("bin").join("old.exe"),
+        },
     ]
 }
 
@@ -808,7 +835,7 @@ fn 名稱清單_涵蓋每一種() {
             seen.push(op.name());
         }
     }
-    assert_eq!(seen.len(), 11);
+    assert_eq!(seen.len(), 17);
     let mut a = seen.clone();
     let mut b = Op::NAMES.to_vec();
     a.sort_unstable();
@@ -847,7 +874,13 @@ fn 檔案內容_每一種() {
             | Op::AddPathEntry { .. }
             | Op::RemovePathEntry { .. }
             | Op::CreateDesktopShortcut { .. }
-            | Op::RemoveDesktopShortcut { .. } => assert_eq!(got, None),
+            | Op::RemoveDesktopShortcut { .. }
+            | Op::AddFileType { .. }
+            | Op::RemoveFileType { .. }
+            | Op::AddAppCommand { .. }
+            | Op::RemoveAppCommand { .. }
+            | Op::AddSupportedType { .. }
+            | Op::RemoveSupportedType { .. } => assert_eq!(got, None),
         }
     }
 }
@@ -872,7 +905,13 @@ fn 寫入的檔案_每一種() {
             | Op::AddPathEntry { .. }
             | Op::RemovePathEntry { .. }
             | Op::CreateDesktopShortcut { .. }
-            | Op::RemoveDesktopShortcut { .. } => assert_eq!(got, None),
+            | Op::RemoveDesktopShortcut { .. }
+            | Op::AddFileType { .. }
+            | Op::RemoveFileType { .. }
+            | Op::AddAppCommand { .. }
+            | Op::RemoveAppCommand { .. }
+            | Op::AddSupportedType { .. }
+            | Op::RemoveSupportedType { .. } => assert_eq!(got, None),
         }
     }
 }
@@ -894,7 +933,13 @@ fn 搬走的檔案_每一種() {
             | Op::AddPathEntry { .. }
             | Op::RemovePathEntry { .. }
             | Op::CreateDesktopShortcut { .. }
-            | Op::RemoveDesktopShortcut { .. } => assert_eq!(got, None),
+            | Op::RemoveDesktopShortcut { .. }
+            | Op::AddFileType { .. }
+            | Op::RemoveFileType { .. }
+            | Op::AddAppCommand { .. }
+            | Op::RemoveAppCommand { .. }
+            | Op::AddSupportedType { .. }
+            | Op::RemoveSupportedType { .. } => assert_eq!(got, None),
         }
     }
 }
@@ -986,9 +1031,152 @@ fn path_項目的_dir_是相對路徑時拒絕() {
 fn path_項目的名稱排在最後() {
     assert_eq!(Op::NAMES[7..9], ["add_path_entry", "remove_path_entry"]);
     assert_eq!(
-        Op::NAMES[9..],
+        Op::NAMES[9..11],
         ["create_desktop_shortcut", "remove_desktop_shortcut"]
     );
+}
+
+#[test]
+fn 檔案關聯項目的欄位不合規則時_寫入和讀取都失敗() {
+    let f = fixture();
+    let exe = f.dir.join("app.exe");
+    let file_type = |ext: &str, name: &str, exe: PathBuf| Op::AddFileType {
+        ext: ext.into(),
+        name: name.into(),
+        exe,
+        created_ext: true,
+        created_list: true,
+    };
+    let mut w = JournalWriter::begin(&f.path, begin_info(&f.dir)).unwrap();
+    w.record(&[file_type("foo", &"a".repeat(512), exe.clone())])
+        .unwrap();
+    for ext in ["", "exe", "FOO", ".foo", r"a\b", "a b"] {
+        assert!(
+            w.record(&[file_type(ext, "n", exe.clone())]).is_err(),
+            "{ext}"
+        );
+        for op in [
+            Op::AddSupportedType {
+                ext: ext.into(),
+                exe: exe.clone(),
+            },
+            Op::RemoveSupportedType {
+                ext: ext.into(),
+                exe: exe.clone(),
+            },
+        ] {
+            assert!(w.record(&[op]).is_err(), "{ext}");
+        }
+    }
+    for name in [String::new(), "  ".into(), "a\nb".into(), "a".repeat(513)] {
+        assert!(w.record(&[file_type("foo", &name, exe.clone())]).is_err());
+    }
+    for bad in [
+        PathBuf::from("app.exe"),
+        f.dir.join("app.dll"),
+        f.dir.join("100%.exe"),
+        f.dir.join("a\"b.exe"),
+    ] {
+        for op in [
+            file_type("foo", "n", bad.clone()),
+            Op::AddAppCommand { exe: bad.clone() },
+            Op::RemoveAppCommand { exe: bad.clone() },
+        ] {
+            assert!(w.record(&[op]).is_err(), "{}", bad.display());
+        }
+    }
+    w.commit().unwrap();
+
+    let good = fs::read(&f.path).unwrap();
+    assert!(read(&f.path).is_ok());
+    for (field, value) in [
+        ("ext", "exe"),
+        ("ext", r"a\b"),
+        ("name", ""),
+        ("exe", "app.exe"),
+    ] {
+        let mut lines = lines_of(&good);
+        let mut v: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
+        v[field] = value.into();
+        lines[1] = v.to_string();
+        fs::write(&f.path, join(&lines)).unwrap();
+        assert!(read(&f.path).is_err(), "{field} = {value}");
+    }
+}
+
+#[test]
+fn owned_file_types_的每一種情況() {
+    let dir = Path::new(r"C:\x");
+    let exe = dir.join("a.exe");
+    let upper = PathBuf::from(r"C:\X\A.EXE");
+    let add = |ext: &str, name: &str| Op::AddFileType {
+        ext: ext.into(),
+        name: name.into(),
+        exe: exe.clone(),
+        created_ext: true,
+        created_list: true,
+    };
+    let remove = |ext: &str| Op::RemoveFileType {
+        ext: ext.into(),
+        name: "n".into(),
+        exe: exe.clone(),
+        listed: true,
+    };
+    let supported = |ext: &str, exe: &Path| Op::AddSupportedType {
+        ext: ext.into(),
+        exe: exe.to_path_buf(),
+    };
+    let unsupported = |ext: &str, exe: &Path| Op::RemoveSupportedType {
+        ext: ext.into(),
+        exe: exe.to_path_buf(),
+    };
+    let command = |exe: &Path| Op::AddAppCommand {
+        exe: exe.to_path_buf(),
+    };
+    let uncommand = |exe: &Path| Op::RemoveAppCommand {
+        exe: exe.to_path_buf(),
+    };
+    let run = |ops: Vec<Op>, aborted: bool| Run {
+        id: "r".into(),
+        begin: begin_info(dir),
+        ops,
+        committed: !aborted,
+        aborted,
+    };
+
+    assert_eq!(owned_file_types(&[]), OwnedFileTypes::default());
+    let owned = owned_file_types(&[
+        run(
+            vec![
+                add("a", "舊"),
+                add("b", "B"),
+                command(&exe),
+                supported("c", &exe),
+                supported("d", &exe),
+            ],
+            false,
+        ),
+        run(
+            vec![
+                add("a", "新"),
+                remove("b"),
+                supported("c", &upper),
+                unsupported("d", &upper),
+                command(&upper),
+            ],
+            false,
+        ),
+        run(vec![add("z", "Z"), uncommand(&exe)], true),
+    ]);
+    assert_eq!(owned.types, [("a".into(), "新".into(), exe.clone())]);
+    assert_eq!(owned.supported, [("c".into(), upper.clone())]);
+    assert_eq!(owned.commands, std::slice::from_ref(&upper));
+
+    let gone = owned_file_types(&[
+        run(vec![command(&exe)], false),
+        run(vec![uncommand(&upper)], false),
+    ]);
+    assert!(gone.commands.is_empty());
 }
 
 #[test]

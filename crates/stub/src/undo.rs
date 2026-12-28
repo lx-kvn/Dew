@@ -28,7 +28,7 @@ use windows::Win32::Storage::FileSystem::{
 use crate::journal::{Op, Run, RunBegin, RunScope};
 pub use crate::ops::remove::{Outcome, Why};
 use crate::ops::remove::{delete_empty_dir, delete_file, final_path, to_io};
-use crate::ops::{desktop, path_env, registry};
+use crate::ops::{desktop, file_type, path_env, registry};
 use crate::roots::{AllowedRoots, Reject, Rule, opened_matches};
 
 /// 還原的模式。
@@ -133,6 +133,34 @@ fn undo_one(op: &Op, run: &str, mode: Mode, roots: &AllowedRoots) -> Outcome {
         Op::RemoveDesktopShortcut { name, target } => match mode {
             Mode::Uninstall => Outcome::Skipped(Why::NotFound),
             Mode::Rollback => desktop::undo_remove(roots, name, target),
+        },
+        // 檔案關聯（ADR-0022）。登錄表的位置只取自允許的根。
+        Op::AddFileType {
+            ext,
+            name,
+            exe,
+            created_ext,
+            created_list,
+        } => file_type::undo_add_type(roots, ext, name, exe, *created_ext, *created_list),
+        // 解除安裝：舊版的項目在那一段就移除了，不重新登錄。回滾：寫回缺少的部分。
+        Op::RemoveFileType {
+            ext,
+            name,
+            exe,
+            listed,
+        } => match mode {
+            Mode::Uninstall => Outcome::Skipped(Why::NotFound),
+            Mode::Rollback => file_type::undo_remove_type(roots, ext, name, exe, *listed),
+        },
+        Op::AddAppCommand { exe } => file_type::undo_add_command(roots, exe),
+        Op::RemoveAppCommand { exe } => match mode {
+            Mode::Uninstall => Outcome::Skipped(Why::NotFound),
+            Mode::Rollback => file_type::undo_remove_command(roots, exe),
+        },
+        Op::AddSupportedType { ext, exe } => file_type::undo_add_supported(roots, ext, exe),
+        Op::RemoveSupportedType { ext, exe } => match mode {
+            Mode::Uninstall => Outcome::Skipped(Why::NotFound),
+            Mode::Rollback => file_type::undo_remove_supported(roots, ext, exe),
         },
     }
 }

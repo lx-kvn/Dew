@@ -22,6 +22,26 @@ pub enum Scope {
     AllUsers,
 }
 
+/// 正式環境寫入和查詢檔案關聯的機碼。
+const CLASSES_KEY: &str = r"Software\Classes";
+/// 正式環境存放使用者選擇的 App 的機碼。
+const FILE_EXTS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts";
+
+fn system_classes_lookup() -> Vec<(RegRoot, String)> {
+    vec![
+        (RegRoot::Hkcu, CLASSES_KEY.to_string()),
+        (RegRoot::Hklm, CLASSES_KEY.to_string()),
+    ]
+}
+
+/// 測試環境的兩種範圍看到相同的兩個位置，和正式環境一樣。
+fn test_classes_lookup(reg_root: &str) -> Vec<(RegRoot, String)> {
+    vec![
+        (RegRoot::Hkcu, format!(r"{reg_root}\Classes")),
+        (RegRoot::Hkcu, format!(r"{reg_root}\Machine\Classes")),
+    ]
+}
+
 /// 一次安裝會用到的系統位置。
 #[derive(Clone, Debug)]
 pub struct Env {
@@ -42,6 +62,12 @@ pub struct Env {
     pub uninstall_key_parent: String,
     /// 存放 PATH 的機碼，是 `reg_root` 底下的相對路徑，值的名稱固定是 `Path`（ADR-0017）。
     pub path_key: String,
+    /// 寫入檔案關聯的機碼，是 `reg_root` 底下的相對路徑，正式是 Software\Classes（ADR-0022）。
+    pub classes_key: String,
+    /// 判斷副檔名是否已經有其他 App 時要查看的位置。只讀取。
+    pub classes_lookup: Vec<(RegRoot, String)>,
+    /// 存放使用者選擇的 App 的機碼，根固定是 HKCU。只查看 `UserChoice` 是否存在。
+    pub user_choice_key: String,
     /// 暫存資料夾：自我刪除時，解除安裝程式從這裡跑（任務單 015）。正式是 %TEMP%。
     /// 整台電腦範圍的自我刪除不能使用這個資料夾，見 ADR-0015。
     pub temp_dir: PathBuf,
@@ -87,6 +113,9 @@ impl Env {
             uninstall_key_parent: r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
                 .to_string(),
             path_key: "Environment".to_string(),
+            classes_key: CLASSES_KEY.to_string(),
+            classes_lookup: system_classes_lookup(),
+            user_choice_key: FILE_EXTS_KEY.to_string(),
             // std 用的是 GetTempPath2W（Windows 自己的 API），不是自己讀環境變數拼。
             temp_dir: std::env::temp_dir(),
             notify_environment: true,
@@ -105,6 +134,9 @@ impl Env {
             uninstall_key_parent: r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
                 .to_string(),
             path_key: r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment".to_string(),
+            classes_key: CLASSES_KEY.to_string(),
+            classes_lookup: system_classes_lookup(),
+            user_choice_key: FILE_EXTS_KEY.to_string(),
             temp_dir: std::env::temp_dir(),
             notify_environment: true,
         })
@@ -121,6 +153,9 @@ impl Env {
             data_dir: root.join("Data").join(DATA_DIR_NAME),
             uninstall_key_parent: format!(r"{reg_root}\Uninstall"),
             path_key: format!(r"{reg_root}\Environment"),
+            classes_key: format!(r"{reg_root}\Classes"),
+            classes_lookup: test_classes_lookup(reg_root),
+            user_choice_key: format!(r"{reg_root}\FileExts"),
             temp_dir: root.join("Temp"),
             notify_environment: false,
         }
@@ -140,6 +175,9 @@ impl Env {
             data_dir: m.join("Data").join(DATA_DIR_NAME),
             uninstall_key_parent: format!(r"{reg_root}\Machine\Uninstall"),
             path_key: format!(r"{reg_root}\Machine\Environment"),
+            classes_key: format!(r"{reg_root}\Machine\Classes"),
+            classes_lookup: test_classes_lookup(reg_root),
+            user_choice_key: format!(r"{reg_root}\FileExts"),
             temp_dir: m.join("Temp"),
             notify_environment: false,
         }
@@ -445,6 +483,27 @@ mod tests {
         assert!(t.env.path_key.starts_with(&prefix));
         assert!(t.env_all_users.path_key.starts_with(&prefix));
         assert_ne!(t.env.path_key, t.env_all_users.path_key);
+    }
+
+    #[test]
+    fn test_env_兩種範圍的檔案關聯位置都在測試機碼底下() {
+        let t = TestEnv::new();
+        let prefix = format!(r"{}\", t.reg_root);
+        for env in [&t.env, &t.env_all_users] {
+            assert_eq!(env.reg_root, RegRoot::Hkcu);
+            assert!(env.classes_key.starts_with(&prefix));
+            assert!(env.user_choice_key.starts_with(&prefix));
+            assert_eq!(env.classes_lookup.len(), 2);
+            for (root, key) in &env.classes_lookup {
+                assert_eq!(*root, RegRoot::Hkcu);
+                assert!(key.starts_with(&prefix));
+            }
+        }
+        assert_ne!(t.env.classes_key, t.env_all_users.classes_key);
+        let lookup = &t.env.classes_lookup;
+        assert_eq!(*lookup, t.env_all_users.classes_lookup);
+        assert_eq!(lookup[0].1, t.env.classes_key);
+        assert_eq!(lookup[1].1, t.env_all_users.classes_key);
     }
 
     #[test]

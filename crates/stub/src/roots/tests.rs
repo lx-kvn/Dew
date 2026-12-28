@@ -1181,3 +1181,83 @@ fn 解除安裝資料夾裡的備份_重新導向點擋下來() {
     );
     fs::remove_dir(&ud).unwrap();
 }
+
+// ---- 檔案關聯（ADR-0022） ----
+
+fn file_type_ops(ext: &str, exe: PathBuf) -> Vec<Op> {
+    vec![
+        Op::AddFileType {
+            ext: ext.into(),
+            name: "n".into(),
+            exe: exe.clone(),
+            created_ext: true,
+            created_list: true,
+        },
+        Op::RemoveFileType {
+            ext: ext.into(),
+            name: "n".into(),
+            exe: exe.clone(),
+            listed: true,
+        },
+        Op::AddSupportedType {
+            ext: ext.into(),
+            exe: exe.clone(),
+        },
+        Op::RemoveSupportedType {
+            ext: ext.into(),
+            exe,
+        },
+    ]
+}
+
+#[test]
+fn 檔案關聯項目_安裝資料夾裡的主程式放行() {
+    let r = roots();
+    let exe = install().join("bin").join("a.exe");
+    let mut ops = file_type_ops("foo", exe.clone());
+    ops.push(Op::AddAppCommand { exe: exe.clone() });
+    ops.push(Op::RemoveAppCommand { exe });
+    for op in ops {
+        r.check_op(&op, RUN).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+#[test]
+fn 檔案關聯項目_主程式在外面或是安裝資料夾本身時拒絕() {
+    let r = roots();
+    for (exe, rule) in [
+        (
+            PathBuf::from(format!(r"{LOCAL}\Programs\Other\a.exe")),
+            Rule::OutsideRoots,
+        ),
+        (install(), Rule::IsRoot),
+        (install().join("100%.exe"), Rule::BadChar),
+        (install().join("a.dll"), Rule::BadChar),
+    ] {
+        let mut ops = file_type_ops("foo", exe.clone());
+        ops.push(Op::AddAppCommand { exe: exe.clone() });
+        ops.push(Op::RemoveAppCommand { exe });
+        for op in ops {
+            assert_eq!(rule_of(r.check_op(&op, RUN)), rule, "{op:?}");
+        }
+    }
+}
+
+#[test]
+fn 檔案關聯項目_不正確的副檔名拒絕() {
+    let r = roots();
+    for ext in ["exe", r"a\b", "", "FOO", ".foo"] {
+        for op in file_type_ops(ext, install().join("a.exe")) {
+            assert_eq!(rule_of(r.check_op(&op, RUN)), Rule::BadExt, "{op:?}");
+        }
+    }
+}
+
+#[test]
+fn 檔案關聯的位置和_prog_id_只取自環境() {
+    let r = roots();
+    let (root, key) = r.classes_location();
+    assert_eq!(root, RegRoot::Hkcu);
+    assert_eq!(key, fake_env().classes_key);
+    assert_eq!(r.prog_id("foo"), "Dew.com.example.foo.foo");
+}

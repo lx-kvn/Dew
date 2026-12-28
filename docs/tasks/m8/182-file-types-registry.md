@@ -1,6 +1,6 @@
 # 182：檔案關聯的登錄表、日誌和還原
 
-- 狀態：進行中
+- 狀態：完成（`feat(stub): 新增檔案關聯的登錄、日誌和還原`）
 - 危險區：是。`Software\Classes` 由所有程式共用，寫錯或刪錯會影響其他 App
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查。特別確認每一條刪除的路徑只會刪除 Dew 寫入而且沒有改變的內容
@@ -20,6 +20,7 @@ Windows 的行為見 `experiments/22-file-types/README.md`。
 - `journal/mod.rs`、`journal/tests.rs`
 - `undo.rs`、`undo/tests.rs`
 - `uninstall.rs`、`silent/uninstall.rs` 只補上 `match` 的新分支。新的項目都屬於「本體」，在 `path_of` 傳回 `exe`
+- `main.rs` 的 `left_over` 和 `uninstall/tests.rs` 只補上 `match` 的新分支
 - `ops/registry.rs` 只可以把需要的函式改成 `pub(crate)`，或新增讀取和刪除單一值的小函式
 
 ## 1. 位置
@@ -90,7 +91,7 @@ pub fn handler(env: &Env, roots: &AllowedRoots, ext: &str) -> io::Result<Handler
 pub enum Changed { Done, NotThere, Conflict, Failed(io::Error) }
 pub fn add_type(rec, roots, ext, name, exe) -> Result<Changed, RecordError>;
 pub fn remove_type(rec, roots, ext, name, exe) -> Result<Changed, RecordError>;
-pub fn add_command(rec, roots, exe) -> Result<Changed, RecordError>;
+pub fn add_command(rec, env, roots, exe) -> Result<Changed, RecordError>;
 pub fn remove_command(rec, roots, exe) -> Result<Changed, RecordError>;
 pub fn add_supported(rec, roots, ext, exe) -> Result<Changed, RecordError>;
 pub fn remove_supported(rec, roots, ext, exe) -> Result<Changed, RecordError>;
@@ -102,7 +103,7 @@ pub fn remove_supported(rec, roots, ext, exe) -> Result<Changed, RecordError>;
 
 下列任何一項成立時是 `Other`，否則是 `None`。
 
-1. `<user_choice_key>\.ext\UserChoice` 機碼存在。
+1. 使用者選擇過其他 App。`<user_choice_key>\.ext` 底下的 `UserChoiceLatest` 或 `UserChoice` 機碼存在。選擇的 ProgID 先讀取 `UserChoiceLatest\ProgId` 子機碼的 `ProgId` 值，沒有時讀取 `UserChoice` 的 `ProgId` 值。它是 `roots.prog_id(ext)` 時直接傳回 `None`，不再檢查其他項目，因為使用者選擇過這個 App，重新安裝時必須登錄相同的 ProgID。
 2. 在 `classes_lookup` 的任何一個位置，`.ext` 的預設值是不空白的字串，不是 `roots.prog_id(ext)`，而且這個名稱的機碼存在於任何一個位置。
 3. 在任何一個位置，`.ext\OpenWithProgids` 有名稱不是 `roots.prog_id(ext)` 的值，而且這個名稱的機碼存在於任何一個位置。名稱空白的值不算。
 
@@ -128,7 +129,7 @@ pub fn remove_supported(rec, roots, ext, exe) -> Result<Changed, RecordError>;
 
 - App 的機碼底下 `shell\open\command` 的預設值不存在時，寫日誌並寫入命令，傳回 `Done`。
 - 已經存在而且相同時，傳回 `NotThere`，不寫日誌。Windows 可能在使用者自己選擇這個 App 時寫入相同的內容，解除安裝時不可以刪除它。
-- 已經存在但是不同時，傳回 `Conflict`，不寫日誌，也不修改。
+- 已經存在但是不同時，傳回 `Conflict`，不寫日誌，也不修改。`classes_lookup` 的其他位置有不同的命令時也相同，避免目前使用者的項目蓋過 `HKLM` 中其他 App 的同名項目。
 
 ### `remove_command`
 
@@ -145,9 +146,9 @@ pub fn remove_supported(rec, roots, ext, exe) -> Result<Changed, RecordError>;
 |---|---|---|
 | `add_file_type` | 刪除 `OpenWithProgids` 的值、刪除 ProgID，再依照 `created_list` 和 `created_ext` 刪除空的機碼 | 相同 |
 | `remove_file_type` | 逐一檢查 ProgID 的三個預設值，不存在時才重新寫入，存在時不論內容都不修改。`listed` 是 `true` 而且 `OpenWithProgids` 沒有這個值時，最後才加入它。全部不需要修改時傳回 `Skipped` | `Skipped(NotFound)` |
-| `add_app_command` | 和 `remove_command` 相同，但是不寫日誌 | 相同 |
+| `add_app_command` | 命令相同時刪除它。命令不存在時只刪除空的機碼，因為可能在寫入之前中斷。命令不同時不修改 | 相同 |
 | `remove_app_command` | 命令不存在時重新寫入，存在時 `Skipped` | `Skipped(NotFound)` |
-| `add_supported_type` | 和 `remove_supported` 相同，但是不寫日誌 | 相同 |
+| `add_supported_type` | 和 `remove_supported` 相同，但是不寫日誌。值不存在時只刪除空的機碼 | 相同 |
 | `remove_supported_type` | 命令屬於這個 `exe`，而且值不存在時重新加入，否則 `Skipped` | `Skipped(NotFound)` |
 
 `remove_supported_type` 的回滾會在 `remove_app_command` 的回滾之後執行，因為還原的順序和日誌相反。安裝流程移除時會先移除 `supported`，再移除命令。
@@ -203,6 +204,17 @@ pub fn remove_supported(rec, roots, ext, exe) -> Result<Changed, RecordError>;
 ## 回報
 
 單子沒有寫到而需要自行判斷的地方，要逐項列出。發現單子寫錯，或照著做會刪除其他 App 的內容時，停下來回報。
+
+## 審查結果
+
+2026-12-28 由 Sonnet 實作，Opus 逐行審查。第一版的刪除都會先比對內容，機碼也只在空白時刪除。審查後修改了下列各項，單子的內容已經同步更新。
+
+- 使用者選擇過這個 App，解除安裝之後再重新安裝時，原本會判斷成有其他 App。
+- 原本只查看 `UserChoice`。實機上有 22 個副檔名只有 `UserChoiceLatest`。
+- 原本只檢查寫入位置的 `Applications` 項目，目前使用者的安裝可能蓋過 `HKLM` 的同名項目。
+- 在建立機碼和寫入值之間中斷時，原本會留下空的機碼。
+
+`Applications` 這一層原本不存在時，還原之後會留下空的機碼。它由所有 App 共用，所以不刪除。
 
 ## 全部單子共用的規定
 

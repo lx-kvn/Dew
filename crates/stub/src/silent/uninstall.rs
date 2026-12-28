@@ -181,6 +181,12 @@ fn path_of(env: &Env, op: &Op) -> Option<PathBuf> {
         Op::CreateDesktopShortcut { name, .. } | Op::RemoveDesktopShortcut { name, .. } => {
             env.desktop_dir.as_ref().map(|d| d.join(name))
         }
+        Op::AddFileType { exe, .. }
+        | Op::RemoveFileType { exe, .. }
+        | Op::AddAppCommand { exe }
+        | Op::RemoveAppCommand { exe }
+        | Op::AddSupportedType { exe, .. }
+        | Op::RemoveSupportedType { exe, .. } => Some(exe.clone()),
         Op::RegCreateKey { .. } | Op::RegSetValue { .. } => None,
     }
 }

@@ -32,7 +32,7 @@ use windows::core::{GUID, PCWSTR};
 use crate::env::{Env, Scope, known_folder};
 use crate::journal::{self, Op, RegRoot, desktop_name_ok};
 use crate::pending;
-use crate::product::BACKUP_PREFIX;
+use crate::product::{BACKUP_PREFIX, PRODUCT_NAME};
 
 /// 被擋下來的原因：哪一條規則、擋的是什麼。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +81,8 @@ pub enum Rule {
     BadKey,
     /// 機碼不在本程式自己的解除安裝機碼底下。
     KeyOutsideRoots,
+    /// 副檔名不可以登錄成檔案類型（ADR-0022）。
+    BadExt,
 }
 
 impl fmt::Display for Reject {
@@ -104,6 +106,7 @@ impl fmt::Display for Reject {
             Rule::NotBackup => "不在這次安裝自己的備份位置".to_string(),
             Rule::BadKey => "機碼寫法不對".to_string(),
             Rule::KeyOutsideRoots => "不在本程式自己的解除安裝機碼底下".to_string(),
+            Rule::BadExt => "副檔名不可以登錄成檔案類型".to_string(),
         };
         write!(f, "拒絕「{}」：{why}", self.target)
     }
@@ -113,6 +116,10 @@ impl std::error::Error for Reject {}
 
 /// 正規化過的路徑：第一個元件是磁碟機（例如 `C:`），後面每個元件一個。
 type Comps = Vec<Vec<u16>>;
+
+/// 檔案關聯的機碼路徑。包成自己的型別，才能以一個指標的大小放進 [`AllowedRoots`]。
+#[derive(Clone, Debug)]
+struct ClassesKey(String);
 
 /// 一次 run 允許碰的地方。
 #[derive(Clone, Debug)]
@@ -134,6 +141,9 @@ pub struct AllowedRoots {
     /// 桌面（ADR-0020）。沒有可以使用的桌面時是 `None`。只有桌面捷徑的兩種項目使用它。
     /// 用 `Box` 是為了讓這個結構維持小的大小，含有它的列舉才不會讓 clippy 回報各變體大小差距過大。
     desktop_dir: Option<Box<Comps>>,
+    /// 寫入檔案關聯的機碼（`Env::classes_key`，ADR-0022）。
+    /// 用 `Box` 的原因和 `desktop_dir` 相同。
+    classes_key: Box<ClassesKey>,
 }
 
 /// 這一段（`run`）的備份暫存資料夾名：`.dew-<run>`（ADR-0013 第 3 點）。
@@ -559,7 +569,51 @@ impl AllowedRoots {
             data_dir: data,
             uninstall_dir: uninstall,
             desktop_dir: desktop,
+            classes_key: Box::new(ClassesKey(env.classes_key.clone())),
         })
+    }
+
+    /// 寫入和還原檔案關聯時使用的登錄表位置。位置只取自 `Env`，不取自日誌。
+    pub(crate) fn classes_location(&self) -> (RegRoot, &str) {
+        (self.reg_root, &self.classes_key.0)
+    }
+
+    /// 這個 App 的某個副檔名使用的 ProgID：`Dew.<App ID>.<ext>`。
+    pub(crate) fn prog_id(&self, ext: &str) -> String {
+        // `reg_key` 的最後一個元件是 `for_run` 檢查過的 App ID。
+        let app_id = self.reg_key.last().map_or("", String::as_str);
+        format!("{PRODUCT_NAME}.{app_id}.{ext}")
+    }
+
+    /// 檔案關聯項目的副檔名。不合格的內容不可以用來組成機碼路徑。
+    fn check_ext(&self, ext: &str) -> Result<(), Reject> {
+        if !journal::file_ext_ok(ext) {
+            return Err(Reject {
+                rule: Rule::BadExt,
+                target: ext.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// 檔案關聯項目的主程式：在安裝目錄底下而且不是安裝目錄本身，路徑可以放進開啟命令。
+    /// 這裡只比對文字。
+    fn check_app_exe(&self, exe: &Path) -> Result<(), Reject> {
+        let reject = |rule| Reject {
+            rule,
+            target: exe.display().to_string(),
+        };
+        let c = normalize(exe).map_err(reject)?;
+        if !starts_with(&c, &self.install_dir) {
+            return Err(reject(Rule::OutsideRoots));
+        }
+        if c.len() == self.install_dir.len() {
+            return Err(reject(Rule::IsRoot));
+        }
+        if !journal::app_exe_ok(exe) {
+            return Err(reject(Rule::BadChar));
+        }
+        Ok(())
     }
 
     /// 還原 PATH 時使用的登錄表位置。位置只取自 `Env`，不取自日誌。
@@ -880,6 +934,7 @@ impl AllowedRoots {
     /// - `add_path_entry`、`remove_path_entry`：`dir` 是安裝目錄或在它底下。
     /// - `create_desktop_shortcut`、`remove_desktop_shortcut`：`name` 是桌面捷徑的檔名，
     ///   `target` 在安裝目錄底下。沒有可以使用的桌面時也放行，因為還原時不會做任何事。
+    /// - 檔案關聯的六種項目：`exe` 在安裝目錄底下，有 `ext` 的項目也檢查 `ext`。
     pub fn check_op(&self, op: &Op, run: &str) -> Result<(), Reject> {
         match op {
             Op::CreateFile { path, .. } => self.check_file(path),
@@ -903,6 +958,14 @@ impl AllowedRoots {
             }
             Op::CreateDesktopShortcut { name, target }
             | Op::RemoveDesktopShortcut { name, target } => self.check_desktop_op(name, target),
+            Op::AddFileType { ext, exe, .. }
+            | Op::RemoveFileType { ext, exe, .. }
+            | Op::AddSupportedType { ext, exe }
+            | Op::RemoveSupportedType { ext, exe } => {
+                self.check_ext(ext)?;
+                self.check_app_exe(exe)
+            }
+            Op::AddAppCommand { exe } | Op::RemoveAppCommand { exe } => self.check_app_exe(exe),
         }
     }
 }

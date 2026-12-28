@@ -212,7 +212,13 @@ fn 入口在本體全部拆完之後才拆() {
             | Op::AddPathEntry { .. }
             | Op::RemovePathEntry { .. }
             | Op::CreateDesktopShortcut { .. }
-            | Op::RemoveDesktopShortcut { .. } => false,
+            | Op::RemoveDesktopShortcut { .. }
+            | Op::AddFileType { .. }
+            | Op::RemoveFileType { .. }
+            | Op::AddAppCommand { .. }
+            | Op::RemoveAppCommand { .. }
+            | Op::AddSupportedType { .. }
+            | Op::RemoveSupportedType { .. } => false,
         })
         .collect();
     let first = is_entry.iter().position(|&e| e).expect("要有入口");
