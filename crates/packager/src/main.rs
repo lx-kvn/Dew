@@ -53,6 +53,7 @@ fn main() {
     let mut lang = None;
     let mut settings = None;
     let mut update_json = None;
+    let mut max_height = None;
     let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -65,6 +66,14 @@ fn main() {
             "--out" => out = args.next().map(std::path::PathBuf::from),
             // 給截圖和手測用、不公開：指定畫面語言
             "--lang" => lang = Some(parse_lang(args.next().as_deref())),
+            // 給手測用、不公開：限制填資料頁的內容高度（DIP），大螢幕也能測試捲動
+            "--max-height" => {
+                max_height = args
+                    .next_if(|v| !v.starts_with("--"))
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.max(480.0))
+            }
             // 給截圖和手測用、不公開：從這個檔案讀取發布清單來檢查更新，不連線
             "--update-json" => update_json = args.next().map(std::path::PathBuf::from),
             // 給測試和手測用、不公開：指定設定檔的位置
@@ -110,7 +119,17 @@ fn main() {
     let start = start
         .or((update_view.as_deref() == Some("downloading"))
             .then_some(update_panel::Start::Downloading));
-    if let Err(e) = window::run(dark, open, out, choice, store, update_json, start) {
+    let options = window::Options {
+        dark,
+        open,
+        out,
+        choice,
+        store,
+        update_json,
+        start,
+        max_height,
+    };
+    if let Err(e) = window::run(options) {
         // 沒有主控台可以印，只能跳訊息框
         window::fatal(&format!(
             "{} (0x{:08X})",

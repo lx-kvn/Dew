@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::form::Form;
 use crate::make::Built;
@@ -34,6 +34,31 @@ pub const W: f32 = 560.0;
 pub const H: f32 = 460.0;
 /// 填資料頁展開「進階」時多出來的高度。
 pub const ADV_EXTRA: f32 = 406.0;
+/// 放得下時填資料頁底部區域的高度。捲動內容的高度是整頁的高度減去它。
+pub const FOOTER_H: f32 = 80.0;
+/// 能捲動時底部區域的高度。按鈕在區域中垂直置中。
+const SCROLL_FOOTER_H: f32 = 84.0;
+/// 能捲動而且有紅字時，底部區域增加的高度。
+const ERROR_ROW: f32 = 24.0;
+/// 能捲動時紅字往下多移的距離，和資料夾資訊隔開。
+const ERROR_GAP: f32 = 6.0;
+/// 按鈕那一列的中心。底部區域的東西以它為準，寫成 `dy` 為 0 時的位置。
+const BUTTON_CENTER: f32 = 414.0;
+/// Page Up、Page Down 保留上一頁的多少內容。
+const PAGE_OVERLAP: f32 = 48.0;
+/// 打字欄位的系統輸入框數量。
+pub const EDITS: usize = 6;
+/// 捲動到看不見的項目時，上下各留的距離。
+const REVEAL_MARGIN: f32 = 12.0;
+/// 欄位的標籤從框的上方多遠開始。
+const LABEL_H: f32 = 20.0;
+/// 捲動條可以按的寬度，從視窗右緣算起。
+const BAR_HIT_W: f32 = 12.0;
+
+/// 這個項目是不是在填資料頁固定的底部區域。
+fn is_footer(hit: Hit) -> bool {
+    matches!(hit, Hit::Reset | Hit::ChangeFolder | Hit::Make)
+}
 
 /// Tab 會走過的東西：系統的輸入框（第幾個），或自己畫的按鈕、開關、下拉。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -372,15 +397,21 @@ pub fn switch_track() -> D2D_RECT_F {
 pub fn info_rect(dy: f32, lang: Lang) -> D2D_RECT_F {
     rect(
         reset_rect(dy, lang).right + 12.0,
-        380.0 + dy,
+        388.0 + dy,
         change_folder_rect(dy, lang).left - 12.0,
-        432.0 + dy,
+        440.0 + dy,
     )
+}
+
+/// 資料夾資訊第一行的頂端。第一行高 18，之後每行的頂端是 19、35，整段和按鈕垂直置中。
+fn info_text_top(dy: f32, lines: usize) -> f32 {
+    let height = 19.0 + 16.0 * lines.saturating_sub(1) as f32;
+    BUTTON_CENTER + dy - height / 2.0
 }
 
 /// 填資料頁的紅字（預覽失敗、拖進不能用的東西），在按鈕下面。
 pub fn form_error_rect(dy: f32) -> D2D_RECT_F {
-    rect(32.0, 434.0 + dy, W - 32.0, 456.0 + dy)
+    rect(32.0, 440.0 + dy, W - 32.0, 458.0 + dy)
 }
 
 /// 「返回」：左緣固定，寬度跟著文字，最少 64。
@@ -746,6 +777,16 @@ pub struct App {
     /// 畫面語言
     pub lang: Lang,
     pub page: Page,
+    /// 視窗內容區目前的高度（DIP），由視窗更新
+    pub view_h: f32,
+    /// 填資料頁上面部分的捲動距離
+    scroll: Spring,
+    /// 拖曳捲動條中：按下的位置距離捲動條頂端多遠
+    bar_drag: Option<f32>,
+    /// 滑鼠停在捲動條的點擊範圍上
+    bar_hover: bool,
+    /// 滑鼠最後的位置。離開視窗之後沒有值
+    mouse: Option<(f32, f32)>,
     /// 滑鼠停在哪個按鈕上、按下去的是哪個
     hover: Option<Hit>,
     pressed: Option<Hit>,
@@ -897,6 +938,11 @@ impl App {
             dark,
             lang,
             page: Page::Empty,
+            view_h: H,
+            scroll: Spring::new(0.0, 0.2, 1.0),
+            bar_drag: None,
+            bar_hover: false,
+            mouse: None,
             hover: None,
             pressed: None,
             tracking: false,
@@ -1011,7 +1057,275 @@ impl App {
             return v;
         }
         let (note, msg) = self.text_lines();
-        layout_with(self.page, note, msg, self.adv_open, self.lang)
+        let mut v = layout_with(self.page, note, msg, self.adv_open, self.lang);
+        if self.page == Page::Form {
+            let scroll = self.scroll_x();
+            let footer = self.footer_dy() - form_dy(self.adv_open);
+            for (hit, r) in &mut v {
+                let dy = if is_footer(*hit) { footer } else { -scroll };
+                r.top += dy;
+                r.bottom += dy;
+            }
+        }
+        v
+    }
+
+    // ---------- 捲動 ----------
+
+    /// 版面使用的視窗高度。視窗比內容高的時候使用內容高度。
+    fn shown_h(&self) -> f32 {
+        self.view_h.min(form_height(self.adv_open))
+    }
+
+    /// 視窗比填資料頁的內容矮，上面的部分可以捲動。
+    fn scrollable(&self) -> bool {
+        self.page == Page::Form && self.view_h < form_height(self.adv_open)
+    }
+
+    /// 填資料頁底部區域要往下移多少。
+    fn footer_dy(&self) -> f32 {
+        if self.scrollable() {
+            self.scroll_area_h() + SCROLL_FOOTER_H / 2.0 - BUTTON_CENTER
+        } else {
+            self.shown_h() - H
+        }
+    }
+
+    /// 紅字的位置。不能捲動時視窗高度固定，所以沒有多出的間隔。
+    fn error_rect(&self) -> D2D_RECT_F {
+        let gap = if self.scrollable() { ERROR_GAP } else { 0.0 };
+        form_error_rect(self.footer_dy() + gap)
+    }
+
+    /// 捲動區的高度，也就是底部區域的頂端。
+    pub fn scroll_area_h(&self) -> f32 {
+        if !self.scrollable() {
+            return self.shown_h() - FOOTER_H;
+        }
+        let error = if self.form_error().is_some() {
+            ERROR_ROW
+        } else {
+            0.0
+        };
+        // 對齊實體像素，Direct2D 的裁切和輸入框的裁切才會在同一條線上
+        let h = self.view_h - SCROLL_FOOTER_H - error;
+        (h * self.dpi / 96.0).floor() * 96.0 / self.dpi
+    }
+
+    fn max_scroll(&self) -> f32 {
+        if self.scrollable() {
+            (form_height(self.adv_open) - FOOTER_H - self.scroll_area_h()).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// 捲動中。這段期間輸入框的文字用擷取的圖片畫。拖曳捲動條是直接操作，所以減少動態時
+    /// 也使用圖片。減少動態時滾輪直接到位，不會進入這個狀態。
+    pub fn scrolling(&self) -> bool {
+        self.page == Page::Form
+            && (self.bar_drag.is_some()
+                || self.scroll.x != self.scroll.target
+                || self.scroll.v != 0.0)
+    }
+
+    /// 捲動中按下滑鼠時直接停在目前的位置。按在捲動條上時不處理。回傳有沒有停下來。
+    pub fn halt_scroll(&mut self, x: f32, y: f32) -> bool {
+        if !self.scrolling() || self.on_bar(x, y) {
+            return false;
+        }
+        let at = self.scroll_x();
+        self.scroll.x = at;
+        self.scroll.target = at;
+        self.scroll.v = 0.0;
+        true
+    }
+
+    /// 這一頁顯示的系統輸入框和它們未捲動時的位置。
+    pub fn edit_boxes(&self) -> [Option<D2D_RECT_F>; EDITS] {
+        std::array::from_fn(|i| {
+            let shown = self.page == Page::Form && (i < FIELDS.len() || self.adv_open);
+            shown.then(|| match i {
+                i if i < FIELDS.len() => edit_rect(i),
+                i if i == FIELDS.len() => adv_edit_rect(),
+                _ => file_types_edit_rect(),
+            })
+        })
+    }
+
+    /// 視窗座標的這一點在哪個輸入框上。
+    pub fn edit_at(&self, x: f32, y: f32) -> Option<usize> {
+        if y >= self.scroll_area_h() {
+            return None;
+        }
+        let at = y + self.scroll_x();
+        self.edit_boxes()
+            .iter()
+            .position(|r| r.as_ref().is_some_and(|r| inside(r, x, at)))
+    }
+
+    /// 目前的捲動距離，對齊實體像素。繪圖、點擊和輸入框的位置都使用這個值。
+    pub fn scroll_x(&self) -> f32 {
+        let x = self.scroll.x.clamp(0.0, self.max_scroll());
+        (x * self.dpi / 96.0).round() * 96.0 / self.dpi
+    }
+
+    /// 視窗內容區的高度改變了（實體像素）。和完整內容的高度只差在換算的進位時，
+    /// 使用完整內容的高度，版面才不會偏移半個像素。
+    pub fn set_client_height(&mut self, px: i32) {
+        let full = if self.page == Page::Form {
+            form_height(self.adv_open)
+        } else {
+            H
+        };
+        self.view_h = if (full * self.dpi / 96.0).round() as i32 == px {
+            full
+        } else {
+            px as f32 * 96.0 / self.dpi
+        };
+        self.clamp_scroll();
+    }
+
+    /// 可捲動的範圍改變之後，位置直接限制在新的範圍。其他頁保留位置。
+    pub fn clamp_scroll(&mut self) {
+        if self.page == Page::Form {
+            let max = self.max_scroll();
+            self.scroll.x = self.scroll.x.clamp(0.0, max);
+            self.scroll.target = self.scroll.target.clamp(0.0, max);
+        }
+    }
+
+    fn scroll_to(&mut self, target: f32) {
+        let target = target.clamp(0.0, self.max_scroll());
+        if target == self.scroll.target {
+            return;
+        }
+        self.scroll.target = target;
+        self.kick();
+        if self.reduced {
+            self.jump_scroll();
+        }
+    }
+
+    /// 捲動直接到目標位置。
+    fn jump_scroll(&mut self) {
+        let before = self.scroll_x();
+        self.scroll.settle();
+        if self.scroll_x() != before {
+            self.rehover();
+        }
+    }
+
+    /// 內容在滑鼠底下移動了，用最後的位置重新判斷反白。拖曳捲動條和按住按鈕時不判斷。
+    fn rehover(&mut self) {
+        if self.bar_drag.is_some() || self.pressed.is_some() {
+            return;
+        }
+        if let Some((x, y)) = self.mouse {
+            self.bar_hover = self.on_bar(x, y);
+            self.hover = self.hit(x, y);
+        }
+    }
+
+    /// Page Up、Page Down 移動的距離。
+    fn page_step(&self) -> f32 {
+        (self.scroll_area_h() - PAGE_OVERLAP).max(0.0)
+    }
+
+    /// 滑鼠滾輪。`notch` 是滾一格的距離，不超過一頁。回傳有沒有處理。
+    pub fn wheel(&mut self, delta: f32, notch: f32) -> bool {
+        if self.max_scroll() <= 0.0 || self.pressed.is_some() || self.bar_drag.is_some() {
+            return false;
+        }
+        let notch = notch.min(self.page_step());
+        self.scroll_to(self.scroll.target - delta / 120.0 * notch);
+        true
+    }
+
+    /// Page Up、Page Down。回傳有沒有處理。
+    pub fn page_scroll(&mut self, up: bool) -> bool {
+        if self.max_scroll() <= 0.0 {
+            return false;
+        }
+        let step = self.page_step();
+        let step = if up { -step } else { step };
+        self.scroll_to(self.scroll.target + step);
+        true
+    }
+
+    /// 讓捲動區裡的項目完整可見。底部的項目不捲動。
+    pub fn reveal_stop(&mut self, stop: Stop) {
+        if self.max_scroll() <= 0.0 {
+            return;
+        }
+        let mut r = match stop {
+            Stop::Edit(i) if i < FIELDS.len() => field_box(FIELDS[i].1),
+            Stop::Edit(i) if i == FIELDS.len() => field_box(adv_label_y()),
+            Stop::Edit(_) => file_types_box(),
+            Stop::Btn(hit) if is_footer(hit) => return,
+            Stop::Btn(hit) => {
+                let items = layout_with(Page::Form, 0, 0, self.adv_open, self.lang);
+                let Some((_, r)) = items.into_iter().find(|(h, _)| *h == hit) else {
+                    return;
+                };
+                r
+            }
+        };
+        // 有標籤的欄位要連標籤一起看得到，標籤在框上方
+        if matches!(stop, Stop::Edit(_) | Stop::Btn(Hit::MainExe | Hit::PathExe)) {
+            r.top -= LABEL_H;
+        }
+        let area = self.scroll_area_h();
+        let at = self.scroll.target;
+        if r.top < at {
+            self.scroll_to(r.top - REVEAL_MARGIN);
+        } else if r.bottom > at + area {
+            self.scroll_to(r.bottom + REVEAL_MARGIN - area);
+        }
+    }
+
+    /// 和 [`App::reveal_stop`] 相同，但是不使用動畫。開啟系統選單之前使用。
+    pub fn reveal_now(&mut self, stop: Stop) {
+        self.reveal_stop(stop);
+        self.jump_scroll();
+    }
+
+    /// 捲動條的頂端和長度。內容放得下時沒有。
+    fn bar_thumb(&self) -> Option<(f32, f32)> {
+        let max = self.max_scroll();
+        if max <= 0.0 {
+            return None;
+        }
+        let area = self.scroll_area_h();
+        let track = area - 8.0;
+        let len = track * area / (area + max);
+        let top = 4.0 + (track - len) * (self.scroll_x() / max).clamp(0.0, 1.0);
+        Some((top, len))
+    }
+
+    fn on_bar(&self, x: f32, y: f32) -> bool {
+        self.max_scroll() > 0.0
+            && (W - BAR_HIT_W..W).contains(&x)
+            && (0.0..self.scroll_area_h()).contains(&y)
+    }
+
+    /// 拖曳中：依照滑鼠的位置直接改變捲動距離。
+    fn drag_bar(&mut self, y: f32) {
+        let (Some(grab), Some((_, len))) = (self.bar_drag, self.bar_thumb()) else {
+            return;
+        };
+        let max = self.max_scroll();
+        let room = self.scroll_area_h() - 8.0 - len;
+        if room > 0.0 {
+            let x = ((y - grab - 4.0) / room * max).clamp(0.0, max);
+            self.scroll.x = x;
+            self.scroll.v = 0.0;
+            self.scroll.target = x;
+        }
+    }
+
+    pub fn dragging_bar(&self) -> bool {
+        self.bar_drag.is_some()
     }
 
     /// 完成頁提醒、失敗頁訊息各排幾行（版面和畫畫都用這個）。
@@ -1515,29 +1829,59 @@ impl App {
         if self.page == Page::Empty && self.settings_open && !inside(&welcome::panel_rect(), x, y) {
             return Some(Hit::Backdrop);
         }
+        // 填資料頁捲到底部區域後面的項目不可以點
+        let footer = (self.page == Page::Form).then(|| y >= self.scroll_area_h());
         self.layout()
             .into_iter()
+            .filter(|(h, _)| footer.is_none_or(|f| is_footer(*h) == f))
             .find(|(h, r)| self.enabled(*h) && inside(r, x, y))
             .map(|(h, _)| h)
     }
 
     /// 回傳畫面要不要重畫。
     pub fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        self.mouse = Some((x, y));
+        if self.bar_drag.is_some() {
+            self.drag_bar(y);
+            return true;
+        }
+        let on_bar = self.on_bar(x, y);
+        let bar_changed = on_bar != self.bar_hover;
+        self.bar_hover = on_bar;
         let h = self.hit(x, y);
         let changed = h != self.hover;
         self.hover = h;
         self.sync_lift();
-        changed
+        changed || bar_changed
     }
 
     pub fn mouse_leave(&mut self) {
+        self.mouse = None;
         self.hover = None;
+        self.bar_hover = false;
         self.tracking = false;
         self.sync_lift();
     }
 
     /// 按下：按在按鈕上才記住，按下去的當下就會變色。滑鼠接手後，鍵盤的焦點框就收掉。
     pub fn mouse_down(&mut self, x: f32, y: f32) {
+        if self.on_bar(x, y)
+            && let Some((top, len)) = self.bar_thumb()
+        {
+            // 按在捲動條上時保持相對位置，按在其他地方時讓捲動條的中心移到滑鼠的位置
+            let grab = if (top..top + len).contains(&y) {
+                y - top
+            } else {
+                len / 2.0
+            };
+            self.bar_drag = Some(grab);
+            self.pressed = None;
+            self.hover = None;
+            self.kfocus = None;
+            self.drag_bar(y);
+            self.sync_lift();
+            return;
+        }
         self.pressed = self.hit(x, y);
         self.hover = self.pressed;
         self.kfocus = None;
@@ -1546,6 +1890,10 @@ impl App {
 
     /// 放開：還在同一個按鈕上才算點下去。
     pub fn mouse_up(&mut self, x: f32, y: f32) -> Option<Hit> {
+        if self.bar_drag.take().is_some() {
+            self.bar_hover = self.on_bar(x, y);
+            return None;
+        }
         let down = self.pressed.take();
         let up = self.hit(x, y);
         self.hover = up;
@@ -1559,6 +1907,7 @@ impl App {
 
     /// 滑鼠被搶走（跳出別的視窗）：當作取消。
     pub fn mouse_cancel(&mut self) {
+        self.bar_drag = None;
         self.pressed = None;
         self.sync_lift();
     }
@@ -1588,6 +1937,8 @@ impl App {
         self.hover = None;
         self.pressed = None;
         self.kfocus = None;
+        self.bar_drag = None;
+        self.bar_hover = false;
         self.lift = Spring::new(0.0, 0.15, 1.0);
         self.settings_open = false;
         self.panel = 0.0;
@@ -1640,6 +1991,7 @@ impl App {
                 self.source = Some(scan);
                 self.config = config;
                 self.page = Page::Form;
+                self.scroll = Spring::new(0.0, 0.2, 1.0);
                 self.error = None;
                 self.pending = None;
                 self.adv_open = adv_open;
@@ -1708,6 +2060,7 @@ impl App {
         self.adv_open = false;
         self.adv_from = 0.0;
         self.adv_t = None;
+        self.scroll = Spring::new(0.0, 0.2, 1.0);
         // 讓還在算的預覽回來時被丟掉
         self.preview_gen += 1;
     }
@@ -1852,6 +2205,7 @@ impl App {
         let current = self.adv_progress();
         self.adv_open = !self.adv_open;
         self.adv_from = current;
+        self.clamp_scroll();
         self.kick();
         if self.reduced {
             self.adv_t = None;
@@ -1980,6 +2334,11 @@ impl App {
         moving |= self.knob_changeable.run(dt, 0.002, self.reduced);
         moving |= self.knob_update.run(dt, 0.002, self.reduced);
         moving |= self.lift.run(dt, 0.002, self.reduced);
+        let scrolled_from = self.scroll_x();
+        moving |= self.scroll.run(dt, 0.3, self.reduced);
+        if self.scroll_x() != scrolled_from {
+            self.rehover();
+        }
         if let Some(t) = self.adv_t {
             if self.reduced || 1.0 - spring_0_to_1(t + dt, ADV_RESPONSE, ADV_DAMPING) < ADV_EPS {
                 self.adv_t = None;
@@ -2245,7 +2604,15 @@ impl App {
             radiusY: radius,
         };
         let alpha = |c: D2D1_COLOR_F, a: f32| D2D1_COLOR_F { a, ..c };
-        let hits = self.layout();
+        let mut hits = self.layout();
+        // 捲動區是在平移過的座標系畫的，所以這裡把 `layout` 減掉的捲動距離加回去
+        if self.page == Page::Form {
+            let scroll = self.scroll_x();
+            for (_, r) in hits.iter_mut().filter(|(h, _)| !is_footer(*h)) {
+                r.top += scroll;
+                r.bottom += scroll;
+            }
+        }
         // 完成頁剛換過來時，文字和按鈕淡入，製作中的東西淡出
         let pop = self.done_now();
         let fade = if self.page == Page::Done {
@@ -2755,6 +3122,19 @@ impl App {
         };
         let alpha = |c: D2D1_COLOR_F, a: f32| D2D1_COLOR_F { a, ..c };
 
+        // 內容放不下時，上面的部分裁切到底部區域以上，再往上移動
+        let scrollable = self.max_scroll() > 0.0;
+        if scrollable {
+            // SAFETY: 一般 COM 呼叫；在底部區域之前成對還原
+            unsafe {
+                rt.PushAxisAlignedClip(
+                    &rect(0.0, 0.0, W, self.scroll_area_h()),
+                    D2D1_ANTIALIAS_MODE_ALIASED,
+                );
+                rt.SetTransform(&Matrix3x2::translation(0.0, -self.scroll_x()));
+            }
+        }
+
         // 圖示預覽（沒算好之前先留空）
         self.draw_icon(g, preview_rect(), &t);
         let note = match &self.preview {
@@ -3107,43 +3487,98 @@ impl App {
             );
         }
 
+        // 捲動中系統的輸入框看不到，用擷取的圖片畫。位置對齊實體像素，不縮放
+        let k = self.dpi / 96.0;
+        let snap = |v: f32| (v * k).round() / k;
+        for (bmp, r) in g.edit_images.iter().zip(self.edit_boxes()) {
+            let (Some(bmp), Some(r)) = (bmp, r) else {
+                continue;
+            };
+            // SAFETY: 一般 COM 呼叫
+            unsafe {
+                let size = bmp.GetPixelSize();
+                let (left, top) = (snap(r.left), snap(r.top));
+                let to = rect(
+                    left,
+                    top,
+                    left + size.width as f32 / k,
+                    top + size.height as f32 / k,
+                );
+                rt.DrawBitmap(
+                    bmp,
+                    Some(&to),
+                    1.0,
+                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    None,
+                );
+            }
+        }
+
+        if scrollable {
+            // SAFETY: 還原上面的平移和裁切
+            unsafe {
+                rt.SetTransform(&Matrix3x2::identity());
+                rt.PopAxisAlignedClip();
+            }
+        }
+
         // 底下：返回、資料夾資訊、變更資料夾、製作
-        let dy = form_dy(self.adv_open);
+        let dy = self.footer_dy();
+        // 下面還有內容時畫一條分隔線。系統輸入框無法淡出，所以不使用漸層
+        if scrollable && self.scroll_x() < self.max_scroll() - 0.5 {
+            let y = self.scroll_area_h();
+            // SAFETY: 一般 COM 呼叫
+            unsafe { rt.FillRectangle(&rect(0.0, y, W, y + 1.0), color(t.box_border)) };
+        }
         let (folder, stats) = self.source_lines();
         let info = info_rect(dy, lang);
         let info_w = info.right - info.left;
+        // 「N 個檔案，共 X」後面接「安裝到「資料夾名」」，一行放不下就換到第二行
+        let install = texts::INSTALL_TO.fill(lang, &[("p", &form.folder_name())]);
+        let joined = format!("{stats}　{install}");
+        let rows = if fonts.fits_one_line(&joined, &fonts.hint, info_w) {
+            vec![joined]
+        } else {
+            vec![
+                fonts.fit(&stats, &fonts.hint, info_w, 1),
+                fonts.fit(&install, &fonts.hint, info_w, 1),
+            ]
+        };
+        let top = info_text_top(dy, rows.len() + 1);
         // 名稱太長時，`field` 格式本身在畫的時候加上「…」
         draw_text(
             &fonts.fit(&folder, &fonts.field, info_w, 1),
             &fonts.field,
-            rect(info.left, info.top, info.right, info.top + 18.0),
+            rect(info.left, top, info.right, top + 18.0),
             t.text,
         );
-        // 「N 個檔案，共 X」後面接「安裝到「資料夾名」」，一行放不下就換到第二行
-        let install = texts::INSTALL_TO.fill(lang, &[("p", &form.folder_name())]);
-        let joined = format!("{stats}　{install}");
-        let line = |i: usize| {
-            rect(
-                info.left,
-                info.top + 19.0 + 16.0 * i as f32,
-                info.right,
-                info.top + 35.0 + 16.0 * i as f32,
-            )
-        };
-        if fonts.fits_one_line(&joined, &fonts.hint, info_w) {
-            draw_text(&joined, &fonts.hint, line(0), t.sub);
-        } else {
-            let shown = fonts.fit(&stats, &fonts.hint, info_w, 1);
-            draw_text(&shown, &fonts.hint, line(0), t.sub);
-            let shown = fonts.fit(&install, &fonts.hint, info_w, 1);
-            draw_text(&shown, &fonts.hint, line(1), t.sub);
+        for (i, row) in rows.iter().enumerate() {
+            let y = top + 19.0 + 16.0 * i as f32;
+            draw_text(
+                row,
+                &fonts.hint,
+                rect(info.left, y, info.right, y + 16.0),
+                t.sub,
+            );
         }
         button(Hit::Reset, texts::BACK.get(lang), false);
         button(Hit::ChangeFolder, texts::CHANGE_FOLDER.get(lang), false);
         button(Hit::Make, texts::MAKE.get(lang), true);
 
         if let Some(e) = self.form_error() {
-            draw_text(&e, &fonts.error, form_error_rect(dy), t.danger_text);
+            draw_text(&e, &fonts.error, self.error_rect(), t.danger_text);
+        }
+
+        if let Some((top, len)) = self.bar_thumb() {
+            let hot = self.bar_hover || self.bar_drag.is_some();
+            let bar = D2D1_ROUNDED_RECT {
+                rect: rect(W - 7.0, top, W - 4.0, top + len),
+                radiusX: 1.5,
+                radiusY: 1.5,
+            };
+            let c = alpha(t.sub, if hot { 0.8 } else { 0.5 });
+            // SAFETY: 一般 COM 呼叫
+            unsafe { rt.FillRoundedRectangle(&bar, color(c)) };
         }
     }
 }
@@ -3171,6 +3606,8 @@ fn rgb_white() -> D2D1_COLOR_F {
 pub struct Gfx {
     pub rt: ID2D1HwndRenderTarget,
     pub brush: ID2D1SolidColorBrush,
+    /// 捲動中各個輸入框的擷取圖片，其他時候是 `None`
+    pub edit_images: [Option<ID2D1Bitmap>; EDITS],
     /// 兩端、轉角都圓的線（完成頁的勾、失敗頁的叉）
     pub round: ID2D1StrokeStyle,
     /// 圖示預覽，跟著 `App::preview_version` 重做；`icon_ver` 是做這張時的版本
@@ -3449,6 +3886,7 @@ mod tests {
     fn 灰掉的按鈕點不到() {
         let mut app = new_app();
         app.page = Page::Form;
+        app.view_h = form_height(false);
         // 還沒有表單：製作和「用主程式的」都不能按
         let center = |h: Hit| {
             let r = layout(Page::Form)
@@ -3546,6 +3984,8 @@ mod tests {
         app.finish_loading(Loaded {
             result: Ok((scan, None)),
         });
+        // 多數測試看的是沒有捲動的版面，所以給足夠的視窗高度
+        app.view_h = form_height(true);
         app
     }
 
@@ -4170,11 +4610,11 @@ mod tests {
         );
         assert_rect(
             info_rect(form_dy(false), Lang::ZhTw),
-            [108.0, 400.0, 295.0, 452.0],
+            [108.0, 408.0, 295.0, 460.0],
         );
         assert_rect(
             form_error_rect(form_dy(false)),
-            [32.0, 454.0, W - 32.0, 476.0],
+            [32.0, 460.0, W - 32.0, 478.0],
         );
         assert_rect(
             adv_toggle_rect(Lang::ZhTw),
@@ -4197,11 +4637,11 @@ mod tests {
         );
         assert_rect(
             info_rect(form_dy(true), Lang::ZhTw),
-            [108.0, 380.0 + form_dy(true), 295.0, 432.0 + form_dy(true)],
+            [108.0, 388.0 + form_dy(true), 295.0, 440.0 + form_dy(true)],
         );
         assert_rect(
             form_error_rect(form_dy(true)),
-            [32.0, 434.0 + form_dy(true), W - 32.0, 456.0 + form_dy(true)],
+            [32.0, 440.0 + form_dy(true), W - 32.0, 458.0 + form_dy(true)],
         );
         // 新的一區在框裡面，而且跟底下那排不重疊
         let window = rect(0.0, 0.0, W, form_height(true));
@@ -5063,6 +5503,7 @@ mod tests {
         app.finish_loading(Loaded {
             result: Ok((scan, config)),
         });
+        app.view_h = form_height(true);
         app
     }
 
@@ -6071,6 +6512,386 @@ mod tests {
             assert!(!app.animating() && !app.accepts_input());
             app.close_update(false);
             assert!(app.update_panel.is_none());
+        }
+    }
+
+    // ---------- 捲動 ----------
+
+    /// 展開「進階」、視窗高度 600 的填資料頁。
+    fn short_app() -> App {
+        let mut app = app_with_form();
+        app.toggle_advanced();
+        app.adv_t = None;
+        app.view_h = 600.0;
+        app
+    }
+
+    fn settle_scroll(app: &mut App) {
+        app.scroll.settle();
+    }
+
+    fn scroll_to_bottom(app: &mut App) {
+        app.wheel(-120.0 * 100.0, 48.0);
+        settle_scroll(app);
+    }
+
+    fn rect_values(items: &[(Hit, D2D_RECT_F)]) -> Vec<(Hit, [f32; 4])> {
+        items
+            .iter()
+            .map(|(h, r)| (*h, [r.left, r.top, r.right, r.bottom]))
+            .collect()
+    }
+
+    #[test]
+    fn 放得下時不能捲動_版面和原本相同() {
+        let mut app = app_with_form();
+        app.toggle_advanced();
+        app.view_h = form_height(true);
+        assert_eq!(app.max_scroll(), 0.0);
+        assert_eq!(
+            rect_values(&app.layout()),
+            rect_values(&layout_with(Page::Form, 0, 0, true, Lang::ZhTw))
+        );
+        assert!(!app.wheel(-120.0, 96.0));
+        assert_eq!(app.scroll_x(), 0.0);
+    }
+
+    #[test]
+    fn 放不下時底部固定在視窗底部() {
+        let mut app = short_app();
+        for bottom in [false, true] {
+            if bottom {
+                scroll_to_bottom(&mut app);
+                assert!(app.scroll_x() > 0.0);
+            }
+            let items = app.layout();
+            // 按鈕在底部區域中上下留白相同
+            let area = app.scroll_area_h();
+            assert_eq!(area, 600.0 - SCROLL_FOOTER_H);
+            for (_, r) in items.iter().filter(|(h, _)| is_footer(*h)) {
+                assert_eq!(r.top - area, 600.0 - r.bottom);
+            }
+        }
+    }
+
+    #[test]
+    fn 捲動後點擊的位置跟著移動() {
+        let mut app = short_app();
+        let old = scope_changeable_row();
+        scroll_to_bottom(&mut app);
+        let new = hit_rect(&app.layout(), Hit::ScopeChangeable);
+        assert_eq!(
+            app.hit(new.left + 1.0, new.top + 1.0),
+            Some(Hit::ScopeChangeable)
+        );
+        assert_eq!(app.hit(old.left + 1.0, old.top + 1.0), None);
+    }
+
+    #[test]
+    fn 底部區域後面的項目點不到() {
+        let app = short_app();
+        let row = desktop_row();
+        assert_eq!(app.hit(row.right - 1.0, row.top + 1.0), None);
+    }
+
+    #[test]
+    fn 滾輪不會超出範圍() {
+        let mut app = short_app();
+        for _ in 0..50 {
+            app.wheel(120.0, 48.0);
+        }
+        settle_scroll(&mut app);
+        assert_eq!(app.scroll_x(), 0.0);
+        app.wheel(-30.0, 48.0);
+        assert_eq!(app.scroll.target, 12.0);
+        for _ in 0..50 {
+            app.wheel(-120.0, 48.0);
+        }
+        settle_scroll(&mut app);
+        assert_eq!(app.scroll.x, app.max_scroll());
+        assert_eq!(app.scroll_x(), app.max_scroll());
+    }
+
+    #[test]
+    fn 按住開關時不處理滾輪() {
+        let mut app = short_app();
+        let row = switch_row(Lang::ZhTw);
+        app.mouse_down(row.left + 1.0, row.top + 1.0);
+        assert!(!app.wheel(-120.0, 96.0));
+    }
+
+    #[test]
+    fn page_鍵移動一頁() {
+        let mut app = short_app();
+        assert!(app.page_scroll(false));
+        assert_eq!(
+            app.scroll.target,
+            app.max_scroll().min(600.0 - FOOTER_H - 48.0)
+        );
+        assert!(app.page_scroll(true));
+        assert_eq!(app.scroll.target, 0.0);
+    }
+
+    #[test]
+    fn tab_到看不見的項目會捲動到可見() {
+        let mut app = short_app();
+        let stops = app.tab_stops();
+        // 往下走時從最上面開始，往上走時從最下面開始
+        for down in [true, false] {
+            let mut order = stops.clone();
+            if down {
+                app.wheel(120.0 * 100.0, 48.0);
+            } else {
+                order.reverse();
+                app.wheel(-120.0 * 100.0, 48.0);
+            }
+            settle_scroll(&mut app);
+            for stop in order {
+                app.reveal_stop(stop);
+                settle_scroll(&mut app);
+                let s = app.scroll_x();
+                let shifted = |b: D2D_RECT_F| rect(b.left, b.top - s, b.right, b.bottom - s);
+                let (r, label) = match stop {
+                    Stop::Btn(h) if is_footer(h) => continue,
+                    Stop::Btn(h @ (Hit::MainExe | Hit::PathExe)) => {
+                        (hit_rect(&app.layout(), h), 20.0)
+                    }
+                    Stop::Btn(h) => (hit_rect(&app.layout(), h), 0.0),
+                    Stop::Edit(i) => {
+                        let b = match i {
+                            0..4 => field_box(FIELDS[i].1),
+                            4 => field_box(adv_label_y()),
+                            _ => file_types_box(),
+                        };
+                        (shifted(b), 20.0)
+                    }
+                };
+                assert!(
+                    r.top - label >= 0.0 && r.bottom <= app.scroll_area_h(),
+                    "{stop:?} {down}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 捲動之後反白跟著滑鼠的位置更新() {
+        for reduced in [false, true] {
+            let mut app = short_app();
+            app.read_reduced = if reduced { || true } else { || false };
+            let r = adv_toggle_rect(Lang::ZhTw);
+            let (x, y) = center(&r);
+            app.mouse_move(x, y);
+            assert_eq!(app.hover, Some(Hit::Advanced));
+            app.wheel(-120.0, 48.0);
+            let now = Instant::now();
+            for _ in 0..200 {
+                app.step_dt(1.0 / 60.0, now);
+            }
+            assert_eq!(app.scroll_x(), 48.0);
+            assert_eq!(app.hover, app.hit(x, y));
+            assert_ne!(app.hover, Some(Hit::Advanced));
+            // 滑鼠離開之後沒有位置
+            app.mouse_leave();
+            app.wheel(120.0, 48.0);
+            for _ in 0..200 {
+                app.step_dt(1.0 / 60.0, now);
+            }
+            assert_eq!(app.hover, None);
+        }
+    }
+
+    #[test]
+    fn 收起進階後位置回到範圍內() {
+        let mut app = short_app();
+        scroll_to_bottom(&mut app);
+        app.toggle_advanced();
+        assert_eq!(app.max_scroll(), 0.0);
+        assert_eq!((app.scroll.x, app.scroll.target), (0.0, 0.0));
+    }
+
+    #[test]
+    fn 視窗高度改變後位置限制在新的範圍() {
+        let mut app = short_app();
+        scroll_to_bottom(&mut app);
+        app.set_client_height(800);
+        assert_eq!((app.scroll.x, app.scroll.target), (90.0, 90.0));
+    }
+
+    #[test]
+    fn 視窗高度和內容只差進位時使用內容高度() {
+        let mut app = short_app();
+        app.dpi = 120.0;
+        app.set_client_height(1108);
+        assert_eq!(app.view_h, form_height(true));
+        assert_eq!(app.max_scroll(), 0.0);
+    }
+
+    #[test]
+    fn 開啟新的資料夾後回到最上面() {
+        let mut app = short_app();
+        scroll_to_bottom(&mut app);
+        app.start_loading("app".into());
+        app.finish_loading(Loaded {
+            result: Ok((moved_scan(), None)),
+        });
+        assert_eq!((app.scroll.x, app.scroll.target), (0.0, 0.0));
+    }
+
+    #[test]
+    fn 更換資料夾時保留位置() {
+        let mut app = short_app();
+        scroll_to_bottom(&mut app);
+        let at = app.scroll_x();
+        app.begin_change("app".into());
+        app.finish_change(Ok(moved_scan()));
+        assert_eq!(app.scroll_x(), at);
+    }
+
+    #[test]
+    fn 拖曳捲動條() {
+        let mut app = short_app();
+        app.wheel(-120.0, 96.0);
+        settle_scroll(&mut app);
+        let (top, len) = app.bar_thumb().unwrap();
+        // 按在捲動條上不會跳動
+        app.mouse_down(W - 5.0, top + 3.0);
+        assert!(app.dragging_bar());
+        assert!((app.scroll_x() - 96.0).abs() < 0.01);
+        app.mouse_move(W - 100.0, 2000.0);
+        assert_eq!(app.scroll_x(), app.max_scroll());
+        assert_eq!(app.mouse_up(W - 5.0, 2000.0), None);
+        app.mouse_move(W - 5.0, 0.0);
+        assert_eq!(app.scroll_x(), app.max_scroll());
+        // 按在空白處時捲動條的中心移到滑鼠的位置
+        app.scroll = Spring::new(0.0, 0.2, 1.0);
+        let y = 345.0;
+        app.mouse_down(W - 5.0, y);
+        let (top, _) = app.bar_thumb().unwrap();
+        assert!((top + len / 2.0 - y).abs() < 1.0);
+        app.mouse_cancel();
+        assert!(!app.dragging_bar());
+    }
+
+    #[test]
+    fn 減少動態時捲動直接到位() {
+        let mut app = short_app();
+        app.read_reduced = || true;
+        app.wheel(-120.0, 48.0);
+        assert_eq!(app.scroll_x(), 48.0);
+    }
+
+    #[test]
+    fn 捲動距離對齊實體像素() {
+        for dpi in [96.0, 120.0, 144.0, 168.0] {
+            let mut app = short_app();
+            app.dpi = dpi;
+            app.wheel(-31.0, 96.0);
+            settle_scroll(&mut app);
+            let px = app.scroll_x() * dpi / 96.0;
+            assert!((px - px.round()).abs() < 0.001, "{dpi}: {px}");
+        }
+    }
+
+    #[test]
+    fn 捲動中的狀態() {
+        let mut app = short_app();
+        assert!(!app.scrolling());
+        app.wheel(-120.0, 96.0);
+        assert!(app.scrolling());
+        let now = Instant::now();
+        for _ in 0..200 {
+            app.step_dt(1.0 / 60.0, now);
+        }
+        assert!(!app.scrolling());
+        app.mouse_down(W - 5.0, 100.0);
+        assert!(app.scrolling());
+        app.mouse_up(W - 5.0, 100.0);
+        assert!(!app.scrolling());
+        app.read_reduced = || true;
+        app.wheel(-120.0, 96.0);
+        assert!(!app.scrolling());
+        app.mouse_down(W - 5.0, 100.0);
+        assert!(app.scrolling());
+        app.mouse_up(W - 5.0, 100.0);
+        assert!(!app.scrolling());
+    }
+
+    #[test]
+    fn 捲動中按下滑鼠就停在目前的位置() {
+        let mut app = short_app();
+        app.wheel(-120.0, 96.0);
+        app.step_dt(1.0 / 60.0, Instant::now());
+        let at = app.scroll_x();
+        assert!(!app.halt_scroll(W - 5.0, 100.0));
+        assert!(app.halt_scroll(100.0, 100.0));
+        assert!(!app.scrolling());
+        assert_eq!(app.scroll_x(), at);
+        let r = edit_rect(3);
+        assert_eq!(app.edit_at(r.left + 1.0, r.top + 1.0 - at), Some(3));
+        assert_eq!(app.edit_at(r.left + 1.0, app.scroll_area_h() + 1.0), None);
+    }
+
+    #[test]
+    fn 滾輪每格的距離() {
+        let mut app = short_app();
+        app.wheel(-120.0, 96.0);
+        assert_eq!(app.scroll.target, 96.0);
+        // 一頁，內容較短時停在底端
+        app.scroll = Spring::new(0.0, 0.2, 1.0);
+        app.wheel(-120.0, f32::MAX);
+        assert_eq!(app.scroll.target, app.page_step().min(app.max_scroll()));
+        app.scroll = Spring::new(0.0, 0.2, 1.0);
+        app.wheel(-120.0, 0.0);
+        assert_eq!(app.scroll.target, 0.0);
+    }
+
+    #[test]
+    fn 紅字只讓底部區域變高() {
+        let mut app = short_app();
+        let gap = |app: &App| hit_rect(&app.layout(), Hit::Make).top - app.scroll_area_h();
+        let (area, above, max) = (app.scroll_area_h(), gap(&app), app.max_scroll());
+        app.reject("紅字");
+        assert_eq!(app.scroll_area_h(), area - ERROR_ROW);
+        assert_eq!(app.max_scroll(), max + ERROR_ROW);
+        assert_eq!(gap(&app), above);
+        let red = app.error_rect();
+        assert!(red.top >= hit_rect(&app.layout(), Hit::Make).bottom);
+        assert!(red.top - info_rect(app.footer_dy(), app.lang).bottom >= 6.0);
+        assert!(red.top >= app.scroll_area_h() && red.bottom <= 600.0);
+        // 紅字消失後位置限制在新的範圍
+        app.wheel(-120.0 * 100.0, 96.0);
+        settle_scroll(&mut app);
+        app.error = None;
+        app.clamp_scroll();
+        assert_eq!(app.scroll.x, max);
+    }
+
+    #[test]
+    fn 資料夾資訊和按鈕垂直置中() {
+        let button = make_rect(0.0, Lang::ZhTw);
+        let center = (button.top + button.bottom) / 2.0;
+        for (lines, height) in [(2, 35.0), (3, 51.0)] {
+            let top = info_text_top(0.0, lines);
+            assert_eq!(top + height / 2.0, center);
+            let info = info_rect(0.0, Lang::ZhTw);
+            assert!(top >= info.top && top + height <= info.bottom);
+        }
+    }
+
+    #[test]
+    fn 紅字在四種語言都放得下() {
+        let dw = factory();
+        for lang in Lang::ALL {
+            let fonts = Fonts::new(&dw, lang).unwrap();
+            let r = form_error_rect(0.0);
+            for s in [
+                texts::DROP_REJECTED.get(lang).to_string(),
+                texts::MAIN_MISSING.fill(lang, &[("p", "App.exe")]),
+            ] {
+                let (_, h) = text::measure(&dw, &s, &fonts.error, width(&r));
+                assert!(h <= r.bottom - r.top, "{s}: {h}");
+            }
         }
     }
 }

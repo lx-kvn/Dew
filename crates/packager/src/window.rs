@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::System::Com::*;
@@ -36,8 +37,8 @@ use crate::texts;
 use crate::update::{self, CheckError, Checked};
 use crate::update_panel::{self, Start};
 use crate::view::{
-    App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop, UpdateState, W,
-    adv_edit_rect, edit_rect, field_box, file_types_edit_rect, form_height, path_box,
+    App, EDITS, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop,
+    UpdateState, W, field_box, form_height, path_box,
 };
 use crate::welcome;
 use ui::color::{DARK, LIGHT};
@@ -68,9 +69,9 @@ const WM_JOB: u32 = WM_APP + 9;
 const MSG_BUDGET_MS: f64 = 2.5;
 /// 打字欄位的控制項 ID 從這個開始（名稱、版本、發行者、可讀 ID、撞名時的名稱、可開啟的檔案類型）。
 const EDIT_ID: usize = 100;
-const EDIT_COUNT: usize = 6;
-/// 原本就有的四個欄位數量；第五個（撞名時的名稱）和第六個（可開啟的檔案類型）只在展開「進階」時出現。
-const BASE_EDIT_COUNT: usize = 4;
+/// 滾輪設定是「一次一個畫面」時，`SPI_GETWHEELSCROLLLINES` 的值。
+const WHEEL_PAGESCROLL: u32 = u32::MAX;
+const EDIT_COUNT: usize = EDITS;
 
 /// 背景執行緒把結果放這裡，再用 `PostMessageW` 叫視窗來拿。
 /// 讀取中不收新的東西，所以同時最多只有一份。
@@ -126,6 +127,26 @@ struct Res {
     update_json: Option<PathBuf>,
     /// 開啟視窗時的自動檢查還沒執行，因為更新面板開著
     check_deferred: bool,
+    /// 手測用：填資料頁的內容高度上限（DIP）
+    max_height: Option<f32>,
+    /// 各個輸入框目前的位置和裁切範圍。`None` 表示要重新設定
+    placed: [Option<Place>; EDIT_COUNT],
+    /// 捲動中：輸入框的區域是空的，文字用圖片畫
+    imaging: bool,
+    /// 視窗最小化時沒有調整大小，還原之後要補做
+    refit_pending: bool,
+}
+
+/// 一個輸入框的位置（像素）和可見的部分。
+#[derive(Clone, Copy, PartialEq)]
+struct Place {
+    show: bool,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    /// 可見部分的上緣和下緣（相對於輸入框）。`None` 是全部可見
+    clip: Option<(i32, i32)>,
 }
 
 thread_local! {
@@ -710,6 +731,7 @@ pub(crate) fn make_gfx(
                 stock: None,
                 recent: Vec::new(),
                 recent_ver: None,
+                edit_images: Default::default(),
             })
         })
     }
@@ -732,13 +754,54 @@ pub(crate) fn make_round(d2d: &ID2D1Factory) -> Result<ID2D1StrokeStyle> {
 }
 
 fn render(hwnd: HWND) {
-    let dpi = with_app(|a| a.dpi).unwrap_or(96.0);
+    let Some((dpi, scrolling, on_form)) = with_app(|a| {
+        // 紅字出現或消失會改變捲動區的高度
+        a.clamp_scroll();
+        (a.dpi, a.scrolling(), a.page == Page::Form)
+    }) else {
+        return;
+    };
+    let ready = with_res(|r| {
+        if r.gfx.is_none() {
+            r.gfx = make_gfx(&r.d2d, hwnd, dpi, &r.round).ok();
+        }
+        r.gfx.is_some()
+    })
+    .unwrap_or(false);
+    if !ready {
+        return;
+    }
+    let imaging = with_res(|r| r.imaging).unwrap_or(false);
+    // 停下來的這一格仍然用圖片畫好，之後才放回系統的輸入框
+    let stopping = imaging && !scrolling && on_form;
+    let images = (scrolling || stopping)
+        .then(|| capture_edits(dpi))
+        .flatten();
+    if !stopping {
+        if scrolling && images.is_some() {
+            if !imaging {
+                hide_edit_text();
+            }
+        } else {
+            // 包含擷取失敗時改用移動輸入框的方式
+            with_res(|r| r.imaging = false);
+            place_edits(hwnd);
+        }
+    }
+    with_res(|r| {
+        let Some(g) = r.gfx.as_mut() else {
+            return;
+        };
+        g.edit_images = Default::default();
+        if let Some(images) = &images {
+            for (slot, image) in g.edit_images.iter_mut().zip(images) {
+                *slot = image.as_ref().and_then(|i| i.to_d2d(&g.rt, dpi));
+            }
+        }
+    });
     with_res(|r| {
         if r.gfx.is_none() {
-            match make_gfx(&r.d2d, hwnd, dpi, &r.round) {
-                Ok(g) => r.gfx = Some(g),
-                Err(_) => return,
-            }
+            return;
         }
         let g = r.gfx.as_mut().unwrap();
         // 預覽內容換了就重做圖（跟 DPI 有關，所以放在畫圖資源裡）
@@ -777,6 +840,114 @@ fn render(hwnd: HWND) {
             }
         }
     });
+    if stopping {
+        with_res(|r| r.imaging = false);
+        place_edits(hwnd);
+    }
+}
+
+/// 擷取到的一個輸入框的內容。
+struct Capture {
+    w: i32,
+    h: i32,
+    pixels: Vec<u32>,
+}
+
+impl Capture {
+    fn to_d2d(&self, rt: &ID2D1HwndRenderTarget, dpi: f32) -> Option<ID2D1Bitmap> {
+        let size = D2D_SIZE_U {
+            width: self.w as u32,
+            height: self.h as u32,
+        };
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                // GDI 不寫透明度
+                alphaMode: D2D1_ALPHA_MODE_IGNORE,
+            },
+            dpiX: dpi,
+            dpiY: dpi,
+        };
+        // SAFETY: pixels 有 w*h 個像素，一列 w*4 位元組，呼叫期間有效
+        unsafe {
+            rt.CreateBitmap(
+                size,
+                Some(self.pixels.as_ptr().cast()),
+                self.w as u32 * 4,
+                &props,
+            )
+        }
+        .ok()
+    }
+}
+
+/// 請輸入框把完整的內容畫到記憶體。任何一個失敗就回傳 `None`。
+/// 輸入框會回頭問顏色和字型，呼叫時不能借著狀態。
+fn capture_edits(dpi: f32) -> Option<[Option<Capture>; EDIT_COUNT]> {
+    let boxes = with_app(|a| a.edit_boxes())?;
+    let edits = with_res(|r| r.edits)?;
+    let px = |v: f32| (v * dpi / 96.0).round() as i32;
+    let mut out: [Option<Capture>; EDIT_COUNT] = Default::default();
+    for ((e, r), slot) in edits.iter().zip(boxes).zip(&mut out) {
+        if let Some(r) = r {
+            *slot = Some(capture(*e, px(r.right - r.left), px(r.bottom - r.top))?);
+        }
+    }
+    Some(out)
+}
+
+fn capture(e: HWND, w: i32, h: i32) -> Option<Capture> {
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            // 負值是由上往下排
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: DC 和點陣圖由本函式建立，用完刪除；bits 指向 w*h 個像素，刪除前複製出來
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
+        let mut bits = std::ptr::null_mut();
+        let Ok(bmp) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return None;
+        };
+        let old = SelectObject(dc, bmp.into());
+        SendMessageW(
+            e,
+            WM_PRINTCLIENT,
+            Some(WPARAM(dc.0 as usize)),
+            Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize)),
+        );
+        let _ = GdiFlush();
+        let pixels = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize).to_vec();
+        SelectObject(dc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+        Some(Capture { w, h, pixels })
+    }
+}
+
+/// 開始用圖片畫：輸入框的區域設為空的，位置和焦點都不變。不要求重畫，畫面由接下來的一格蓋掉。
+fn hide_edit_text() {
+    let Some(edits) = with_res(|r| {
+        r.imaging = true;
+        r.placed = [None; EDIT_COUNT];
+        r.edits
+    }) else {
+        return;
+    };
+    for e in edits {
+        set_clip(e, 0, Some((0, 0)), false);
+    }
 }
 
 /// 把預覽的 PNG（或 Windows 一般的程式圖示）縮成剛好 96 DIP 的圖。
@@ -913,27 +1084,32 @@ extern "system" fn file_types_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     // SAFETY: old 是替換前系統給的視窗程序，訊息原樣轉交
     let result = unsafe { CallWindowProcW(old, hwnd, msg, wp, lp) };
     if msg == WM_PAINT {
-        // SAFETY: hwnd 是本程式的輸入框；繪製前後都成對還原 caret 和 GDI 物件
+        // SAFETY: hwnd 是本程式的輸入框；繪製前後都成對還原 caret 和 DC
         unsafe {
             if GetWindowTextLengthW(hwnd) == 0 {
                 let _ = HideCaret(Some(hwnd));
-                draw_file_types_cue(hwnd);
+                let hdc = GetDC(Some(hwnd));
+                if !hdc.is_invalid() {
+                    draw_file_types_cue(hwnd, hdc);
+                    let _ = ReleaseDC(Some(hwnd), hdc);
+                }
                 let _ = ShowCaret(Some(hwnd));
             }
         }
+    }
+    // 捲動中擷取圖片時，範例文字畫在指定的 DC
+    // SAFETY: hwnd 是本程式的輸入框
+    if msg == WM_PRINTCLIENT && unsafe { GetWindowTextLengthW(hwnd) } == 0 {
+        draw_file_types_cue(hwnd, HDC(wp.0 as _));
     }
     result
 }
 
 /// 在編號 5 輸入框的格式矩形內畫範例文字。呼叫端確認輸入框是空的。
-fn draw_file_types_cue(hwnd: HWND) {
+fn draw_file_types_cue(hwnd: HWND, hdc: HDC) {
     let (color, lang) = FILE_TYPES_CUE.with(Cell::get);
-    // SAFETY: hwnd 是本程式的輸入框；DC 和選入的字型用完都還原
+    // SAFETY: hwnd 是本程式的輸入框；選入的字型用完都還原
     unsafe {
-        let hdc = GetDC(Some(hwnd));
-        if hdc.is_invalid() {
-            return;
-        }
         let font = HFONT(SendMessageW(hwnd, WM_GETFONT, None, None).0 as _);
         let old_font = if font.is_invalid() {
             None
@@ -959,7 +1135,6 @@ fn draw_file_types_cue(hwnd: HWND) {
         if let Some(old) = old_font {
             SelectObject(hdc, old);
         }
-        let _ = ReleaseDC(Some(hwnd), hdc);
     }
 }
 
@@ -977,8 +1152,15 @@ fn invalidate_file_types_edit() {
 /// 輸入框只在填資料頁出現，位置對齊自己畫的框；第 5 個和第 6 個輸入框都只在展開「進階」時出現。
 /// DPI 變了字型也跟著換。藏起有焦點的輸入框之前先把焦點移走，不然會留著焦點框。
 fn place_edits(hwnd: HWND) {
-    let Some((dpi, on_form, adv_open)) = with_app(|a| (a.dpi, a.page == Page::Form, a.adv_open))
-    else {
+    let Some((dpi, scrolling, boxes, scroll, area)) = with_app(|a| {
+        (
+            a.dpi,
+            a.scrolling(),
+            a.edit_boxes(),
+            a.scroll_x(),
+            a.scroll_area_h(),
+        )
+    }) else {
         return;
     };
     let Some((edits, family, font_dpi)) = with_res(|r| (r.edits, r.fonts.family, r.font_dpi))
@@ -1003,33 +1185,146 @@ fn place_edits(hwnd: HWND) {
             }
         }
     }
+    // 捲動中輸入框留在原位，停下來之後才移動
+    if scrolling && with_res(|r| r.imaging).unwrap_or(false) {
+        return;
+    }
+    let Some(old) = with_res(|r| {
+        r.imaging = false;
+        r.placed
+    }) else {
+        return;
+    };
     let px = |v: f32| (v * dpi / 96.0).round() as i32;
-    for (i, e) in edits.iter().enumerate() {
-        let show = on_form && (i < BASE_EDIT_COUNT || adv_open);
-        let r = if i < BASE_EDIT_COUNT {
-            edit_rect(i)
-        } else if i == BASE_EDIT_COUNT {
-            adv_edit_rect()
-        } else {
-            file_types_edit_rect()
-        };
-        // SAFETY: e 是本視窗的子視窗；先移走焦點再藏起來
-        unsafe {
-            if !show && GetFocus() == *e {
+    let (scroll_px, area_px) = (px(scroll), px(area));
+    let places: [Place; EDIT_COUNT] = std::array::from_fn(|i| {
+        let show = boxes[i].is_some();
+        let r = boxes[i].unwrap_or_default();
+        let (y, h) = (px(r.top) - scroll_px, px(r.bottom - r.top));
+        let top = (-y).clamp(0, h);
+        let bottom = (area_px - y).clamp(top, h);
+        // 只有一部分在捲動區內時裁切成可見的部分。不可以隱藏，隱藏會失去焦點
+        let scrollable = scroll_px > 0 || y + h > area_px;
+        Place {
+            show,
+            x: px(r.left),
+            y,
+            w: px(r.right - r.left),
+            h,
+            clip: (show && scrollable && (top, bottom) != (0, h)).then_some((top, bottom)),
+        }
+    });
+    let moved = |i: usize| {
+        old[i].is_none_or(|o| {
+            let n = places[i];
+            (o.x, o.y, o.w, o.h) != (n.x, n.y, n.w, n.h)
+        })
+    };
+    // 位置不明（`None`）的輸入框區域已經是空的，或還沒有顯示過
+    // SAFETY: edits 都是本視窗的子視窗；先移走焦點再藏起來
+    unsafe {
+        for (i, e) in edits.iter().enumerate() {
+            if !places[i].show && GetFocus() == *e {
                 let _ = SetFocus(Some(hwnd));
             }
-            let _ = SetWindowPos(
-                *e,
+            // 移動之前區域是空的，才不會看到沒有裁切的文字
+            if moved(i) && old[i].is_some() {
+                set_clip(*e, places[i].w, Some((0, 0)), false);
+            }
+        }
+        // 一次移動全部的輸入框
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+        let mut batch = BeginDeferWindowPos(EDIT_COUNT as i32).ok();
+        for (i, e) in edits.iter().enumerate() {
+            let p = places[i];
+            let Some(current) = batch.filter(|_| moved(i)) else {
+                continue;
+            };
+            batch = DeferWindowPos(current, *e, None, p.x, p.y, p.w, p.h, flags).ok();
+        }
+        if batch.is_none_or(|b| EndDeferWindowPos(b).is_err()) {
+            for (i, e) in edits.iter().enumerate() {
+                let p = places[i];
+                if moved(i) {
+                    let _ = SetWindowPos(*e, None, p.x, p.y, p.w, p.h, flags);
+                }
+            }
+        }
+        for (i, e) in edits.iter().enumerate() {
+            let p = places[i];
+            if old[i] == Some(p) {
+                continue;
+            }
+            set_clip(*e, p.w, p.clip, true);
+            let _ = ShowWindow(*e, if p.show { SW_SHOW } else { SW_HIDE });
+            // 和視窗內容在同一格畫好
+            let _ = RedrawWindow(
+                Some(*e),
                 None,
-                px(r.left),
-                px(r.top),
-                px(r.right - r.left),
-                px(r.bottom - r.top),
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                None,
+                RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW,
             );
-            let _ = ShowWindow(*e, if show { SW_SHOW } else { SW_HIDE });
         }
     }
+    with_res(|r| r.placed = places.map(Some));
+}
+
+/// 設定輸入框可見的部分，`None` 是全部可見。
+fn set_clip(e: HWND, w: i32, clip: Option<(i32, i32)>, redraw: bool) {
+    // SAFETY: e 是本視窗的子視窗；區域設定成功之後由系統管理，失敗時自己刪除
+    unsafe {
+        let region = clip.map(|(top, bottom)| CreateRectRgn(0, top, w, bottom));
+        if SetWindowRgn(e, region, redraw) == 0
+            && let Some(region) = region
+        {
+            let _ = DeleteObject(region.into());
+        }
+    }
+}
+
+/// 捲動位置改變之後立刻重畫，輸入框在畫的時候一起處理。
+fn redraw_scroll(hwnd: HWND) {
+    invalidate(hwnd);
+    // SAFETY: 本視窗
+    unsafe {
+        let _ = UpdateWindow(hwnd);
+    }
+}
+
+/// 系統設定的滾輪每格距離。一行是 32 DIP。
+fn wheel_notch() -> f32 {
+    let mut lines: u32 = 3;
+    // SAFETY: 這個參數寫入一個 u32
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some(&mut lines as *mut u32 as _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    match read {
+        Err(_) => 3.0 * 32.0,
+        // 一次一頁。`App::wheel` 限制在一頁以內
+        Ok(()) if lines == WHEEL_PAGESCROLL => f32::MAX,
+        Ok(()) => lines as f32 * 32.0,
+    }
+}
+
+/// 滑鼠滾輪。按住 Ctrl 時不處理。回傳有沒有處理。
+fn on_wheel(hwnd: HWND, wp: WPARAM) -> bool {
+    // MK_CONTROL
+    if wp.0 & 0x0008 != 0 {
+        return false;
+    }
+    let delta = ((wp.0 >> 16) & 0xffff) as u16 as i16 as f32;
+    let notch = wheel_notch();
+    if !with_app(|a| a.wheel(delta, notch)).unwrap_or(false) {
+        return false;
+    }
+    // 減少動態時位置已經改變
+    redraw_scroll(hwnd);
+    true
 }
 
 /// 把狀態裡的字填進輸入框（字一樣的不碰，免得游標跳走）。
@@ -1233,13 +1528,18 @@ fn do_action(hwnd: HWND, hit: Hit) {
 /// Esc 在完成頁等於「製作另一個」。
 /// 輸入框會自己吃掉這些鍵，所以在訊息送出去之前先看。回傳 `true` 就是處理掉了。
 fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
+    // 滾輪訊息會傳給輸入框，所以也要在送出去之前先看
+    if msg.message == WM_MOUSEWHEEL {
+        let ours = msg.hwnd == hwnd || with_res(|r| r.edits.contains(&msg.hwnd)).unwrap_or(false);
+        return ours && on_wheel(hwnd, msg.wParam);
+    }
     if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
         return false;
     }
     let key = VIRTUAL_KEY(msg.wParam.0 as u16);
     if !matches!(
         key,
-        VK_TAB | VK_RETURN | VK_ESCAPE | VK_SPACE | VK_UP | VK_DOWN | VK_A
+        VK_TAB | VK_RETURN | VK_ESCAPE | VK_SPACE | VK_UP | VK_DOWN | VK_A | VK_PRIOR | VK_NEXT
     ) {
         return false;
     }
@@ -1285,6 +1585,8 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             let Some(next) = with_app(|a| a.next_stop(cur, shift)).flatten() else {
                 return false;
             };
+            with_app(|a| a.reveal_stop(next));
+            redraw_scroll(hwnd);
             match next {
                 Stop::Edit(i) => {
                     with_app(|a| a.kfocus = None);
@@ -1304,6 +1606,11 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             }
             invalidate(hwnd);
             true
+        }
+        VK_PRIOR | VK_NEXT => {
+            let handled = with_app(|a| a.page_scroll(key == VK_PRIOR)).unwrap_or(false);
+            redraw_scroll(hwnd);
+            handled
         }
         VK_SPACE => {
             // 輸入框裡的空白是打字
@@ -1411,7 +1718,8 @@ fn pick_main(hwnd: HWND) {
         return;
     }
     let labels: Vec<&str> = exes.iter().map(String::as_str).collect();
-    if let Some(picked) = popup_menu(hwnd, field_box(MAIN_Y), dpi, &labels, cur) {
+    let anchor = menu_anchor(hwnd, Hit::MainExe, field_box(MAIN_Y));
+    if let Some(picked) = popup_menu(hwnd, anchor, dpi, &labels, cur) {
         with_app(|a| a.choose_main(picked));
         sync_edits(hwnd);
         request_preview(hwnd);
@@ -1445,8 +1753,24 @@ fn pick_path(hwnd: HWND) {
     let labels: Vec<&str> = std::iter::once(texts::PATH_NONE.get(lang))
         .chain(exes.iter().map(String::as_str))
         .collect();
-    if let Some(picked) = popup_menu(hwnd, path_box(), dpi, &labels, cur) {
+    let anchor = menu_anchor(hwnd, Hit::PathExe, path_box());
+    if let Some(picked) = popup_menu(hwnd, anchor, dpi, &labels, cur) {
         with_app(|a| a.choose_path(picked));
+    }
+}
+
+/// 開啟選單之前讓欄位完整可見，回傳欄位在視窗裡目前的位置。`r` 是未捲動的位置。
+fn menu_anchor(hwnd: HWND, hit: Hit, r: D2D_RECT_F) -> D2D_RECT_F {
+    let scroll = with_app(|a| {
+        a.reveal_now(Stop::Btn(hit));
+        a.scroll_x()
+    })
+    .unwrap_or(0.0);
+    redraw_scroll(hwnd);
+    D2D_RECT_F {
+        top: r.top - scroll,
+        bottom: r.bottom - scroll,
+        ..r
     }
 }
 
@@ -1491,6 +1815,41 @@ fn popup_menu(
     picked.checked_sub(1)
 }
 
+/// 捲動中按下滑鼠：停在目前的位置並放回輸入框。按在輸入框上時把這次按下轉交給它，
+/// 回傳 `true`。
+fn press_on_scrolling(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> bool {
+    let halted = with_app(|a| {
+        let (x, y) = dip(lp, a.dpi);
+        a.halt_scroll(x, y)
+    })
+    .unwrap_or(false);
+    if !halted {
+        return false;
+    }
+    redraw_scroll(hwnd);
+    let Some(i) = with_app(|a| {
+        let (x, y) = dip(lp, a.dpi);
+        a.edit_at(x, y)
+    })
+    .flatten() else {
+        return false;
+    };
+    let Some(edit) = with_res(|r| r.edits[i]) else {
+        return false;
+    };
+    let mut pt = [POINT {
+        x: (lp.0 & 0xffff) as i16 as i32,
+        y: ((lp.0 >> 16) & 0xffff) as i16 as i32,
+    }];
+    // SAFETY: 兩個都是本程式的視窗；pt 是本函式擁有的
+    unsafe {
+        MapWindowPoints(Some(hwnd), Some(edit), &mut pt);
+        let at = ((pt[0].y as u16 as u32) << 16) | pt[0].x as u16 as u32;
+        SendMessageW(edit, WM_LBUTTONDOWN, Some(wp), Some(LPARAM(at as isize)));
+    }
+    true
+}
+
 /// 把視窗訊息裡的座標（像素）換成 DIP。
 fn dip(lp: LPARAM, dpi: f32) -> (f32, f32) {
     let x = (lp.0 & 0xffff) as i16 as f32;
@@ -1514,16 +1873,21 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
+            if press_on_scrolling(hwnd, wp, lp) {
+                return LRESULT(0);
+            }
             let grab = with_app(|a| {
                 let (x, y) = dip(lp, a.dpi);
                 a.mouse_down(x, y);
-            })
-            .is_some();
-            if grab {
-                // SAFETY: 本視窗；點到空白處就把焦點從輸入框拿回來
+                a.dragging_bar()
+            });
+            if let Some(on_bar) = grab {
+                // SAFETY: 本視窗；點到空白處就把焦點從輸入框拿回來，拖曳捲動條時保留焦點
                 unsafe {
                     SetCapture(hwnd);
-                    let _ = SetFocus(Some(hwnd));
+                    if !on_bar {
+                        let _ = SetFocus(Some(hwnd));
+                    }
                 }
             }
             invalidate(hwnd);
@@ -1551,6 +1915,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
             }
             invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            on_wheel(hwnd, wp);
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
@@ -1734,6 +2102,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         let edit = with_res(|r| r.edits[i]);
                         if let Some(edit) = edit {
                             let text = edit_text(edit);
+                            // 程式填入的文字和狀態相同，只有使用者輸入的才需要捲動到可見
+                            let typed = with_app(|a| a.field_text(i) != text).unwrap_or(false);
+                            // SAFETY: 取得目前焦點
+                            if typed && unsafe { GetFocus() } == edit {
+                                with_app(|a| a.reveal_stop(Stop::Edit(i)));
+                                redraw_scroll(hwnd);
+                            }
                             // 打字的欄位只能是名稱、發行者、可讀 ID 會牽動別的欄位
                             let refill = with_app(|a| a.user_typed(i, &text)).unwrap_or(false);
                             if refill {
@@ -1776,6 +2151,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 apply_theme(dark);
                 invalidate(hwnd);
             }
+            if wp.0 == SPI_SETWORKAREA.0 as usize {
+                fit_window(hwnd);
+                place_edits(hwnd);
+                invalidate(hwnd);
+            }
+            // SAFETY: 其他處理交給系統
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        WM_DISPLAYCHANGE => {
+            fit_window(hwnd);
+            place_edits(hwnd);
+            invalidate(hwnd);
             // SAFETY: 其他處理交給系統
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
@@ -1798,12 +2185,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
+            // 新螢幕的工作區可能不同
+            fit_window(hwnd);
             // 輸入框跟著重新擺位置、換字型
             place_edits(hwnd);
             LRESULT(0)
         }
         WM_SIZE => {
             with_res(|r| r.gfx = None);
+            // 最小化時傳來的高度是 0，忽略
+            let height = ((lp.0 >> 16) & 0xffff) as i32;
+            if wp.0 != SIZE_MINIMIZED as usize && height > 0 {
+                with_app(|a| a.set_client_height(height));
+                if with_res(|r| std::mem::take(&mut r.refit_pending)).unwrap_or(false) {
+                    fit_window(hwnd);
+                }
+                place_edits(hwnd);
+                invalidate(hwnd);
+            }
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -1816,24 +2215,34 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     }
 }
 
-/// 開視窗、跑到使用者關掉為止。`dark` 是命令列強制的深淺色，`None` 就跟系統；
-/// `open` 是手測用的，開起來就當作這個路徑被拖進來；`out` 也是手測用的，按下製作時不跳存檔對話框；
-/// `update_json` 給截圖和手測用，檢查更新時讀這個檔案；`start` 是開啟視窗時要顯示的更新面板。
-pub fn run(
-    dark: Option<bool>,
-    open: Option<PathBuf>,
-    out: Option<PathBuf>,
-    choice: LangChoice,
-    store: Option<Store>,
-    update_json: Option<PathBuf>,
-    start: Option<Start>,
-) -> Result<()> {
+/// 命令列傳給視窗的東西。
+pub struct Options {
+    /// 強制深色或淺色，`None` 就跟系統
+    pub dark: Option<bool>,
+    /// 手測用：開起來就當作這個路徑被拖進來
+    pub open: Option<PathBuf>,
+    /// 手測用：按下製作時不跳存檔對話框，直接存在這裡
+    pub out: Option<PathBuf>,
+    /// 介面語言的選擇
+    pub choice: LangChoice,
+    /// 打包工具的設定檔
+    pub store: Option<Store>,
+    /// 截圖和手測用：檢查更新時讀這個檔案
+    pub update_json: Option<PathBuf>,
+    /// 開啟視窗時要顯示的更新面板
+    pub start: Option<Start>,
+    /// 手測用：限制填資料頁的內容高度，大螢幕也能測試捲動
+    pub max_height: Option<f32>,
+}
+
+/// 開視窗、跑到使用者關掉為止。
+pub fn run(options: Options) -> Result<()> {
     // SAFETY: 一般的行程設定和 COM 初始化
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
-    let ran = run_inner(dark, open, out, choice, store, update_json, start);
+    let ran = run_inner(options);
     // 先放掉所有 COM 物件，再收掉 COM
     APP.with(|a| a.borrow_mut().take());
     if let Some(r) = RES.with(|r| r.borrow_mut().take()) {
@@ -1854,15 +2263,17 @@ pub fn run(
     ran
 }
 
-fn run_inner(
-    forced_dark: Option<bool>,
-    open: Option<PathBuf>,
-    test_out: Option<PathBuf>,
-    choice: LangChoice,
-    store: Option<Store>,
-    update_json: Option<PathBuf>,
-    start: Option<Start>,
-) -> Result<()> {
+fn run_inner(options: Options) -> Result<()> {
+    let Options {
+        dark: forced_dark,
+        open,
+        out: test_out,
+        choice,
+        store,
+        update_json,
+        start,
+        max_height,
+    } = options;
     let lang = choice.lang();
     // SAFETY: 以下都是建立視窗、COM 物件的一般呼叫
     unsafe {
@@ -1996,6 +2407,10 @@ fn run_inner(
                 store,
                 update_json,
                 check_deferred: false,
+                max_height,
+                placed: [None; EDIT_COUNT],
+                imaging: false,
+                refit_pending: false,
             })
         });
         apply_theme(dark);
@@ -2074,38 +2489,64 @@ fn outer_size(style: WINDOW_STYLE, dpi: u32, height: f32) -> (i32, i32) {
     (rc.right - rc.left, rc.bottom - rc.top)
 }
 
-/// 外框高度跟著現在這一頁：填資料頁是 `form_height(adv_open)`，其他頁都是 `H`。
-/// 左上角不動。長高後底邊超出螢幕工作區時，整個視窗往上移。
+/// 外框高度跟著現在這一頁：填資料頁是 `form_height(adv_open)`，但是不超過螢幕工作區能容納的高度；
+/// 其他頁都是 `H`。左上角不動。長高後底邊超出螢幕工作區時，整個視窗往上移。
+/// 結束時更新 `view_h`。
 fn fit_window(hwnd: HWND) {
+    // SAFETY: hwnd 是本程式的視窗
+    if unsafe { IsIconic(hwnd) }.as_bool() {
+        with_res(|r| r.refit_pending = true);
+        return;
+    }
+    resize_window(hwnd);
+    let mut client = RECT::default();
+    // SAFETY: hwnd 是本程式的視窗，client 是本函式擁有的
+    if unsafe { GetClientRect(hwnd, &mut client) }.is_ok() && client.bottom > 0 {
+        with_app(|a| a.set_client_height(client.bottom));
+    }
+}
+
+fn resize_window(hwnd: HWND) {
     let Some((page, adv_open)) = with_app(|a| (a.page, a.adv_open)) else {
         return;
     };
-    let height = if page == Page::Form {
-        form_height(adv_open)
-    } else {
-        H
-    };
+    let max_height = with_res(|r| r.max_height).flatten();
     // SAFETY: hwnd 是本程式的視窗
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     // SAFETY: hwnd 是本程式的視窗；拿目前的外框樣式算標題列和邊框佔多少
     let style = WINDOW_STYLE(unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32);
-    let (w, h) = outer_size(style, dpi, height);
     let mut rc = RECT::default();
     // SAFETY: hwnd 是本程式的視窗，rc 是本函式擁有的
     if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
         return;
     }
-    let (x, mut y) = (rc.left, rc.top);
-    // SAFETY: 拿本視窗所在螢幕的工作區；失敗就不動位置
-    unsafe {
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: 拿本視窗所在螢幕的工作區
+    let work = unsafe {
         let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetMonitorInfoW(mon, &mut mi).as_bool() && y + h > mi.rcWork.bottom {
-            y = (mi.rcWork.bottom - h).max(mi.rcWork.top);
+        GetMonitorInfoW(mon, &mut mi).as_bool().then_some(mi.rcWork)
+    };
+    let height = if page == Page::Form {
+        let mut height = form_height(adv_open);
+        if let Some(work) = work {
+            let frame = outer_size(style, dpi, 0.0).1;
+            let room = (work.bottom - work.top - frame) as f32 * 96.0 / dpi as f32;
+            height = height.min(room);
         }
+        height.min(max_height.unwrap_or(f32::MAX))
+    } else {
+        H
+    };
+    let (w, h) = outer_size(style, dpi, height);
+    let (x, mut y) = (rc.left, rc.top);
+    // 取不到工作區就不動位置
+    if let Some(work) = work
+        && y + h > work.bottom
+    {
+        y = (work.bottom - h).max(work.top);
     }
     if rc.left == x && rc.top == y && rc.right - rc.left == w && rc.bottom - rc.top == h {
         return;
