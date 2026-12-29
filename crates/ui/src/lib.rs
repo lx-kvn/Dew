@@ -10,6 +10,7 @@ pub mod i18n;
 pub mod image;
 pub mod product;
 pub mod shadow;
+pub mod shape;
 pub mod spring;
 pub mod system;
 pub mod text;

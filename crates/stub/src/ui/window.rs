@@ -316,8 +316,8 @@ fn render(hwnd: HWND, pace: bool) {
                 let picture = (!r.high_contrast)
                     .then(|| r.background.pick(dark))
                     .flatten();
-                let path = with_app(|a| a.path_sample()).flatten();
-                let background = picture.map(|p| (p, path.as_ref()));
+                let sample = with_app(|a| a.stage_sample()).flatten();
+                let background = picture.map(|p| (p, sample.as_ref()));
                 Gfx::new(&r.d2d, &r.wic, rt, &r.icons, ICON, dpi, background)
             });
             match made {

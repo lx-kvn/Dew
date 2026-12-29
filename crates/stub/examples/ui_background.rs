@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! cargo run --release --example ui_background -p stub -- [--aspect 10:7|16:9|4:3|1:1|3:4] [--image <檔案>] [--dark-image <檔案>] [--arrow <PNG 檔> | --no-arrow] [--upgrade | --downgrade] [--dark | --light] [--lang zh-TW|zh-CN|en|ja] [--fail] [--frame-log <檔案>]
-//! cargo run --release --example ui_background -p stub -- --shots <輸出資料夾> --images <圖片資料夾> [--arrows <箭頭資料夾>]
+//! cargo run --release --example ui_background -p stub -- --shots <輸出資料夾> --images <圖片資料夾> [--arrows <箭頭資料夾>] [--icon <App 圖示的 PNG>] [--lang <語言>]
 //! ```
 //!
 //! 第一種用法開啟真正的安裝視窗。拖曳之後在約 3 秒內回報進度，再顯示完成頁，`--fail` 時顯示
@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use stub::busy::{BusyApp, BusyKind};
 use stub::item::Item;
 use stub::ui::{
     AppIcon, Arrow, Aspect, Background, Cause, InstallKind, Lang, Mode, Notifier, Outcome,
@@ -27,7 +28,7 @@ const USAGE: &str = "用法：ui_background [--aspect 10:7|16:9|4:3|1:1|3:4] [--
                      [--fail] [--frame-log <檔案>] \
                      [--arrow <PNG 檔> | --no-arrow] [--upgrade | --downgrade]\n      \
                      ui_background --shots <輸出資料夾> --images <圖片資料夾> [--arrows <箭頭資料夾>] \
-                     [--lang <語言>]";
+                     [--icon <PNG>] [--lang <語言>]";
 
 /// 不做任何事的 `Worker`，只回報假的進度和結果。
 struct Pretend {
@@ -105,9 +106,19 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("讀不到圖片 {}：{e}", path.display()))
 }
 
-/// 對每一種比例、每一張圖片拍十個畫面和不顯示箭頭的初始畫面。`arrows` 有指定時再拍
-/// 自訂箭頭的初始畫面。
-fn shots(lang: Lang, out: &Path, images: &Path, arrows: Option<&Path>) -> Result<usize, String> {
+/// 對每一種比例、每一張圖片拍各個狀態的畫面，以及深色模式的幾個畫面。`arrows` 有指定時
+/// 再拍自訂箭頭的初始畫面，`icon` 有指定時取代 Windows 一般的程式圖示。
+fn shots(
+    lang: Lang,
+    out: &Path,
+    images: &Path,
+    arrows: Option<&Path>,
+    icon: Option<&Path>,
+) -> Result<usize, String> {
+    let icon = match icon {
+        Some(path) => AppIcon::Png(read(path)?),
+        None => AppIcon::Stock,
+    };
     let mut files: Vec<PathBuf> = std::fs::read_dir(images)
         .map_err(|e| format!("讀不到圖片資料夾：{e}"))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -137,7 +148,26 @@ fn shots(lang: Lang, out: &Path, images: &Path, arrows: Option<&Path>) -> Result
                 image: image.clone(),
                 dark: None,
             });
-            let install = screen(lang, aspect, background);
+            let mut install = screen(lang, aspect, background);
+            install.icon = icon.clone();
+            let mut scoped = install.clone();
+            scoped.scope = Some(ScopeOption {
+                machine: false,
+                enabled: true,
+                other: Some(ScopeTarget {
+                    install_path: "C:\\Program Files\\Haze".into(),
+                    conflict: None,
+                }),
+            });
+            let busy = Outcome::InstallInUse(
+                ["Haze", "Haze Helper", "Haze Update Service"]
+                    .iter()
+                    .map(|name| BusyApp {
+                        name: name.to_string(),
+                        kind: BusyKind::Window,
+                    })
+                    .collect(),
+            );
             let mut upgrade = install.clone();
             upgrade.kind = InstallKind::Upgrade {
                 from: "0.2.0".into(),
@@ -218,11 +248,26 @@ fn shots(lang: Lang, out: &Path, images: &Path, arrows: Option<&Path>) -> Result
             if let Some(screen) = &custom {
                 scenes.push(("12-arrow", screen, Scene::Initial));
             }
+            scenes.push(("13-scope", &scoped, Scene::Initial));
+            scenes.push(("14-waiting", &scoped, Scene::Waiting));
+            scenes.push(("15-in-use", &upgrade, Scene::Result(busy.clone())));
             let (w, h) = aspect.size();
             for (name, screen, scene) in &scenes {
                 let path = out.join(format!("{stem}_{w}x{h}_{name}.png"));
                 shooter
                     .shoot(screen, scene, false, &path)
+                    .map_err(|e| format!("{} 畫不出來：{e}", path.display()))?;
+                count += 1;
+            }
+            // 深色模式：資訊區的顏色跟隨系統
+            for (name, screen, scene) in [
+                ("20-dark-downgrade", &downgrade, Scene::Initial),
+                ("21-dark-scope", &scoped, Scene::Initial),
+                ("22-dark-in-use", &upgrade, Scene::Result(busy)),
+            ] {
+                let path = out.join(format!("{stem}_{w}x{h}_{name}.png"));
+                shooter
+                    .shoot(screen, &scene, true, &path)
                     .map_err(|e| format!("{} 畫不出來：{e}", path.display()))?;
                 count += 1;
             }
@@ -237,6 +282,7 @@ fn parse() -> Result<ExitCode, String> {
     let (mut image, mut dark_image, mut out, mut images, mut frame_log) =
         (None, None, None, None, None);
     let mut dark = None;
+    let mut icon = None;
     let (mut arrow, mut arrows, mut no_arrow) = (None, None, false);
     let (mut upgrade, mut downgrade) = (false, false);
     let mut fail = false;
@@ -250,6 +296,7 @@ fn parse() -> Result<ExitCode, String> {
             "--dark-image" => dark_image = Some(PathBuf::from(value()?)),
             "--shots" => out = Some(PathBuf::from(value()?)),
             "--images" => images = Some(PathBuf::from(value()?)),
+            "--icon" => icon = Some(PathBuf::from(value()?)),
             "--arrow" => arrow = Some(PathBuf::from(value()?)),
             "--arrows" => arrows = Some(PathBuf::from(value()?)),
             "--no-arrow" => no_arrow = true,
@@ -264,7 +311,7 @@ fn parse() -> Result<ExitCode, String> {
     }
     if let Some(out) = out {
         let images = images.ok_or(USAGE)?;
-        let count = shots(lang, &out, &images, arrows.as_deref())?;
+        let count = shots(lang, &out, &images, arrows.as_deref(), icon.as_deref())?;
         println!("已存 {count} 張到 {}", out.display());
         return Ok(ExitCode::SUCCESS);
     }

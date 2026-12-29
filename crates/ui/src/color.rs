@@ -111,72 +111,115 @@ pub const DARK: Theme = Theme {
 
 // ---------- 有背景圖時（ADR-0023） ----------
 
-/// 圖片的平均相對亮度低於這個值時使用深色主題。
+/// 圖片的平均相對亮度低於這個值時視為深色的圖片。
 pub const PHOTO_DARK_BELOW: f32 = 0.18;
 
-/// 文字後方的半透明底色。
-pub const PLATE_LIGHT: D2D1_COLOR_F = hex(0xffffff, 0.78);
-pub const PLATE_DARK: D2D1_COLOR_F = hex(0x141418, 0.78);
+/// 直接寫在圖片上的深色和淺色文字。
+pub const STAGE_TEXT_DARK: D2D1_COLOR_F = hex(0x1d1d1f, 1.0);
+pub const STAGE_TEXT_LIGHT: D2D1_COLOR_F = hex(0xffffff, 1.0);
 
-/// 安裝路徑的底色比其他底色淡，不透明度依照路徑後方的圖片決定（任務單 190）。
-pub const PATH_PLATE_MIN: f32 = 0.45;
-/// 深色主題在純白的圖片上需要 0.73 才達到 4.5:1，淺色主題在純黑上 0.72 就足夠。
-pub const PATH_PLATE_MAX: f32 = 0.73;
+/// 光暈不透明度的上限。超過時改用實色底色或外框。
+pub const HALO_MAX: f32 = 0.5;
 
-/// 安裝路徑底色的不透明度：讓 `text` 對 `pixels`（RGB）的每一個像素都達到 4.5:1 的
-/// 最小值，以 0.01 為一格。`plate` 只取顏色。到 [`PATH_PLATE_MAX`] 仍然達不到時
-/// 傳回上限。
-pub fn path_plate_alpha(
-    text: D2D1_COLOR_F,
-    plate: D2D1_COLOR_F,
-    pixels: impl Iterator<Item = [u8; 3]> + Clone,
-) -> f32 {
-    let steps = (PATH_PLATE_MIN * 100.0).round() as u32..=(PATH_PLATE_MAX * 100.0).round() as u32;
-    let passes = |a: f32| {
-        let top = D2D1_COLOR_F { a, ..plate };
-        pixels.clone().all(|[r, g, b]| {
-            let bottom = D2D1_COLOR_F {
-                r: f32::from(r) / 255.0,
-                g: f32::from(g) / 255.0,
-                b: f32::from(b) / 255.0,
-                a: 1.0,
-            };
-            contrast(text, over(top, bottom)) >= 4.5
-        })
-    };
-    steps
-        .map(|s| s as f32 / 100.0)
-        .find(|&a| passes(a))
-        .unwrap_or(PATH_PLATE_MAX)
+/// 光暈的顏色，和文字相反。
+pub fn halo_color(text: D2D1_COLOR_F) -> D2D1_COLOR_F {
+    if luminance(text) < PHOTO_DARK_BELOW {
+        hex(0xffffff, 1.0)
+    } else {
+        hex(0x000000, 1.0)
+    }
 }
 
-/// 有背景圖時的淺色主題。文字和圖示的顏色在「純黑的圖片加上 [`PLATE_LIGHT`]」上
-/// 仍然看得清楚。
-pub const PHOTO_LIGHT: Theme = Theme {
-    sub: hex(0x48484d, 1.0),
-    tertiary: hex(0x636368, 1.0),
-    accent_text: hex(0x004c99, 1.0),
-    success_text: hex(0x125423, 1.0),
-    warning_text: hex(0x6e4500, 1.0),
-    danger_text: hex(0xa30010, 1.0),
-    progress: hex(0x0060c0, 1.0),
-    track: hex(0x000000, 0.14),
-    ..LIGHT
-};
+/// 讓 98% 的 `pixels`（RGB）對 `text` 達到 `ratio` 的最小光暈不透明度，以 0.01 為一格。
+/// `coverage` 是光暈遮罩在筆畫周圍的覆蓋率。沒有像素或本來就達到時是 0，
+/// 不透明的光暈也達不到時大於 1。
+pub fn halo_alpha(
+    text: D2D1_COLOR_F,
+    pixels: impl Iterator<Item = [u8; 3]>,
+    ratio: f32,
+    coverage: f32,
+) -> f32 {
+    const NEVER: u32 = 101;
+    let halo = halo_color(text);
+    let passes = |[r, g, b]: [u8; 3], step: u32| {
+        let bottom = D2D1_COLOR_F {
+            r: f32::from(r) / 255.0,
+            g: f32::from(g) / 255.0,
+            b: f32::from(b) / 255.0,
+            a: 1.0,
+        };
+        let top = D2D1_COLOR_F {
+            a: step as f32 / 100.0 * coverage,
+            ..halo
+        };
+        contrast(text, over(top, bottom)) >= ratio
+    };
+    // 每一格有幾個像素是從這一格開始合格。光暈和文字的顏色相反，不透明度越高，
+    // 合格之後不會再變成不合格，所以可以二分搜尋
+    let mut needed = [0usize; NEVER as usize + 1];
+    let mut count = 0usize;
+    for p in pixels {
+        let step = if passes(p, 0) {
+            0
+        } else if !passes(p, 100) {
+            NEVER
+        } else {
+            let (mut lo, mut hi) = (1, 100);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if passes(p, mid) {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            lo
+        };
+        needed[step as usize] += 1;
+        count += 1;
+    }
+    let target = (count * 98).div_ceil(100);
+    let mut reached = 0;
+    let step = needed
+        .iter()
+        .position(|&n| {
+            reached += n;
+            reached >= target
+        })
+        .unwrap_or(0);
+    step as f32 / 100.0
+}
 
-/// 有背景圖時的深色主題。文字和圖示的顏色在「純白的圖片加上 [`PLATE_DARK`]」上
-/// 仍然看得清楚。
-pub const PHOTO_DARK: Theme = Theme {
-    sub: hex(0xc7c7cc, 1.0),
-    tertiary: hex(0xaeaeb2, 1.0),
-    accent_text: hex(0x9ccdff, 1.0),
-    success_text: hex(0x7ee89a, 1.0),
-    warning_text: hex(0xffb340, 1.0),
-    danger_text: hex(0xffb0ab, 1.0),
-    progress: hex(0x5cb0ff, 1.0),
-    track: hex(0xffffff, 0.20),
-    ..DARK
-};
+/// 深色文字需要的光暈不超過這個值時才算是淺色的背景。深色字加上白色光暈在中間調的
+/// 圖片上看起來像浮雕，所以只在光暈幾乎看不見時使用深色字。
+pub const DARK_TEXT_HALO_MAX: f32 = 0.10;
+
+/// 整個圖片區使用的文字顏色。`regions` 是每一個元素後方的像素、它要達到的對比值，以及
+/// 它的光暈遮罩覆蓋率。
+/// 深色文字需要的光暈不超過 [`DARK_TEXT_HALO_MAX`] 而且比白色文字少時用深色。其他情況
+/// 優先用白色，白色超過 [`HALO_MAX`] 時用需要的值較小的顏色。兩種顏色需要的值相同時依照
+/// 圖片的平均相對亮度 `average` 選擇。
+pub fn stage_text(regions: &[(&[[u8; 3]], f32, f32)], average: f32) -> D2D1_COLOR_F {
+    let need = |text| {
+        regions
+            .iter()
+            .map(|&(pixels, ratio, coverage)| {
+                halo_alpha(text, pixels.iter().copied(), ratio, coverage)
+            })
+            .fold(0.0, f32::max)
+    };
+    let (dark, light) = (need(STAGE_TEXT_DARK), need(STAGE_TEXT_LIGHT));
+    let use_dark = if dark == light {
+        average >= PHOTO_DARK_BELOW
+    } else {
+        dark < light && (dark <= DARK_TEXT_HALO_MAX || light > HALO_MAX)
+    };
+    if use_dark {
+        STAGE_TEXT_DARK
+    } else {
+        STAGE_TEXT_LIGHT
+    }
+}
 
 /// sRGB 的一個通道（0 到 1）轉成線性。
 pub fn linear(channel: f32) -> f32 {
@@ -304,69 +347,124 @@ mod tests {
         }
     }
 
+    fn solid(v: u8) -> Vec<[u8; 3]> {
+        vec![[v; 3]; 100]
+    }
+
+    fn checker() -> Vec<[u8; 3]> {
+        (0..100)
+            .map(|n| [if n % 2 == 0 { 0 } else { 255 }; 3])
+            .collect()
+    }
+
+    fn composite(text: D2D1_COLOR_F, v: u8, alpha: f32) -> f32 {
+        let top = D2D1_COLOR_F {
+            a: alpha,
+            ..halo_color(text)
+        };
+        let bottom = hex(u32::from_be_bytes([0, v, v, v]), 1.0);
+        contrast(text, over(top, bottom))
+    }
+
     #[test]
-    fn 路徑底色的不透明度在範圍內而且看得清楚() {
-        let (white, black, gray) = ([255u8; 3], [0u8; 3], [128u8; 3]);
-        for (name, text, plate, extreme, easy) in [
-            ("淺色", PHOTO_LIGHT.sub, PLATE_LIGHT, black, white),
-            ("深色", PHOTO_DARK.sub, PLATE_DARK, white, black),
-        ] {
-            let mut mostly_easy = vec![easy; 100];
-            mostly_easy[57] = extreme;
-            for pixels in [
-                vec![white],
-                vec![black],
-                vec![gray],
-                vec![black, gray, white],
-                mostly_easy,
-            ] {
-                let a = path_plate_alpha(text, plate, pixels.iter().copied());
-                assert!((PATH_PLATE_MIN..=PATH_PLATE_MAX).contains(&a), "{name} {a}");
-                for p in &pixels {
-                    let bottom = rgba(u32::from_be_bytes([0, p[0], p[1], p[2]]), 1.0);
-                    let top = D2D1_COLOR_F { a, ..plate };
-                    let value = contrast(text, over(top, bottom));
-                    assert!(value >= 4.5, "{name} {p:?} 在 {a} 是 {value}");
-                }
-            }
-            // 容易看清楚的背景用下限，一個極端的像素就會提高
-            let low = path_plate_alpha(text, plate, [easy].into_iter());
-            let high = path_plate_alpha(text, plate, [easy, extreme].into_iter());
-            assert_eq!(low, PATH_PLATE_MIN, "{name}");
-            assert!(high > 0.68, "{name} {high}");
+    fn 全黑和全白的圖片不需要光暈() {
+        for (v, text) in [(0, STAGE_TEXT_LIGHT), (255, STAGE_TEXT_DARK)] {
+            let pixels = solid(v);
+            assert_eq!(halo_alpha(text, pixels.iter().copied(), 4.5, 1.0), 0.0);
+            let chosen = stage_text(&[(&pixels, 4.5, 1.0), (&pixels, 3.0, 1.0)], 0.5);
+            assert_eq!(chosen.r, text.r, "{v}");
         }
     }
 
     #[test]
-    fn 有背景圖時_最差背景上的對比() {
-        let black = hex(0x000000, 1.0);
-        let white = hex(0xffffff, 1.0);
-        for (name, t, plate, worst) in [
-            ("淺色", PHOTO_LIGHT, PLATE_LIGHT, black),
-            ("深色", PHOTO_DARK, PLATE_DARK, white),
-        ] {
-            let bg = over(plate, worst);
-            for (field, c) in [
-                ("text", t.text),
-                ("sub", t.sub),
-                ("accent_text", t.accent_text),
-                ("success_text", t.success_text),
-                ("warning_text", t.warning_text),
-                ("danger_text", t.danger_text),
-            ] {
-                let value = contrast(c, bg);
-                assert!(value >= 4.5, "{name} 的 {field} 是 {value}");
-            }
-            // 箭頭、關閉按鈕和進度條的填色
-            for (field, c) in [("tertiary", t.tertiary), ("progress", t.progress)] {
-                let value = contrast(c, bg);
-                assert!(value >= 3.0, "{name} 的 {field} 是 {value}");
-            }
-            // 清單框是不透明的，文字對它的對比也要足夠
-            for (field, c) in [("text", t.text), ("sub", t.sub)] {
-                let value = contrast(c, t.box_bg);
-                assert!(value >= 4.5, "{name} 的 {field} 對 box_bg 是 {value}");
+    fn 中間調的光暈是合格的最小值() {
+        for text in [STAGE_TEXT_DARK, STAGE_TEXT_LIGHT] {
+            let pixels = solid(128);
+            let a = halo_alpha(text, pixels.iter().copied(), 4.5, 1.0);
+            assert!(composite(text, 128, a) >= 4.5, "{a}");
+            if a > 0.0 {
+                assert!(composite(text, 128, a - 0.01) < 4.5, "{a}");
             }
         }
+    }
+
+    #[test]
+    fn 黑白格子超過上限() {
+        let pixels = checker();
+        for text in [STAGE_TEXT_DARK, STAGE_TEXT_LIGHT] {
+            let a = halo_alpha(text, pixels.iter().copied(), 4.5, 1.0);
+            assert!(a > HALO_MAX, "{a}");
+        }
+    }
+
+    #[test]
+    fn 只有少數像素不合格時不畫光暈() {
+        let mut pixels = solid(255);
+        pixels[3] = [0; 3];
+        pixels[60] = [0; 3];
+        assert_eq!(
+            halo_alpha(STAGE_TEXT_DARK, pixels.iter().copied(), 4.5, 1.0),
+            0.0
+        );
+        pixels[70] = [0; 3];
+        assert!(halo_alpha(STAGE_TEXT_DARK, pixels.iter().copied(), 4.5, 1.0) > HALO_MAX);
+    }
+
+    /// 兩種文字顏色各自需要的光暈，以及最後選到的顏色。
+    fn choose(pixels: &[[u8; 3]]) -> (f32, f32, D2D1_COLOR_F) {
+        let need = |text| halo_alpha(text, pixels.iter().copied(), 4.5, 1.0);
+        (
+            need(STAGE_TEXT_DARK),
+            need(STAGE_TEXT_LIGHT),
+            stage_text(&[(pixels, 4.5, 1.0)], 0.5),
+        )
+    }
+
+    #[test]
+    fn 中間調的圖片用白色字() {
+        // 分別接近夕陽圖片的暗部和藍色摺紙圖片的顏色
+        for (first, second) in [
+            ([150, 90, 70], [190, 120, 100]),
+            ([90, 110, 140], [150, 170, 185]),
+        ] {
+            let pixels: Vec<[u8; 3]> = (0..100)
+                .map(|n| if n % 2 == 0 { first } else { second })
+                .collect();
+            let (dark, light, text) = choose(&pixels);
+            assert!(dark > DARK_TEXT_HALO_MAX, "{dark}");
+            assert!(light <= HALO_MAX, "{light}");
+            assert_eq!(text.r, STAGE_TEXT_LIGHT.r, "{dark} {light}");
+        }
+    }
+
+    #[test]
+    fn 淺色的圖片用深色字() {
+        for v in [200, 230, 255] {
+            let (dark, light, text) = choose(&solid(v));
+            assert!(dark <= DARK_TEXT_HALO_MAX && dark < light, "{dark} {light}");
+            assert_eq!(text.r, STAGE_TEXT_DARK.r, "{v}");
+        }
+        assert_eq!(choose(&solid(0)).2.r, STAGE_TEXT_LIGHT.r);
+    }
+
+    #[test]
+    fn 兩種顏色都超過上限時用需要的值較小的() {
+        // 黑白格子對兩種顏色需要的值都超過上限，而且兩個值不相同
+        let (dark, light, text) = choose(&checker());
+        assert!(dark > HALO_MAX && light > HALO_MAX, "{dark} {light}");
+        assert_ne!(dark, light);
+        let smaller = if dark < light {
+            STAGE_TEXT_DARK
+        } else {
+            STAGE_TEXT_LIGHT
+        };
+        assert_eq!(text.r, smaller.r, "{dark} {light}");
+    }
+
+    #[test]
+    fn 需要的光暈相同時依照平均亮度選擇() {
+        let none: &[[u8; 3]] = &[];
+        assert_eq!(stage_text(&[(none, 4.5, 1.0)], 0.17).r, STAGE_TEXT_LIGHT.r);
+        assert_eq!(stage_text(&[(none, 4.5, 1.0)], 0.18).r, STAGE_TEXT_DARK.r);
     }
 }

@@ -162,7 +162,7 @@ impl Shooter {
         }
         let (width, height) = screen.aspect.size();
         let (bmp, rt) = self.canvas(width, height)?;
-        let sample = app.path_sample();
+        let sample = app.stage_sample();
         let g = Gfx::new(
             &self.d2d,
             &self.wic,

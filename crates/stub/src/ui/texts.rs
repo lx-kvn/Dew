@@ -23,6 +23,11 @@ ui::texts! {
     INSTALLED_VERSION { tw: "已安裝 {from}", cn: "已安装 {from}", en: "Installed: {from}", ja: "インストール済み: {from}" },
     DOWNGRADE_WARNING { tw: "安裝後會以 {v} 取代較新的版本 {from}。", cn: "安装后将以 {v} 替换较新的版本 {from}。", en: "Installing will replace the newer version {from} with {v}.", ja: "インストールすると、新しいバージョン {from} が {v} に置き換えられます。" },
 
+    // 背景圖畫面的資訊區（任務單 192）
+    BAR_UPGRADE { tw: "從 {from} 更新到 {v}", cn: "从 {from} 更新到 {v}", en: "Update from {from} to {v}", ja: "{from} から {v} に更新" },
+    BAR_REINSTALL { tw: "重新安裝 {v}", cn: "重新安装 {v}", en: "Reinstall {v}", ja: "{v} を再インストール" },
+    BAR_UNORDERED { tw: "以 {v} 取代已安裝的 {from}", cn: "以 {v} 替换已安装的 {from}", en: "Replace the installed version {from} with {v}", ja: "インストール済みの {from} を {v} に置き換え" },
+
     // 進度文字
     PROGRESS_INSTALL { tw: "正在安裝「{n}」…", cn: "正在安装“{n}”…", en: "Installing “{n}”…", ja: "「{n}」をインストールしています…" },
     PROGRESS_UPDATE { tw: "正在更新「{n}」…", cn: "正在更新“{n}”…", en: "Updating “{n}”…", ja: "「{n}」を更新しています…" },
