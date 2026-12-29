@@ -13,7 +13,10 @@ use windows_numerics::{Matrix3x2, Vector2};
 use super::bar::{self, DragBar, DragInput, InfoBar, InfoInput, Note};
 use super::gfx::*;
 use super::texts;
-use super::{Arrow, Aspect, Blocked, Cause, InstallKind, Mode, Outcome, Recycled, Screen};
+use super::{
+    Arrow, Aspect, Blocked, Cause, ConflictPrompt, InstallKind, Location, LocationReason, Mode,
+    Outcome, Recycled, Screen,
+};
 use crate::busy::{BusyApp, BusyKind};
 use crate::item::Item;
 use ui::color::*;
@@ -203,6 +206,8 @@ struct Measured {
     note: Option<(String, Note)>,
     /// 兩個範圍的安裝路徑中較寬的那一個
     path_w: f32,
+    /// 「變更…」的寬度
+    change_w: f32,
     scope_w: Option<f32>,
     /// 拒絕說明的寬度
     denied_w: f32,
@@ -246,6 +251,8 @@ pub enum Hit {
     Scope,
     /// 完成畫面的「建立桌面捷徑」勾選框
     Desktop,
+    /// 拖曳頁的「變更…」
+    ChangeLocation,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -361,6 +368,10 @@ enum Act {
     Back,
     /// 撞名的詢問頁按了「安裝到…」：改用改裝的位置開始
     UseProposed,
+    /// 回到拖曳頁並開啟選擇資料夾的視窗
+    PickAgain,
+    /// 改用建議的安裝位置
+    UseSuggested,
     /// 按了「結束並繼續」
     EndApps,
     /// 程式正在執行或使用中的頁面按了「再試一次」
@@ -650,6 +661,10 @@ pub enum Action {
     SetDesktopShortcut(bool),
     /// 按了「移到資源回收筒」
     RecycleKept,
+    /// 開啟選擇資料夾的視窗
+    PickLocation,
+    /// 採用建議的安裝位置
+    UseSuggested,
 }
 
 pub struct App {
@@ -713,6 +728,10 @@ pub struct App {
     ending: Option<Ending>,
     /// 目前頁面列出的程式
     shown_apps: Vec<BusyApp>,
+    /// 選擇資料夾的視窗開著，或正在等建議位置的檢查結果。這段時間不能開始安裝
+    picking: bool,
+    /// 安裝位置已經更換時是 `Some`，值是更換之前的路徑和撞名資訊
+    origin: Option<(String, Option<ConflictPrompt>)>,
 }
 
 impl App {
@@ -766,6 +785,8 @@ impl App {
             check_gen: 0,
             ending: None,
             shown_apps: Vec::new(),
+            picking: false,
+            origin: None,
         };
         app.progress = app.fitted_progress();
         if mode == Mode::Install {
@@ -812,6 +833,305 @@ impl App {
         let bar_h = self.drag_bar_with(false).height;
         self.layout = Layout::staged(aspect, bar_h);
         self.settle_bar();
+    }
+
+    // ---------- 更換安裝位置 ----------
+
+    /// 這個畫面的拖曳頁有沒有「變更…」：只有第一次安裝可以更換位置（ADR-0025）。
+    fn change_shown(&self) -> bool {
+        self.mode == Mode::Install && self.s.kind == InstallKind::Fresh
+    }
+
+    /// 現在能不能按「變更…」和資料夾。已安裝和擋下的頁面不是拖曳頁，所以也不成立。
+    fn location_ready(&self) -> bool {
+        self.change_shown()
+            && self.prev.is_none()
+            && !self.waiting
+            && !self.picking
+            && matches!(&self.page, Page::Drag(d)
+                if matches!(d.phase, Phase::Idle | Phase::Returning))
+    }
+
+    /// 送出開啟選擇資料夾視窗的要求。
+    fn pick_location(&mut self) {
+        if !self.location_ready() {
+            return;
+        }
+        self.request_pick();
+    }
+
+    fn request_pick(&mut self) {
+        self.picking = true;
+        self.hover = Hit::None;
+        self.pressed = None;
+        if let Page::Drag(d) = &mut self.page {
+            d.path.target = 0.0;
+        }
+        self.update_scope_targets();
+        self.actions.push(Action::PickLocation);
+    }
+
+    /// 選擇資料夾的視窗取消或失敗：畫面不改變。
+    pub fn location_cancelled(&mut self) {
+        self.picking = false;
+        self.last_tick = Instant::now();
+    }
+
+    /// 收到位置的檢查結果。可以使用時換成新的路徑，不能使用時顯示原因。
+    pub fn location_result(&mut self, location: Location) {
+        self.picking = false;
+        match location {
+            Location::Ready(path) => self.use_location(path),
+            Location::Refused { reason, suggested } => {
+                let info = self.location_info(&reason, suggested.as_deref());
+                self.go_to(Page::Info(info));
+            }
+        }
+        self.last_tick = Instant::now();
+    }
+
+    fn use_location(&mut self, path: String) {
+        let (original, conflict) = self
+            .origin
+            .take()
+            .unwrap_or_else(|| (self.s.install_path.clone(), self.s.conflict.clone()));
+        if path == original {
+            self.s.install_path = original;
+            self.s.conflict = conflict;
+        } else {
+            self.origin = Some((original, conflict));
+            self.s.install_path = path;
+            self.s.conflict = None;
+        }
+        self.path_changed();
+    }
+
+    /// 安裝路徑改變之後重新量路徑的寬度。圖示的位置不跟著改變。
+    fn path_changed(&mut self) {
+        let width = self.bar_path_w();
+        if let Some(m) = &mut self.measured {
+            m.path_w = width;
+        }
+        self.retarget_bar();
+    }
+
+    /// 兩個範圍的安裝路徑中較寬的那一個。
+    fn bar_path_w(&self) -> f32 {
+        let other = self.s.scope.as_ref().and_then(|s| s.other.as_ref());
+        std::iter::once(&self.s.install_path)
+            .chain(other.map(|o| &o.install_path))
+            .map(|p| {
+                measure(&self.dw, p, &self.fonts.bar_path, 100_000.0)
+                    .0
+                    .ceil()
+            })
+            .fold(0.0, f32::max)
+    }
+
+    /// 放不下的路徑縮短成仍然看得到磁碟機和最後的資料夾名稱。
+    fn fit_path(&self, path: &str, f: &IDWriteTextFormat, max_w: f32) -> String {
+        let fits = |s: &str| measure(&self.dw, s, f, 100_000.0).0 <= max_w;
+        if fits(path) {
+            return path.to_string();
+        }
+        let parts: Vec<&str> = path.split('\\').filter(|p| !p.is_empty()).collect();
+        let n = parts.len();
+        let Some(&last) = parts.last() else {
+            return path.to_string();
+        };
+        if n >= 3 {
+            let join = |head: usize, tail: usize| {
+                format!(
+                    "{}\\…\\{}",
+                    parts[..head].join("\\"),
+                    parts[n - tail..].join("\\")
+                )
+            };
+            let (mut head, mut tail) = (1, 1);
+            if fits(&join(head, tail)) {
+                // 前後輪流加回中間的資料夾，直到放不下
+                loop {
+                    let before = head + tail;
+                    if head + tail + 1 < n && fits(&join(head, tail + 1)) {
+                        tail += 1;
+                    }
+                    if head + tail + 1 < n && fits(&join(head + 1, tail)) {
+                        head += 1;
+                    }
+                    if head + tail == before {
+                        return join(head, tail);
+                    }
+                }
+            }
+        }
+        // 最後一層的名稱本身太長：保留磁碟機，縮短名稱的中間
+        let prefix = match n {
+            0 | 1 => String::new(),
+            2 => format!("{}\\", parts[0]),
+            _ => format!("{}\\…\\", parts[0]),
+        };
+        let Some(bounds) = self.cluster_bounds(last, f) else {
+            return path.to_string();
+        };
+        if bounds.len() < 2 {
+            return path.to_string();
+        }
+        let with = |k: usize| format!("{prefix}{}", shorten(last, &bounds, k, Keep::Ends));
+        let (mut lo, mut hi) = (0, bounds.len() - 2);
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if fits(&with(mid)) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        with(lo)
+    }
+
+    /// 資訊區的路徑一列：顯示的路徑、它的文字框和「變更…」的文字框。
+    fn bar_path_parts(&self, row: D2D_RECT_F) -> (String, D2D_RECT_F, Option<D2D_RECT_F>) {
+        let path = &self.s.install_path;
+        let Some(m) = self.measured.as_ref().filter(|_| self.change_shown()) else {
+            return (path.clone(), row, None);
+        };
+        let max = row.right - row.left - bar::CHANGE_GAP - m.change_w;
+        let shown = self.fit_path(path, &self.fonts.bar_path, max);
+        let w = measure(&self.dw, &shown, &self.fonts.bar_path, 100_000.0)
+            .0
+            .ceil();
+        let left = row.left + w + bar::CHANGE_GAP;
+        let path_r = rect(row.left, row.top, row.left + w + 1.0, row.bottom);
+        // 多留 1 DIP，量好的寬度不會因為捨入而換行
+        let change = rect(left, row.top, left + m.change_w + 1.0, row.bottom);
+        (shown, path_r, Some(change))
+    }
+
+    /// 「變更…」的文字框。畫面上沒有這個項目時是 `None`。
+    fn change_rect(&self) -> Option<D2D_RECT_F> {
+        if !self.change_shown() {
+            return None;
+        }
+        if self.backdrop.is_some() {
+            return self.bar_path_parts(self.drag_bar().path?).2;
+        }
+        let w = measure(&self.dw, self.tr(texts::CHANGE), &self.fonts.sub, 1000.0)
+            .0
+            .ceil()
+            + 2.0;
+        let (cx, _) = self.layout.target;
+        let top = Self::label_y(self.layout.target.1) + 22.0;
+        let left = (cx - w / 2.0).round();
+        Some(rect(left, top, left + w, top + 16.0))
+    }
+
+    /// 「變更…」的點擊範圍：比文字大 6，但是不和勾選框的範圍重疊。
+    fn change_hit_rect(&self) -> Option<D2D_RECT_F> {
+        let r = self.change_rect()?;
+        let mut hit = rect(r.left - 6.0, r.top - 6.0, r.right + 6.0, r.bottom + 6.0);
+        if self.s.scope.is_some() {
+            let s = self.scope_rect();
+            if hit.left < s.right && s.left < hit.right && hit.top < s.bottom && s.top < hit.bottom
+            {
+                if s.top >= r.bottom - 1.0 {
+                    hit.bottom = s.top;
+                } else {
+                    hit.right = s.left;
+                }
+            }
+        }
+        Some(hit)
+    }
+
+    /// 不能使用選擇的位置時的頁面。
+    fn location_info(&self, reason: &LocationReason, suggested: Option<&str>) -> Info {
+        let staged = self.backdrop.is_some();
+        let (font, max) = if staged {
+            (&self.fonts.bar_wrap, self.layout.w - bar::PAD * 2.0)
+        } else {
+            (&self.fonts.msg, BOX_W)
+        };
+        let why = match reason {
+            LocationReason::DriveRoot if suggested.is_some() => self.tr(texts::LOC_ROOT).into(),
+            LocationReason::DriveRoot => self.tr(texts::LOC_NO_ROOT).into(),
+            LocationReason::Drive => self.tr(texts::LOC_DRIVE).into(),
+            LocationReason::FileSystem => self.tr(texts::LOC_FILESYSTEM).into(),
+            LocationReason::Occupied(existing) => self.trf_fit(
+                texts::LOC_OCCUPIED,
+                &[("existing", existing)],
+                "existing",
+                Keep::Ends,
+                font,
+                max,
+            ),
+            LocationReason::Shared => self.tr(texts::LOC_SHARED).into(),
+            LocationReason::Other => self.tr(texts::LOC_OTHER).into(),
+        };
+        let mut paragraphs: Vec<String> = vec![why];
+        if let Some(path) = suggested {
+            // 扣掉句子其他部分的寬度，剩下的給路徑
+            let empty = self.trf(texts::LOC_SUGGEST, &[("path", "")]);
+            let rest = max - measure(&self.dw, &empty, font, 100_000.0).0 - 2.0;
+            let shown = self.fit_path(path, font, rest);
+            paragraphs.push(self.trf(texts::LOC_SUGGEST, &[("path", &shown)]));
+        }
+        let buttons = if suggested.is_some() {
+            vec![
+                btn(self.tr(texts::CANCEL), Act::Back, false),
+                btn(self.tr(texts::USE_SUGGESTED), Act::UseSuggested, true),
+            ]
+        } else {
+            vec![
+                btn(self.tr(texts::CANCEL), Act::Back, false),
+                btn(self.tr(texts::CHOOSE_OTHER), Act::PickAgain, true),
+            ]
+        };
+        let title = self.tr(texts::TITLE_BAD_LOCATION).to_string();
+        let mut info = self.info(Glyph::Info, title, paragraphs.join("\n"), vec![], buttons);
+        // 原因和建議各自成段，各段分別在標點後面換行
+        info.msg_draw = paragraphs
+            .iter()
+            .map(|p| self.break_at_punctuation(p).unwrap_or_else(|| p.clone()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        info.msg_w = BOX_W;
+        info
+    }
+
+    /// 畫「變更…」。`r` 是文字框。
+    fn draw_change(
+        &self,
+        g: &Gfx,
+        t: &Theme,
+        r: D2D_RECT_F,
+        f: &IDWriteTextFormat,
+        baseline: f32,
+        a: f32,
+    ) {
+        let hot = self.location_ready() && matches!(self.hover, Hit::ChangeLocation | Hit::Target);
+        let down = hot && self.pressed == Some(self.hover);
+        let color = if down {
+            mix(t.accent_text, rgba(0x000000, 1.0), 0.18)
+        } else {
+            t.accent_text
+        };
+        self.text(g, self.tr(texts::CHANGE), f, r, color, a);
+        if hot {
+            let y = r.top + baseline + 2.0;
+            let (from, to) = (r.left + 1.0, r.right - 1.0);
+            self.lines(g, &[[(from, y), (to, y)]], g.color(color, a), 1.0);
+        }
+        if self.focus.is_some() && self.location_ready() {
+            let ring = D2D1_ROUNDED_RECT {
+                rect: rect(r.left - 3.0, r.top - 1.0, r.right + 3.0, r.bottom + 1.0),
+                radiusX: 6.0,
+                radiusY: 6.0,
+            };
+            // SAFETY: 一般 Direct2D 呼叫
+            unsafe {
+                g.rt.DrawRoundedRectangle(&ring, g.color(t.accent, a * 0.6), 2.0, None);
+            }
+        }
     }
 
     /// 目前語言的文字。
@@ -1801,6 +2121,32 @@ impl App {
         self.settle_bar();
     }
 
+    /// 截圖用：已經更換安裝位置。
+    pub fn shot_moved(&mut self, path: &str) {
+        self.location_result(Location::Ready(path.to_string()));
+        self.settle_bar();
+    }
+
+    /// 截圖用：滑鼠移到「變更…」上。
+    pub fn shot_change_hover(&mut self) {
+        self.set_hover(Hit::ChangeLocation);
+        if let Page::Drag(d) = &mut self.page {
+            d.path.x = d.path.target;
+        }
+    }
+
+    /// 截圖用：不能使用選擇的位置的頁面（不彈出、不淡入）。
+    pub fn shot_unusable(&mut self, reason: &LocationReason, suggested: Option<&str>) {
+        self.prev = None;
+        self.focus = None;
+        self.fade.settle();
+        self.hover = Hit::None;
+        self.pressed = None;
+        self.update_scope_targets();
+        self.page = Page::Info(self.location_info(reason, suggested));
+        self.settle_bar();
+    }
+
     /// 截圖用：拖曳到一半、已經在目的地上面。
     pub fn shot_dragging(&mut self) {
         let mut d = Drag::new(self.mode);
@@ -2227,6 +2573,9 @@ impl App {
 
     fn start_absorb(&mut self, v: (f32, f32)) {
         // 目前使用者的解除安裝先倒數，倒數完才開始（任務單 025）；安裝和整台電腦的解除安裝馬上開始
+        if self.picking {
+            return;
+        }
         let grace = self.has_grace();
         let layout = self.layout;
         let (home, target) = (layout.home, layout.target);
@@ -2370,7 +2719,11 @@ impl App {
             return;
         }
         self.denied = false;
-        self.retarget_bar();
+        // 先恢復目前範圍的預設位置，再和另一個範圍交換
+        if let Some((path, conflict)) = self.origin.take() {
+            self.s.install_path = path;
+            self.s.conflict = conflict;
+        }
         let s = &mut self.s;
         let Some(scope) = s.scope.as_mut() else {
             return;
@@ -2382,6 +2735,7 @@ impl App {
             std::mem::swap(&mut s.conflict, &mut other.conflict);
         }
         self.actions.push(Action::SetScope(machine));
+        self.path_changed();
         self.update_scope_targets();
     }
 
@@ -2496,6 +2850,12 @@ impl App {
                         return Hit::AppIcon;
                     }
                 }
+                if self.location_ready()
+                    && in_bar
+                    && self.change_hit_rect().is_some_and(|r| inside(&r, x, y))
+                {
+                    return Hit::ChangeLocation;
+                }
                 if matches!(d.phase, Phase::Idle | Phase::Returning)
                     && (x - target.0).abs() < ICON / 2.0
                     && (y - target.1).abs() < ICON / 2.0
@@ -2536,6 +2896,10 @@ impl App {
     }
 
     pub fn mouse_down(&mut self, x: f32, y: f32) -> bool {
+        if self.picking {
+            self.pressed = None;
+            return false;
+        }
         let h = self.hit(x, y);
         self.pressed = Some(h);
         self.focus = None;
@@ -2665,6 +3029,7 @@ impl App {
             Hit::Close => self.request_close(),
             Hit::Scope => self.toggle_scope(),
             Hit::Desktop => self.toggle_desktop(),
+            Hit::ChangeLocation | Hit::Target => self.pick_location(),
             Hit::Button(_) if matches!(&self.page, Page::Drag(_)) => self.undo_grace(),
             Hit::Button(n) => {
                 let act = match &self.page {
@@ -2681,6 +3046,19 @@ impl App {
                     Some(Act::OpenFolder) => self.actions.push(Action::ShowFolder),
                     // 撞名的詢問頁按了取消：回到新的拖曳頁，可以再拖一次，什麼都不送
                     Some(Act::Back) => self.go_to(Page::Drag(Drag::new(self.mode))),
+                    Some(Act::PickAgain) => {
+                        self.go_to(Page::Drag(Drag::new(self.mode)));
+                        // 視窗開啟期間畫面不會前進，所以直接換到拖曳頁
+                        self.prev = None;
+                        self.fade.settle();
+                        self.settle_bar();
+                        self.request_pick();
+                    }
+                    Some(Act::UseSuggested) => {
+                        self.go_to(Page::Drag(Drag::new(self.mode)));
+                        self.picking = true;
+                        self.actions.push(Action::UseSuggested);
+                    }
                     // 撞名的詢問頁按了「安裝到…」：換成改裝的位置再開始
                     Some(Act::UseProposed) => {
                         let Some(path) = self
@@ -2723,6 +3101,13 @@ impl App {
     /// Enter：拖曳頁等於拖進去；結果頁按有焦點的按鈕，沒有就按主要按鈕。
     /// 焦點在勾選框時按主要按鈕，和 Windows 的對話框相同。
     pub fn enter(&mut self) {
+        if self.picking {
+            return;
+        }
+        if self.focus.is_some() && self.location_ready() {
+            self.pick_location();
+            return;
+        }
         let focused_button = self.focus.filter(|_| !self.desktop_focused());
         match &self.page {
             Page::Drag(d) if d.phase == Phase::Idle => self.start_absorb((0.0, 0.0)),
@@ -2742,7 +3127,12 @@ impl App {
 
     /// 空白鍵：按有焦點的按鈕，或切換有焦點的勾選框。
     pub fn space(&mut self) {
-        if self.desktop_focused() {
+        if self.picking {
+            return;
+        }
+        if self.focus.is_some() && self.location_ready() {
+            self.pick_location();
+        } else if self.desktop_focused() {
             self.toggle_desktop();
         } else if let Some(n) = self.focus {
             self.activate(Hit::Button(n));
@@ -2756,6 +3146,13 @@ impl App {
         }
         if self.undo_ready() {
             self.focus = Some(0);
+            return;
+        }
+        if self.location_ready() {
+            self.focus = match self.focus {
+                Some(_) => None,
+                None => Some(0),
+            };
             return;
         }
         let checkbox = usize::from(self.desktop_ready());
@@ -2777,7 +3174,11 @@ impl App {
         if let Page::Drag(d) = &mut self.page
             && matches!(d.phase, Phase::Idle | Phase::Returning)
         {
-            let target = if h == Hit::Target { 1.0 } else { 0.0 };
+            let target = if matches!(h, Hit::Target | Hit::ChangeLocation) {
+                1.0
+            } else {
+                0.0
+            };
             if d.path.target != target {
                 d.path.target = target;
                 self.last_tick = Instant::now();
@@ -2927,9 +3328,9 @@ impl App {
         }
     }
 
-    /// 路徑和名稱上緣的距離。有版本文字時路徑在版本的下面。
+    /// 路徑和名稱上緣的距離。有版本文字或「變更…」時路徑在它們的下面。
     fn path_offset(&self) -> f32 {
-        if self.version_labels().is_some() {
+        if self.version_labels().is_some() || self.change_shown() {
             40.0
         } else {
             22.0
@@ -3208,7 +3609,21 @@ impl App {
         }
         // 路徑平常收起來（畫面保持乾淨），滑到資料夾上或拖曳中才出現。
         // 範圍是整台電腦時，放進資料夾後改顯示正在等待權限，這時不畫路徑。
-        let pa = a * d.path.x.clamp(0.0, 1.0);
+        let changed = self.origin.is_some();
+        let pa = if changed {
+            // 更換過位置時路徑一直顯示，圖示放進資料夾和進度條出現時淡出
+            self.group_alpha(d, a) * Self::warning_factor(d)
+        } else {
+            a * d.path.x.clamp(0.0, 1.0)
+        };
+        if !self.waiting
+            && let Some(r) = self.change_rect()
+        {
+            let ca = self.group_alpha(d, a) * Self::warning_factor(d);
+            if ca > 0.002 {
+                self.draw_change(g, t, r, &self.fonts.sub, 12.2, ca);
+            }
+        }
         if self.waiting {
             self.text(
                 g,
@@ -3223,7 +3638,12 @@ impl App {
             let half = self.path_half(w, target.0);
             let py = ly + self.path_offset();
             let r = rect(target.0 - half, py, target.0 + half, py + 16.0);
-            self.text(g, &self.s.install_path, &self.fonts.sub, r, t.sub, pa);
+            if self.change_shown() {
+                let shown = self.fit_path(&self.s.install_path, &self.fonts.sub, half * 2.0);
+                self.text(g, &shown, &self.fonts.sub, r, t.sub, pa);
+            } else {
+                self.text(g, &self.s.install_path, &self.fonts.sub, r, t.sub, pa);
+            }
         }
         // 降版警告：進度條往下移之後和它在同一個位置，所以在進度條明顯出現之前就淡出完畢
         if let Some(warning) = self.downgrade_warning() {
@@ -3810,11 +4230,8 @@ impl App {
             };
             (text, note)
         });
-        let other = self.s.scope.as_ref().and_then(|s| s.other.as_ref());
-        let path_w = std::iter::once(&self.s.install_path)
-            .chain(other.map(|o| &o.install_path))
-            .map(|p| width(p, &self.fonts.bar_path))
-            .fold(0.0, f32::max);
+        let path_w = self.bar_path_w();
+        let change_w = width(self.tr(texts::CHANGE), &self.fonts.bar_path);
         let scope_w = self
             .s
             .scope
@@ -3828,6 +4245,7 @@ impl App {
         Measured {
             note,
             path_w,
+            change_w,
             scope_w,
             denied_w: width(self.tr(texts::DENIED), &self.fonts.bar),
             name_w,
@@ -3844,6 +4262,9 @@ impl App {
             denied_w: m.map_or(0.0, |m| m.denied_w),
             note: m.and_then(|m| m.note.as_ref()).map(|n| n.1),
             path_w: m.map_or(0.0, |m| m.path_w),
+            change_w: m
+                .filter(|_| self.change_shown())
+                .map_or(0.0, |m| m.change_w),
             scope_w: m.and_then(|m| m.scope_w),
         })
     }
@@ -4327,9 +4748,12 @@ impl App {
                 let area = rect(left, top, r.right, r.bottom + 2.0);
                 self.draw_note(g, text, area, t.text, rows);
             }
-            if let Some(r) = layout.path {
-                let path = &self.s.install_path;
-                self.text(g, path, &self.fonts.bar_path, r, t.sub, rows);
+            if let Some(row) = layout.path {
+                let (shown, r, change) = self.bar_path_parts(row);
+                self.text(g, &shown, &self.fonts.bar_path, r, t.sub, rows);
+                if let Some(r) = change {
+                    self.draw_change(g, t, r, &self.fonts.bar_path, 11.2, rows);
+                }
             }
             self.draw_bar_scope(g, t, &layout, rows);
         }
@@ -8563,6 +8987,413 @@ mod background_tests {
                 ((r.top + r.bottom) / 2.0 * k).round(),
             );
             assert_eq!(a.hit(px / k, py / k), Hit::Button(n));
+        }
+    }
+
+    // ---------- 更換安裝位置（任務單 194） ----------
+
+    const DEFAULT_PATH: &str = "C:\\Users\\x\\AppData\\Local\\Programs\\Haze";
+    const LONG_PATH: &str = "D:\\工作資料\\一個非常長而且沒有盡頭的資料夾名稱\\another very long folder name\\子資料夾\\再一層子資料夾\\Haze";
+
+    fn fresh(lang: Lang, aspect: Aspect, scoped: bool) -> Screen {
+        let mut s = screen(lang, aspect, "Haze");
+        s.install_path = DEFAULT_PATH.into();
+        if scoped {
+            s.scope = Some(ScopeOption {
+                machine: false,
+                enabled: true,
+                other: Some(ScopeTarget {
+                    install_path: "C:\\Program Files\\Haze".into(),
+                    conflict: None,
+                }),
+            });
+        }
+        s
+    }
+
+    fn mid(r: &D2D_RECT_F) -> (f32, f32) {
+        ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0)
+    }
+
+    fn press(a: &mut App, down: (f32, f32), up: (f32, f32)) -> Vec<Action> {
+        a.mouse_down(down.0, down.1);
+        a.mouse_up(up.0, up.1, false);
+        std::mem::take(&mut a.actions)
+    }
+
+    fn picks(actions: &[Action]) -> bool {
+        matches!(actions, [Action::PickLocation])
+    }
+
+    #[test]
+    fn 更換位置的每一個條件() {
+        for backdrop in [None, Some(0.8)] {
+            let app = |s: Screen| make(s, backdrop);
+            let base = || fresh(Lang::ZhTw, Aspect::Standard, false);
+            assert!(app(base()).location_ready());
+
+            for kind in [
+                InstallKind::Upgrade {
+                    from: "0.1.0".into(),
+                },
+                InstallKind::Reinstall {
+                    from: "0.2.0".into(),
+                },
+                InstallKind::Downgrade {
+                    from: "0.3.0".into(),
+                },
+                InstallKind::Unordered {
+                    from: "0.1.0".into(),
+                },
+            ] {
+                let mut s = base();
+                s.kind = kind;
+                let a = app(s);
+                assert!(!a.location_ready() && a.change_rect().is_none());
+            }
+            let mut s = base();
+            s.mode = Mode::Uninstall;
+            assert!(!make(s, None).location_ready());
+            let mut s = base();
+            s.already_installed = true;
+            assert!(!app(s).location_ready());
+            let mut s = base();
+            s.blocked = Some(Blocked::LockedToUser);
+            assert!(!app(s).location_ready());
+
+            for phase in [Phase::Dragging, Phase::Absorbing, Phase::Working] {
+                let mut a = app(base());
+                let Page::Drag(d) = &mut a.page else {
+                    panic!("拖曳頁");
+                };
+                d.phase = phase;
+                assert!(!a.location_ready(), "{phase:?}");
+            }
+            let mut a = app(base());
+            let Page::Drag(d) = &mut a.page else {
+                panic!("拖曳頁");
+            };
+            d.phase = Phase::Returning;
+            assert!(a.location_ready());
+
+            let mut a = app(base());
+            a.waiting = true;
+            assert!(!a.location_ready());
+            let mut a = app(base());
+            a.go_to(Page::Drag(Drag::new(Mode::Install)));
+            assert!(!a.location_ready(), "換頁中");
+            let mut a = app(base());
+            a.picking = true;
+            assert!(!a.location_ready());
+        }
+    }
+
+    #[test]
+    fn 按變更和資料夾開啟選擇視窗_拖離不處理() {
+        for backdrop in [None, Some(0.8)] {
+            for aspect in Aspect::ALL {
+                let app = || make(fresh(Lang::ZhTw, aspect, true), backdrop);
+                let mut a = app();
+                let change = mid(&a.change_rect().expect("變更"));
+                let folder = a.layout.target;
+                assert_eq!(a.hit(change.0, change.1), Hit::ChangeLocation);
+                assert_eq!(a.hit(folder.0, folder.1), Hit::Target);
+                assert!(picks(&press(&mut a, change, change)), "{aspect:?}");
+                assert!(a.picking);
+                let mut a = app();
+                assert!(picks(&press(&mut a, folder, folder)), "{aspect:?}");
+                let mut a = app();
+                assert!(press(&mut a, change, (2.0, 200.0)).is_empty());
+                let mut a = app();
+                assert!(press(&mut a, folder, change).is_empty());
+                let mut a = app();
+                a.mouse_down(change.0, change.1);
+                a.mouse_up(-1.0, -1.0, true);
+                assert!(a.actions.is_empty());
+            }
+        }
+        let mut s = fresh(Lang::ZhTw, Aspect::Standard, false);
+        s.kind = InstallKind::Upgrade {
+            from: "0.1.0".into(),
+        };
+        let mut a = make(s, None);
+        let folder = a.layout.target;
+        assert!(press(&mut a, folder, folder).is_empty());
+    }
+
+    #[test]
+    fn 鍵盤移到變更再執行() {
+        for key in [App::enter as fn(&mut App), App::space] {
+            let mut a = make(fresh(Lang::ZhTw, Aspect::Standard, false), None);
+            a.tab();
+            assert_eq!(a.focus, Some(0));
+            a.tab();
+            assert_eq!(a.focus, None);
+            a.tab();
+            key(&mut a);
+            assert!(picks(&std::mem::take(&mut a.actions)));
+            assert!(matches!(&a.page, Page::Drag(d) if d.phase == Phase::Idle));
+        }
+        // 沒有焦點時 Enter 照舊開始安裝
+        let mut a = make(fresh(Lang::ZhTw, Aspect::Standard, false), None);
+        a.enter();
+        assert!(matches!(&a.page, Page::Drag(d) if d.phase == Phase::Absorbing));
+    }
+
+    #[test]
+    fn 選擇視窗開著時不能開始安裝也不能再開() {
+        let mut a = make(fresh(Lang::ZhTw, Aspect::Standard, false), None);
+        a.tab();
+        a.enter();
+        a.actions.clear();
+        let icon = a.layout.home;
+        let folder = a.layout.target;
+        a.enter();
+        a.space();
+        assert!(!a.mouse_down(icon.0, icon.1));
+        a.mouse_move(folder.0, folder.1);
+        a.mouse_up(folder.0, folder.1, false);
+        a.start_absorb((0.0, 0.0));
+        assert!(a.actions.is_empty());
+        assert!(matches!(&a.page, Page::Drag(d) if d.phase == Phase::Idle));
+        a.location_cancelled();
+        assert!(a.location_ready());
+        assert_eq!(a.s.install_path, DEFAULT_PATH);
+    }
+
+    fn refused(reason: LocationReason, suggested: Option<&str>) -> Location {
+        Location::Refused {
+            reason,
+            suggested: suggested.map(String::from),
+        }
+    }
+
+    fn acts(a: &App) -> Vec<Act> {
+        let Page::Info(i) = &a.page else {
+            panic!("結果頁");
+        };
+        i.buttons.iter().map(|b| b.act).collect()
+    }
+
+    #[test]
+    fn 每一種原因的頁面和按鈕() {
+        let cases = [
+            (LocationReason::DriveRoot, None),
+            (LocationReason::DriveRoot, Some("D:\\Program Files\\Haze")),
+            (LocationReason::Drive, None),
+            (LocationReason::FileSystem, None),
+            (LocationReason::Occupied(LONG_NAME.into()), None),
+            (LocationReason::Shared, Some(LONG_PATH)),
+            (LocationReason::Shared, None),
+            (LocationReason::Other, None),
+        ];
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for backdrop in [None, Some(0.8)] {
+                    for (reason, suggested) in &cases {
+                        let mut a = make(fresh(lang, aspect, true), backdrop);
+                        a.location_result(refused(reason.clone(), *suggested));
+                        let context = format!("{lang:?} {aspect:?} {reason:?}");
+                        let expected = if suggested.is_some() {
+                            [Act::Back, Act::UseSuggested]
+                        } else {
+                            [Act::Back, Act::PickAgain]
+                        };
+                        assert!(acts(&a) == expected, "{context}");
+                        let Page::Info(i) = &a.page else {
+                            panic!("結果頁");
+                        };
+                        assert!(i.glyph == Glyph::Info);
+                        assert_eq!(i.title, a.tr(texts::TITLE_BAD_LOCATION));
+                        if backdrop.is_some() {
+                            a.prev = None;
+                            a.fade.settle();
+                            a.settle_bar();
+                            check_info(&a, &context);
+                        } else {
+                            let w = measure(&a.dw, &i.msg_draw, &a.fonts.msg, BOX_W).0;
+                            assert!(w <= BOX_W + 0.5, "{context}");
+                            let l = a.info_layout(i);
+                            for b in &l.buttons {
+                                assert!(b.bottom <= a.layout.h, "{context}：{b:?}");
+                            }
+                        }
+                        assert_eq!(a.s.install_path, DEFAULT_PATH);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 不能使用頁面的按鈕() {
+        let page = |suggested: Option<&str>| {
+            let mut a = make(fresh(Lang::ZhTw, Aspect::Standard, false), None);
+            a.location_result(refused(LocationReason::Shared, suggested));
+            a.prev = None;
+            a.fade.settle();
+            a
+        };
+        let mut a = page(None);
+        a.activate(Hit::Button(0));
+        assert!(matches!(a.page, Page::Drag(_)) && a.actions.is_empty());
+
+        let mut a = page(None);
+        a.activate(Hit::Button(1));
+        assert!(matches!(a.page, Page::Drag(_)));
+        assert!(picks(&std::mem::take(&mut a.actions)) && a.picking);
+
+        let mut a = page(Some("D:\\Program Files\\Haze"));
+        a.activate(Hit::Button(1));
+        assert!(matches!(a.page, Page::Drag(_)));
+        assert!(matches!(a.actions[..], [Action::UseSuggested]));
+        a.location_result(Location::Ready("D:\\Program Files\\Haze".into()));
+        assert_eq!(a.s.install_path, "D:\\Program Files\\Haze");
+        assert!(matches!(&a.page, Page::Drag(d) if d.phase == Phase::Idle));
+        assert_eq!(a.actions.len(), 1, "不自動開始安裝");
+    }
+
+    #[test]
+    fn 更換位置_切換範圍_權限被拒絕() {
+        let conflict = ConflictPrompt {
+            existing: "Haze".into(),
+            proposed: Some("Haze 2".into()),
+            proposed_path: Some("C:\\x\\Haze 2".into()),
+        };
+        for backdrop in [None, Some(0.8)] {
+            let mut s = fresh(Lang::ZhTw, Aspect::Standard, true);
+            s.conflict = Some(conflict.clone());
+            let mut a = make(s, backdrop);
+            let icons = (a.layout.home, a.layout.target);
+
+            a.location_result(Location::Ready("D:\\Apps\\Haze".into()));
+            assert_eq!(a.s.install_path, "D:\\Apps\\Haze");
+            assert_eq!(a.s.conflict, None);
+            // 選回原本的位置時恢復撞名資訊
+            a.location_result(Location::Ready(DEFAULT_PATH.into()));
+            assert_eq!(a.s.conflict, Some(conflict.clone()));
+            assert!(a.origin.is_none());
+
+            a.location_result(Location::Ready("D:\\Apps\\Haze".into()));
+            a.location_result(Location::Ready("E:\\Haze".into()));
+            a.toggle_scope();
+            assert_eq!(a.s.install_path, "C:\\Program Files\\Haze");
+            assert_eq!(a.s.conflict, None);
+            a.toggle_scope();
+            assert_eq!(a.s.install_path, DEFAULT_PATH);
+            assert_eq!(a.s.conflict, Some(conflict.clone()));
+
+            a.toggle_scope();
+            a.location_result(Location::Ready("D:\\Apps\\Haze".into()));
+            a.work_done(Outcome::ElevationDenied);
+            assert_eq!(a.s.install_path, "D:\\Apps\\Haze");
+            assert!(a.denied);
+            a.prev = None;
+            a.fade.settle();
+            a.toggle_scope();
+            assert_eq!(a.s.install_path, DEFAULT_PATH);
+            assert_eq!((a.layout.home, a.layout.target), icons);
+        }
+    }
+
+    #[test]
+    fn 有背景圖時變更和路徑和勾選框不重疊() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for scoped in [false, true] {
+                    for denied in [false, true] {
+                        for path in [DEFAULT_PATH, "E:\\Haze", LONG_PATH] {
+                            let context = format!("{lang:?} {aspect:?} {scoped} {denied} {path}");
+                            let mut a = make(fresh(lang, aspect, scoped), Some(0.8));
+                            let icons = (a.layout.home, a.layout.target);
+                            a.denied = denied && scoped;
+                            a.location_result(Location::Ready(path.into()));
+                            a.settle_bar();
+                            check_drag(&a, &context);
+                            assert_eq!((a.layout.home, a.layout.target), icons);
+                            let bar = a.drag_bar();
+                            if !a.denied {
+                                assert_eq!(bar.height, 60.0, "{context}");
+                            }
+                            let row = bar.path.expect("路徑");
+                            let (shown, text, change) = a.bar_path_parts(row);
+                            let change = change.expect("變更");
+                            let mut rows = vec![text, change];
+                            rows.extend(bar.scope);
+                            rows.extend(bar.denied);
+                            assert_apart(&rows, &context);
+                            for r in &rows {
+                                assert_within(r, &bar_area(&a), &context);
+                            }
+                            assert!(change.right <= row.right + 1.01, "{context}");
+                            let need = measure(&a.dw, &shown, &a.fonts.bar_path, 10_000.0).0;
+                            assert!(need <= text.right - text.left, "{context}：{shown}");
+                            assert!(shown.starts_with(&path[..3]), "{context}：{shown}");
+                            assert!(shown.ends_with("Haze"), "{context}：{shown}");
+                            if let Some(scope) = bar.scope {
+                                let hit = a.change_hit_rect().expect("點擊範圍");
+                                assert!(!overlap(&hit, &scope), "{context}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 直式的 zh-TW 第一次安裝是兩列
+        let a = make(fresh(Lang::ZhTw, Aspect::Portrait, true), Some(0.8));
+        let bar = a.drag_bar();
+        assert_eq!(bar.height, 60.0);
+        assert!(bar.scope.expect("勾選框").top > bar.path.expect("路徑").top);
+    }
+
+    #[test]
+    fn 沒有背景圖時不重疊() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for scoped in [false, true] {
+                    for path in [DEFAULT_PATH, LONG_PATH] {
+                        let context = format!("{lang:?} {aspect:?} {scoped} {path}");
+                        let mut a = make(fresh(lang, aspect, scoped), None);
+                        a.location_result(Location::Ready(path.into()));
+                        let l = a.layout;
+                        let change = a.change_rect().expect("變更");
+                        let ly = App::label_y(l.target.1);
+                        let half = a.path_half(l.w, l.target.0);
+                        let py = ly + a.path_offset();
+                        let shown = a.fit_path(path, &a.fonts.sub, half * 2.0);
+                        let need = measure(&a.dw, &shown, &a.fonts.sub, 10_000.0).0;
+                        assert!(need <= half * 2.0, "{context}：{shown}");
+                        assert!(shown.starts_with(&path[..3]) && shown.ends_with("Haze"));
+                        let mut rows = vec![
+                            rect(l.target.0 - 80.0, ly, l.target.0 + 80.0, ly + 16.0),
+                            change,
+                            rect(l.target.0 - half, py, l.target.0 + half, py + 16.0),
+                        ];
+                        let progress = a.progress_y();
+                        assert!(py + 16.0 <= l.h, "{context}");
+                        if scoped {
+                            let scope = a.scope_rect();
+                            let hit = a.change_hit_rect().expect("點擊範圍");
+                            assert!(!overlap(&hit, &scope), "{context}");
+                            rows.push(scope);
+                            let denied = l.opt_y + 17.0;
+                            rows.push(rect(0.0, denied, l.w, denied + 16.0));
+                        }
+                        assert_apart(&rows, &context);
+                        // 進度條出現時路徑和「變更…」已經淡出
+                        let mut d = Drag::new(Mode::Install);
+                        d.bar_vis.x = 1.0;
+                        assert_eq!(App::warning_factor(&d), 0.0, "{progress}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 變更的顏色對比足夠() {
+        for t in [LIGHT, DARK] {
+            assert!(contrast(t.accent_text, t.bg) >= 4.5);
         }
     }
 }

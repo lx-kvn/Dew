@@ -9,6 +9,7 @@
 
 mod bar;
 mod gfx;
+mod pick;
 mod shots;
 pub mod texts;
 mod view;
@@ -227,6 +228,35 @@ pub struct Recycled {
     pub more: usize,
 }
 
+/// 更換安裝位置的檢查結果（ADR-0025）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Location {
+    /// 可以使用，值是完整的安裝路徑。
+    Ready(String),
+    /// 不能使用。`suggested` 是可以改用的位置的完整路徑。
+    Refused {
+        reason: LocationReason,
+        suggested: Option<String>,
+    },
+}
+
+/// 位置不能使用的原因。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocationReason {
+    /// 選擇了磁碟機根目錄
+    DriveRoot,
+    /// 不是本機的固定磁碟機，或不是磁碟機代號開頭的路徑
+    Drive,
+    /// 磁碟機不支援存取權限
+    FileSystem,
+    /// 資料夾中已有其他內容。值是資料夾名稱
+    Occupied(String),
+    /// 其他使用者可以變更這個資料夾
+    Shared,
+    /// 其他原因
+    Other,
+}
+
 /// 呼叫的人實際做事的地方。所有方法都在畫面執行緒被呼叫，要馬上回來，
 /// 費時的事自己開執行緒做。
 pub trait Worker {
@@ -248,6 +278,20 @@ pub trait Worker {
     fn open_app(&mut self) {}
     /// 撞名時使用者選了改裝的位置。之後一定緊接著呼叫 `start`。
     fn use_proposed(&mut self) {}
+    /// 使用者選擇了資料夾。立即檢查並傳回結果，只讀取，不寫入任何東西。
+    fn choose_location(&mut self, _picked: &std::path::Path) -> Location {
+        Location::Refused {
+            reason: LocationReason::Other,
+            suggested: None,
+        }
+    }
+    /// 使用者採用建議的位置。
+    fn use_suggested(&mut self) -> Location {
+        Location::Refused {
+            reason: LocationReason::Other,
+            suggested: None,
+        }
+    }
     /// 使用者切換了範圍。`machine` 是切換後的值。之後的 `start` 要用這個範圍安裝。
     fn set_scope(&mut self, _machine: bool) {}
     /// 按了「在檔案總管中顯示」。

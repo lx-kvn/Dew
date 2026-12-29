@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::*;
@@ -23,7 +23,7 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result};
 use super::gfx::{BackgroundSources, Fonts, Gfx, IconSources, arrow_kind};
 use super::texts;
 use super::view::{Action, App, ICON, InUseSlot, RecycledSlot};
-use super::{Arrow, Mode, Outcome, Recycled, Screen, Worker};
+use super::{Arrow, Mode, Outcome, Recycled, Screen, Worker, pick};
 use crate::busy::BusyApp;
 use crate::product::PRODUCT_NAME;
 use ui::system::{
@@ -947,6 +947,26 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
                     Action::OpenApp => work.open_app(),
                     Action::ShowFolder => work.show_folder(),
                     Action::UseProposed => work.use_proposed(),
+                    Action::PickLocation => {
+                        // 對話方塊開啟期間會處理視窗訊息，所以這裡取完資料就放掉借用
+                        if let Some((lang, path)) =
+                            with_app(|a| (a.s.lang, a.s.install_path.clone()))
+                        {
+                            let start = pick::start_folder(Path::new(&path));
+                            let picked = pick::pick_folder(hwnd, lang, &start);
+                            let found = picked.map(|p| work.choose_location(&p));
+                            with_app(|a| match found {
+                                Some(location) => a.location_result(location),
+                                None => a.location_cancelled(),
+                            });
+                            invalidate(hwnd);
+                        }
+                    }
+                    Action::UseSuggested => {
+                        let location = work.use_suggested();
+                        with_app(|a| a.location_result(location));
+                        invalidate(hwnd);
+                    }
                     Action::SetScope(m) => work.set_scope(m),
                     Action::SetDesktopShortcut(present) => {
                         work.set_desktop_shortcut(present, notifier(0))

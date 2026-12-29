@@ -14,7 +14,7 @@ use windows::core::{HSTRING, Result};
 
 use super::gfx::{BackgroundSources, Fonts, Gfx, IconSources, arrow_kind};
 use super::view::{App, ICON};
-use super::{Lang, Outcome, Recycled, Screen};
+use super::{Lang, LocationReason, Outcome, Recycled, Screen};
 use crate::busy::BusyApp;
 
 /// 要拍哪一格。
@@ -42,6 +42,12 @@ pub enum Scene {
     ScopeHover,
     /// 滑鼠在勾選框上並按住
     ScopePressed,
+    /// 第一次安裝時已經更換安裝位置，值是新的路徑
+    Moved(String),
+    /// 滑鼠移到「變更…」上
+    ChangeHover,
+    /// 不能使用選擇的位置，值是原因和建議的位置
+    Unusable(LocationReason, Option<String>),
     /// 「正在結束」的頁面，帶畫面上原本列出的程式
     Ending(Vec<BusyApp>),
     /// 完成畫面，桌面捷徑的勾選框是未勾選
@@ -145,6 +151,9 @@ impl Shooter {
             }
             Scene::Conflict => app.shot_conflict(),
             Scene::ScopeHover => app.shot_scope_hover(),
+            Scene::Moved(path) => app.shot_moved(path),
+            Scene::ChangeHover => app.shot_change_hover(),
+            Scene::Unusable(reason, suggested) => app.shot_unusable(reason, suggested.as_deref()),
             Scene::ScopePressed => app.shot_scope_pressed(),
             Scene::Ending(apps) => app.shot_ending(apps),
             Scene::DesktopOff(o) => {

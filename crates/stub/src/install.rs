@@ -878,6 +878,38 @@ impl<'a> From<&'a PathBuf> for Dest<'a> {
     }
 }
 
+/// 檢查使用者選擇的資料夾能不能用於第一次安裝（ADR-0025）。只讀取，不建立、修改或刪除任何
+/// 東西。檢查的項目和錯誤與 [`install_chosen`] 相同，真正安裝時 `install_with` 會再檢查一次。
+pub fn check_chosen(env: &Env, exe: &Path, install_dir: &Path) -> Result<(), InstallError> {
+    let payload = payload::open(exe)
+        .map_err(InstallError::Payload)?
+        .ok_or(InstallError::NoPayload)?;
+    let manifest = payload.manifest();
+    let roots =
+        AllowedRoots::for_run(env, install_dir, &manifest.app_id).map_err(InstallError::Roots)?;
+    match fs::symlink_metadata(install_dir) {
+        Ok(m) => {
+            if !m.is_dir()
+                || fs::read_dir(install_dir)
+                    .map_err(step("檢查安裝資料夾"))?
+                    .next()
+                    .is_some()
+            {
+                return Err(InstallError::DirNotEmpty {
+                    path: install_dir.to_path_buf(),
+                });
+            }
+            roots
+                .check_is_install_dir(install_dir)
+                .map_err(InstallError::Roots)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(step("檢查安裝資料夾")(e)),
+    }
+    check_place(env, install_dir, manifest, true, false)?;
+    Ok(())
+}
+
 fn install_with<'a>(
     env: &Env,
     exe: &Path,

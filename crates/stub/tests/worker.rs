@@ -265,13 +265,11 @@ fn 寫檔程式裝得起來() {
     f.assert_nothing_installed();
 }
 
-#[test]
-fn 寫檔程式只裝到核心算出來的位置() {
-    let f = Fixture::new(None, |_| {});
+/// 寫檔程式拒絕安裝到 `dir`，而且什麼都沒有寫入。
+fn assert_refused(f: &Fixture, dir: &Path) {
     let before = f.snapshot();
-    let other = f.t.env_all_users.programs_dir.join("Other");
     let cancel = AtomicBool::new(false);
-    let run = run_worker(&f, None, std::process::id(), &other, &cancel, |_| {});
+    let run = run_worker(f, None, std::process::id(), dir, &cancel, |_| {});
     assert!(
         matches!(
             run.result,
@@ -283,9 +281,64 @@ fn 寫檔程式只裝到核心算出來的位置() {
         run.result,
         f.log_text()
     );
-    assert!(!other.exists());
-    assert_nothing_written(&f, &before);
+    assert_eq!(f.snapshot(), before, "暫存根目錄底下的檔案改變了");
     assert_eq!(exit_code(&run.proc.as_ref().unwrap().0), 1);
+}
+
+#[test]
+fn 第一次安裝時寫檔程式裝到通過檢查的其他位置() {
+    let f = Fixture::new(None, |_| {});
+    let other = f.t.env_all_users.programs_dir.join("Other");
+    let cancel = AtomicBool::new(false);
+    let run = run_worker(&f, None, std::process::id(), &other, &cancel, |_| {});
+    assert!(
+        matches!(run.result, Ok(Finished::Installed { .. })),
+        "結果：{:?}，log：\n{}",
+        run.result,
+        f.log_text()
+    );
+    assert!(other.join("app.exe").is_file());
+    assert!(!f.install_dir.exists());
+    let journal = uninstall_dir(&f.t.env_all_users, &f.app_id).join(stub::journal::FILE_NAME);
+    stub::uninstall::uninstall(&f.t.env_all_users, &journal).unwrap();
+    assert!(!other.exists());
+    f.assert_nothing_installed();
+}
+
+#[test]
+fn 寫檔程式不裝到有內容的其他位置() {
+    let f = Fixture::new(None, |_| {});
+    let other = f.t.env_all_users.programs_dir.join("Other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("keep.txt"), b"keep").unwrap();
+    assert_refused(&f, &other);
+    f.assert_nothing_installed();
+    assert_eq!(fs::read(other.join("keep.txt")).unwrap(), b"keep");
+}
+
+#[test]
+fn 已經安裝時寫檔程式不裝到其他位置() {
+    let f = Fixture::new(None, |_| {});
+    let cancel = AtomicBool::new(false);
+    let installed = run_worker(
+        &f,
+        None,
+        std::process::id(),
+        &f.install_dir,
+        &cancel,
+        |_| {},
+    );
+    assert!(
+        matches!(installed.result, Ok(Finished::Installed { .. })),
+        "log：\n{}",
+        f.log_text()
+    );
+    drop(installed);
+    let other = f.t.env_all_users.programs_dir.join("Other");
+    assert_refused(&f, &other);
+    assert!(!other.exists());
+    let journal = uninstall_dir(&f.t.env_all_users, &f.app_id).join(stub::journal::FILE_NAME);
+    stub::uninstall::uninstall(&f.t.env_all_users, &journal).unwrap();
 }
 
 #[test]

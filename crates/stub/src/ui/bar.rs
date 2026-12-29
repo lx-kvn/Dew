@@ -19,6 +19,8 @@ pub const LINE: f32 = 18.0;
 pub const NOTE_ICON: f32 = 20.0;
 /// 路徑和勾選框之間最少的間距。
 const PATH_GAP: f32 = 16.0;
+/// 路徑文字和「變更…」之間的間距。
+pub const CHANGE_GAP: f32 = 10.0;
 /// 和勾選框放在同一列時，放不下的路徑至少要有這麼寬。
 const PATH_MIN: f32 = 200.0;
 /// 按鈕的高度和間距。
@@ -62,6 +64,8 @@ pub struct DragInput {
     pub note: Option<Note>,
     /// 兩個範圍的安裝路徑中較寬的那一個。0 代表沒有路徑
     pub path_w: f32,
+    /// 「變更…」的寬度。0 代表沒有「變更…」。它和路徑同一列，判斷位置時算在路徑的寬度裡
+    pub change_w: f32,
     /// 勾選框連同盾牌和文字的寬度
     pub scope_w: Option<f32>,
 }
@@ -93,17 +97,22 @@ enum ScopeSpot {
 pub fn drag_bar(i: DragInput) -> DragBar {
     let note_lines = i.note.map_or(0, |n| n.lines.max(1));
     let has_path = i.path_w > 0.0;
+    let path_w = if i.change_w > 0.0 {
+        i.path_w + CHANGE_GAP + i.change_w
+    } else {
+        i.path_w
+    };
     let left_rows = u32::from(i.denied) + note_lines + u32::from(has_path);
     let spot = i.scope_w.map(|s| {
         // 勾選框在右邊時，左邊的內容最多可以有多寬
         let beside = i.w - PAD * 2.0 - PATH_GAP - s;
         let all_fit = (!i.denied || i.denied_w <= beside)
             && i.note.is_none_or(|n| n.lines <= 1 && n.width <= beside)
-            && i.path_w <= beside;
+            && path_w <= beside;
         let only_path = !i.denied && i.note.is_none();
         if all_fit {
             ScopeSpot::Middle
-        } else if !only_path && has_path && (i.path_w <= beside || beside >= PATH_MIN) {
+        } else if !only_path && has_path && (path_w <= beside || beside >= PATH_MIN) {
             // 版本或警告在自己的列，使用整個寬度
             ScopeSpot::PathRow
         } else {
@@ -344,6 +353,7 @@ mod tests {
             denied_w: 300.0,
             note: None,
             path_w: 250.0,
+            change_w: 0.0,
             scope_w: Some(200.0),
         }
     }

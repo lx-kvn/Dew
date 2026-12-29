@@ -47,7 +47,7 @@
 
 ## Dew 的測試腳本
 
-腳本放在 `../實驗/17-虛擬機測試/`。`vmlib.py` 提供佔用、開機、執行 PowerShell 和滑鼠拖曳的函式。`smoke.py` 執行最基本的一輪。`build.py` 和 `path_test.py` 測試 PATH，結果見任務單 134。`build_end.py` 和 `end_test.py` 測試結束程式，`release_test.py` 以下載用的壓縮檔走完 README 的步驟，見任務單 146。`hold_test.py` 和 `swap_test.py` 測量系統服務使用主程式的時間和影響，結果都見任務單 139。`build_desktop.py` 和 `desktop_test.py` 測試桌面捷徑，見任務單 153。`build_silent.py` 和 `silent_test.py` 測試無訊息安裝和完成畫面的勾選框，見任務單 163。截圖要逐張看過，因為檢查通過時畫面的文字仍然可能是錯的。
+腳本放在 `../實驗/17-虛擬機測試/`。`vmlib.py` 提供佔用、開機、執行 PowerShell 和滑鼠拖曳的函式。`smoke.py` 執行最基本的一輪。`build.py` 和 `path_test.py` 測試 PATH，結果見任務單 134。`build_end.py` 和 `end_test.py` 測試結束程式，`release_test.py` 以下載用的壓縮檔走完 README 的步驟，見任務單 146。`hold_test.py` 和 `swap_test.py` 測量系統服務使用主程式的時間和影響，結果都見任務單 139。`build_desktop.py` 和 `desktop_test.py` 測試桌面捷徑，見任務單 153。`build_silent.py` 和 `silent_test.py` 測試無訊息安裝和完成畫面的勾選框，見任務單 163。`build_location.py` 和 `location_test.py` 測試更換安裝位置，並以虛擬磁碟建立第二個磁碟機，見任務單 194。截圖要逐張看過，因為檢查通過時畫面的文字仍然可能是錯的。
 Dew 自行繪製畫面，所以腳本以視窗類別 `DewSetup` 找到視窗，再以畫面設計的 600×420 座標移動滑鼠。
 
 2026-12-25 的測試結果如下。

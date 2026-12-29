@@ -52,7 +52,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -81,6 +81,7 @@ use stub::elevated::{
 };
 use stub::end_apps::{self, Ended};
 use stub::env::{Env, Scope};
+use stub::install::place::PlaceError;
 use stub::install::{
     self, BlockedWhy, Check, Conflict, DesktopShortcut, InstallError, InstallReport,
     Kind as CheckKind, Progress, ScopeCheck, ScopeDecision, TEST_REG_PREFIX,
@@ -97,9 +98,9 @@ use stub::secure;
 use stub::self_delete::{self, ARG_FROM, ARG_PARENT};
 use stub::silent::{self, args::Job, code::Code};
 use stub::ui::{
-    self, AppIcon, Arrow, Aspect, Blocked, Cause, ConflictPrompt, InstallKind, Lang,
-    Mode as UiMode, Notifier, Outcome as UiOutcome, ScopeOption, ScopeTarget, Screen, Worker,
-    texts,
+    self, AppIcon, Arrow, Aspect, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Location,
+    LocationReason, Mode as UiMode, Notifier, Outcome as UiOutcome, ScopeOption, ScopeTarget,
+    Screen, Worker, texts,
 };
 use stub::undo::{Outcome, Report};
 use stub::uninstall::recycle::{Bin, BinError, Capacity, Leftovers, Recycled};
@@ -955,9 +956,13 @@ fn run_install_ui(
         env: env.clone(),
         install_dir: check.install_dir.clone(),
         proposed: check.conflict.as_ref().and_then(|c| c.proposed.clone()),
+        conflicted: check.conflict.is_some(),
+        chosen: None,
+        suggested: None,
     };
     let log = Arc::new(Mutex::new(Vec::new()));
     let worker = InstallWorker {
+        folder_name: shown_check.manifest.folder_name.clone(),
         user: slot(user, &sc.user),
         machine: slot(machine, &sc.machine),
         is_machine: chosen == InstallScope::Machine,
@@ -1005,6 +1010,87 @@ struct ScopeSlot {
     install_dir: PathBuf,
     /// 撞名時可以改裝的位置（`Check::conflict` 的 `proposed`）。
     proposed: Option<PathBuf>,
+    /// `install_dir` 是否撞名。撞名時不建議使用它。
+    conflicted: bool,
+    /// 使用者選擇的安裝資料夾（ADR-0025）。`None` 代表使用 `install_dir`。
+    chosen: Option<PathBuf>,
+    /// 上一次不能使用時建議的位置。
+    suggested: Option<PathBuf>,
+}
+
+impl ScopeSlot {
+    /// 目前要安裝的資料夾。畫面顯示的路徑和它相同。
+    fn dir(&self) -> &Path {
+        self.chosen.as_deref().unwrap_or(&self.install_dir)
+    }
+
+    /// 改用 `dir`。它和 `install_dir` 相同時清除選擇，沿用原本的流程。
+    fn adopt(&mut self, dir: PathBuf) -> Location {
+        self.suggested = None;
+        self.chosen = (!same_path(&dir, &self.install_dir)).then_some(dir);
+        Location::Ready(self.dir().display().to_string())
+    }
+}
+
+/// 選擇的資料夾對應的安裝資料夾：最後一層名稱和 `folder_name` 相同時就是它本身，其他情況是
+/// 它底下的 `folder_name`。比較方式和 `ops::files::path_key` 相同，不分大小寫。
+fn target_in(picked: &Path, folder_name: &str) -> PathBuf {
+    match picked.file_name() {
+        Some(name) if name.to_string_lossy().to_lowercase() == folder_name.to_lowercase() => {
+            picked.to_path_buf()
+        }
+        _ => picked.join(folder_name),
+    }
+}
+
+/// 兩個路徑是不是同一個位置。比較方式和 `ops::files::path_key` 相同。
+fn same_path(a: &Path, b: &Path) -> bool {
+    let key = |p: &Path| {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .to_lowercase()
+            .trim_end_matches('\\')
+            .to_string()
+    };
+    key(a) == key(b)
+}
+
+/// 路徑開頭的磁碟機代號。
+fn drive_letter(path: &Path) -> Option<char> {
+    match path.components().next()? {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
+                Some(char::from(drive).to_ascii_uppercase())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// 所有使用者範圍建議的安裝資料夾：`picked` 所在磁碟機的 `Program Files`。這個磁碟機和
+/// `programs_dir` 相同時使用 `programs_dir` 底下的預設位置。
+fn suggestion_for(picked: &Path, programs_dir: &Path, folder_name: &str) -> Option<PathBuf> {
+    let drive = drive_letter(picked)?;
+    Some(if drive_letter(programs_dir) == Some(drive) {
+        programs_dir.join(folder_name)
+    } else {
+        PathBuf::from(format!("{drive}:\\Program Files")).join(folder_name)
+    })
+}
+
+/// 檢查失敗的原因對應到畫面上的說明。
+fn location_reason(error: &InstallError) -> LocationReason {
+    match error {
+        InstallError::DirNotEmpty { path } => LocationReason::Occupied(
+            path.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+        ),
+        InstallError::Place(PlaceError::NotFixedDrive) => LocationReason::Drive,
+        InstallError::Place(PlaceError::NoPermissions) => LocationReason::FileSystem,
+        InstallError::Place(PlaceError::NotProtected(_)) => LocationReason::Shared,
+        _ => LocationReason::Other,
+    }
 }
 
 /// 組寫檔程式命令列用的測試參數：（暫存根目錄, 測試機碼, 寫檔程式的記錄檔）。
@@ -1029,6 +1115,8 @@ type Launcher = fn(exe: &Path, args: &[OsString], owner: Option<HWND>) -> io::Re
 struct InstallWorker {
     user: ScopeSlot,
     machine: ScopeSlot,
+    /// 清單中的 `folder_name`：選擇的資料夾底下要建立的資料夾名稱。
+    folder_name: String,
     /// 目前選的範圍。`true` 代表整台電腦。
     is_machine: bool,
     exe: PathBuf,
@@ -1125,18 +1213,23 @@ fn finish_desktop(threads: &Mutex<Vec<JoinHandle<()>>>, control: &Mutex<Option<D
     *control.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// 目前使用者範圍在這個行程安裝，傳回畫面的結果和裝好的主程式位置。
+/// 目前使用者範圍在這個行程安裝，傳回畫面的結果和裝好的主程式位置。`chosen` 代表
+/// `install_dir` 是使用者選擇的資料夾（ADR-0025）。
 /// 這一次建立了桌面捷徑時，傳回之前先把操作的方式放進 `desktop`。
 fn install_local(
     env: &Env,
     exe: &Path,
-    install_dir: &Path,
+    (install_dir, chosen): (&Path, bool),
     progress: &mut dyn FnMut(Progress),
     cancel: &AtomicBool,
     desktop: &Mutex<Option<DesktopControl>>,
     log: &Mutex<Vec<String>>,
 ) -> (UiOutcome, Option<PathBuf>) {
-    let result = install::install_watched(env, exe, install_dir, progress, cancel);
+    let result = if chosen {
+        install::install_chosen(env, exe, install_dir, progress, cancel)
+    } else {
+        install::install_watched(env, exe, install_dir, progress, cancel)
+    };
     if let Err(e) = &result {
         push_line(log, &format!("失敗：{e}"));
     }
@@ -1173,12 +1266,50 @@ impl InstallWorker {
         }
     }
 
+    /// 檢查目前範圍能不能安裝到 `dir`。只讀取。
+    fn check_location(&self, dir: &Path) -> Result<(), LocationReason> {
+        // 測試環境的寫檔程式只接受暫存根目錄底下的位置，目前使用者範圍使用相同的限制
+        if let Some((root, ..)) = &self.test
+            && let Err(why) = check_install_in_root(dir, root)
+        {
+            push_line(&self.log, &why);
+            return Err(LocationReason::Other);
+        }
+        install::check_chosen(&self.slot().env, &self.exe, dir).map_err(|e| {
+            push_line(&self.log, &format!("不能安裝到 {}：{e}", dir.display()));
+            location_reason(&e)
+        })
+    }
+
+    /// 可以建議的位置。只有所有使用者範圍才有，而且要通過檢查。
+    fn suggestion(&self, picked: &Path) -> Option<PathBuf> {
+        if !self.is_machine {
+            return None;
+        }
+        let slot = self.slot();
+        let dir = suggestion_for(picked, &slot.env.programs_dir, &self.folder_name)?;
+        if slot.conflicted && same_path(&dir, &slot.install_dir) {
+            return None;
+        }
+        self.check_location(&dir).ok()?;
+        Some(dir)
+    }
+
+    fn refuse(&mut self, reason: LocationReason, suggested: Option<PathBuf>) -> Location {
+        let shown = suggested.as_ref().map(|p| p.display().to_string());
+        self.slot_mut().suggested = suggested;
+        Location::Refused {
+            reason,
+            suggested: shown,
+        }
+    }
+
     /// 整台電腦範圍：以 `runas` 啟動寫檔程式，由 `elevated::drive` 驅動。
     fn start_machine(&mut self, notify: Notifier) {
         let machine = MachineInstall {
             env: self.machine.env.clone(),
             exe: self.exe.clone(),
-            install_dir: self.machine.install_dir.clone(),
+            install_dir: self.machine.dir().to_path_buf(),
             test: self.test.clone(),
             launcher: self.launcher,
         };
@@ -1354,7 +1485,8 @@ impl Worker for InstallWorker {
         }
         let env = self.user.env.clone();
         let exe = self.exe.clone();
-        let install_dir = self.user.install_dir.clone();
+        let install_dir = self.user.dir().to_path_buf();
+        let chosen = self.user.chosen.is_some();
         let cancel = self.cancel.clone();
         let main_exe = self.main_exe.clone();
         let log = self.log.clone();
@@ -1371,7 +1503,7 @@ impl Worker for InstallWorker {
                 let (outcome, installed) = install_local(
                     &env,
                     &exe,
-                    &install_dir,
+                    (&install_dir, chosen),
                     &mut progress,
                     &cancel,
                     &desktop,
@@ -1418,7 +1550,7 @@ impl Worker for InstallWorker {
     fn end_apps(&mut self, force: bool, shown: Vec<String>, notify: Notifier) {
         let exe = self.exe.clone();
         let env = self.slot().env.clone();
-        let install_dir = self.slot().install_dir.clone();
+        let install_dir = self.slot().dir().to_path_buf();
         spawn_end_apps(
             UiMode::Install,
             force,
@@ -1431,6 +1563,47 @@ impl Worker for InstallWorker {
 
     fn set_scope(&mut self, machine: bool) {
         self.is_machine = machine;
+        for slot in [&mut self.user, &mut self.machine] {
+            slot.chosen = None;
+            slot.suggested = None;
+        }
+    }
+
+    fn choose_location(&mut self, picked: &Path) -> Location {
+        self.slot_mut().suggested = None;
+        if picked.as_os_str().to_string_lossy().starts_with(r"\\") {
+            return self.refuse(LocationReason::Drive, None);
+        }
+        if picked.parent().is_none() {
+            let suggested = self.suggestion(picked);
+            return self.refuse(LocationReason::DriveRoot, suggested);
+        }
+        let dir = target_in(picked, &self.folder_name);
+        // 選到預設位置時沿用原本的流程，撞名時仍然顯示詢問頁
+        if same_path(&dir, &self.slot().install_dir) {
+            return self.slot_mut().adopt(dir);
+        }
+        match self.check_location(&dir) {
+            Ok(()) => self.slot_mut().adopt(dir),
+            Err(reason) => {
+                let suggested = if reason == LocationReason::Shared {
+                    self.suggestion(picked)
+                } else {
+                    None
+                };
+                self.refuse(reason, suggested)
+            }
+        }
+    }
+
+    fn use_suggested(&mut self) -> Location {
+        let Some(dir) = self.slot().suggested.clone() else {
+            return self.refuse(LocationReason::Other, None);
+        };
+        match self.check_location(&dir) {
+            Ok(()) => self.slot_mut().adopt(dir),
+            Err(reason) => self.refuse(reason, None),
+        }
     }
 
     fn cancel(&mut self) {
@@ -1441,6 +1614,7 @@ impl Worker for InstallWorker {
         let slot = self.slot_mut();
         if let Some(p) = &slot.proposed {
             slot.install_dir = p.clone();
+            slot.chosen = None;
         }
     }
 
@@ -1455,7 +1629,7 @@ impl Worker for InstallWorker {
                 w!("open"),
                 &HSTRING::from(path.as_os_str()),
                 PCWSTR::null(),
-                &HSTRING::from(self.slot().install_dir.as_os_str()),
+                &HSTRING::from(self.slot().dir().as_os_str()),
                 SW_SHOWNORMAL,
             );
         }
@@ -1467,7 +1641,7 @@ impl Worker for InstallWorker {
             ShellExecuteW(
                 None,
                 w!("open"),
-                &HSTRING::from(self.slot().install_dir.as_os_str()),
+                &HSTRING::from(self.slot().dir().as_os_str()),
                 PCWSTR::null(),
                 PCWSTR::null(),
                 SW_SHOWNORMAL,
@@ -1985,16 +2159,30 @@ fn run_install_worker(
         );
     }
     let proposed = check.conflict.as_ref().and_then(|c| c.proposed.as_ref());
-    if install_to != check.install_dir && Some(install_to) != proposed.map(PathBuf::as_path) {
-        return worker_refuse(
-            &sender,
-            install_refused(),
-            &format!(
-                "安裝資料夾不是安裝核心算出來的位置，不動手：{}",
-                install_to.display()
-            ),
-            say,
-        );
+    // 預設位置和撞名的改裝位置照原本的流程。使用者選擇的其他位置只接受第一次安裝（ADR-0025）。
+    let computed =
+        install_to == check.install_dir || Some(install_to) == proposed.map(PathBuf::as_path);
+    if !computed {
+        if !matches!(check.kind, install::Kind::Fresh) {
+            return worker_refuse(
+                &sender,
+                install_refused(),
+                &format!(
+                    "已經安裝時不能改變安裝位置，不動手：{}",
+                    install_to.display()
+                ),
+                say,
+            );
+        }
+        // 這個行程有系統管理員權限，不能信任畫面行程的檢查。通過之前不寫入也不刪除任何東西。
+        if let Err(e) = install::check_chosen(&env, &exe, install_to) {
+            return worker_refuse(
+                &sender,
+                install_refused(),
+                &format!("選擇的安裝資料夾不能使用，不動手：{e}"),
+                say,
+            );
+        }
     }
     say(&format!("安裝到：{}", install_to.display()));
     sweep_trash(&env, say);
@@ -2005,7 +2193,11 @@ fn run_install_worker(
             total: p.total_bytes,
         });
     };
-    let result = install::install_watched(&env, &exe, install_to, &mut progress, &cancel);
+    let result = if computed {
+        install::install_watched(&env, &exe, install_to, &mut progress, &cancel)
+    } else {
+        install::install_chosen(&env, &exe, install_to, &mut progress, &cancel)
+    };
     // 8. 送出結果。
     if let Err(e) = &result {
         say(&format!("失敗：{e}"));
@@ -4585,8 +4777,12 @@ mod tests {
             env: env.clone(),
             install_dir: PathBuf::from(dir),
             proposed: Some(PathBuf::from(proposed)),
+            conflicted: true,
+            chosen: None,
+            suggested: None,
         };
         let mut w = InstallWorker {
+            folder_name: "Foo".into(),
             user: slot(&t.env, r"C:\t\u\Foo", r"C:\t\u\Foo 2"),
             machine: slot(&t.env_all_users, r"C:\t\m\Foo", r"C:\t\m\Foo 2"),
             is_machine: false,
@@ -5509,7 +5705,7 @@ mod tests {
         let (outcome, _) = install_local(
             &t.env,
             &exe,
-            &dir,
+            (&dir, false),
             &mut |_| {},
             &AtomicBool::new(false),
             &desktop,
@@ -5655,5 +5851,207 @@ mod tests {
         })]);
         finish_desktop(&threads, &Mutex::new(None));
         assert!(done.load(Ordering::SeqCst));
+    }
+
+    // ---------- 更換安裝位置（任務單 194） ----------
+
+    #[test]
+    fn 選擇的資料夾加上程式資料夾名稱() {
+        let cases = [
+            (r"D:\Apps", r"D:\Apps\Foo"),
+            (r"D:\Apps\Foo", r"D:\Apps\Foo"),
+            (r"D:\Apps\fOO", r"D:\Apps\fOO"),
+            (r"D:\Apps\Foo 2", r"D:\Apps\Foo 2\Foo"),
+            (r"D:\", r"D:\Foo"),
+        ];
+        for (picked, expected) in cases {
+            assert_eq!(target_in(Path::new(picked), "Foo"), PathBuf::from(expected));
+        }
+    }
+
+    #[test]
+    fn 建議位置依磁碟機決定() {
+        let programs = Path::new(r"C:\Program Files");
+        let of = |picked: &str| suggestion_for(Path::new(picked), programs, "Foo");
+        assert_eq!(of(r"c:\x"), Some(PathBuf::from(r"C:\Program Files\Foo")));
+        assert_eq!(of(r"d:\x\y"), Some(PathBuf::from(r"D:\Program Files\Foo")));
+        assert_eq!(of(r"E:\"), Some(PathBuf::from(r"E:\Program Files\Foo")));
+        assert_eq!(of(r"\\server\share\x"), None);
+    }
+
+    fn chooser(t: &TestEnv, exe: &Path, machine: bool) -> InstallWorker {
+        let slot = |env: &Env| {
+            std::fs::create_dir_all(&env.programs_dir).unwrap();
+            std::fs::create_dir_all(&env.start_menu_dir).unwrap();
+            let check = install::check(env, exe).unwrap();
+            ScopeSlot {
+                env: env.clone(),
+                install_dir: check.install_dir,
+                proposed: None,
+                conflicted: false,
+                chosen: None,
+                suggested: None,
+            }
+        };
+        let manifest = install::check(&t.env, exe).unwrap().manifest;
+        InstallWorker {
+            folder_name: manifest.folder_name,
+            user: slot(&t.env),
+            machine: slot(&t.env_all_users),
+            is_machine: machine,
+            exe: exe.to_path_buf(),
+            test: None,
+            launcher: never_launch,
+            cancel: Arc::new(AtomicBool::new(false)),
+            main_exe: Arc::new(Mutex::new(None)),
+            log: Arc::new(Mutex::new(Vec::new())),
+            desktop: Arc::new(Mutex::new(None)),
+            desktop_threads: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn ready(dir: &Path) -> Location {
+        Location::Ready(dir.display().to_string())
+    }
+
+    fn folder(t: &TestEnv, name: &str) -> PathBuf {
+        let dir = t.root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn 寫檔工作_選擇位置() {
+        let t = TestEnv::new();
+        let exe = scoped_installer(&t, InstallScope::User, false, "1.0.0");
+        let mut w = chooser(&t, &exe, false);
+        let name = w.folder_name.clone();
+        let default = w.user.install_dir.clone();
+
+        let a = folder(&t, "A");
+        assert_eq!(w.choose_location(&a), ready(&a.join(&name)));
+        assert_eq!(w.user.dir(), a.join(&name));
+        assert!(!a.join(&name).exists());
+
+        // 有內容：原因是資料夾名稱，之前的選擇保留
+        let b = folder(&t, "B");
+        std::fs::write(folder(&t, "B").join(&name), b"x").unwrap();
+        assert_eq!(
+            w.choose_location(&b),
+            Location::Refused {
+                reason: LocationReason::Occupied(name.clone()),
+                suggested: None,
+            }
+        );
+        assert_eq!(w.user.dir(), a.join(&name));
+
+        // 選到預設位置，上層和本身兩種選法
+        assert_eq!(w.choose_location(&t.env.programs_dir), ready(&default));
+        assert_eq!(w.user.chosen, None);
+        w.choose_location(&a);
+        assert_eq!(w.choose_location(&default), ready(&default));
+        assert_eq!(w.user.chosen, None);
+
+        // 切換範圍清除兩邊的選擇
+        w.choose_location(&a);
+        w.set_scope(true);
+        w.choose_location(&a);
+        w.set_scope(false);
+        assert_eq!((&w.user.chosen, &w.machine.chosen), (&None, &None));
+        assert_eq!(w.slot().dir(), default);
+    }
+
+    #[test]
+    fn 寫檔工作_網路路徑和磁碟機根目錄() {
+        let t = TestEnv::new();
+        let exe = scoped_installer(&t, InstallScope::User, false, "1.0.0");
+        let root: PathBuf = t.root.ancestors().last().unwrap().to_path_buf();
+        let mut w = chooser(&t, &exe, false);
+        let refused = |reason, suggested: Option<&Path>| Location::Refused {
+            reason,
+            suggested: suggested.map(|p| p.display().to_string()),
+        };
+        assert_eq!(
+            w.choose_location(Path::new(r"\\server\share\x")),
+            refused(LocationReason::Drive, None)
+        );
+        assert_eq!(
+            w.choose_location(&root),
+            refused(LocationReason::DriveRoot, None)
+        );
+        assert_eq!(w.use_suggested(), refused(LocationReason::Other, None));
+
+        // 所有使用者範圍建議預設位置
+        w.set_scope(true);
+        let default = w.machine.install_dir.clone();
+        assert_eq!(
+            w.choose_location(&root),
+            refused(LocationReason::DriveRoot, Some(&default))
+        );
+        assert_eq!(w.use_suggested(), ready(&default));
+        assert_eq!(w.machine.chosen, None);
+
+        // 預設位置撞名或不能使用時沒有建議
+        w.machine.conflicted = true;
+        assert_eq!(
+            w.choose_location(&root),
+            refused(LocationReason::DriveRoot, None)
+        );
+        w.machine.conflicted = false;
+        std::fs::create_dir_all(&default).unwrap();
+        std::fs::write(default.join("a.txt"), b"a").unwrap();
+        assert_eq!(
+            w.choose_location(&root),
+            refused(LocationReason::DriveRoot, None)
+        );
+    }
+
+    #[test]
+    fn 寫檔工作_測試環境不接受根目錄以外的位置() {
+        let t = TestEnv::new();
+        let other = TestEnv::new();
+        let exe = scoped_installer(&t, InstallScope::User, false, "1.0.0");
+        let mut w = chooser(&t, &exe, false);
+        w.test = Some((t.root.clone(), t.reg_root.clone(), None));
+        assert_eq!(
+            w.choose_location(&other.root),
+            Location::Refused {
+                reason: LocationReason::Other,
+                suggested: None,
+            }
+        );
+    }
+
+    #[test]
+    fn 安裝到選擇的位置再解除安裝() {
+        let t = TestEnv::new();
+        let exe = scoped_installer(&t, InstallScope::User, false, "1.0.0");
+        let mut w = chooser(&t, &exe, false);
+        let parent = folder(&t, "Chosen");
+        w.choose_location(&parent);
+        let dir = w.user.dir().to_path_buf();
+        let (outcome, main_exe) = install_local(
+            &t.env,
+            &exe,
+            (&dir, true),
+            &mut |_| {},
+            &AtomicBool::new(false),
+            &w.desktop,
+            &w.log,
+        );
+        assert!(
+            matches!(outcome, UiOutcome::Installed { .. }),
+            "{outcome:?}"
+        );
+        assert!(main_exe.unwrap().starts_with(&dir));
+        assert!(!w.user.install_dir.exists());
+
+        let manifest = install::check(&t.env, &exe).unwrap().manifest;
+        let journal = roots::uninstall_dir(&t.env, &manifest.app_id).join(stub::journal::FILE_NAME);
+        uninstall::uninstall(&t.env, &journal).unwrap();
+        assert!(!dir.exists());
+        assert!(parent.is_dir());
+        let key = format!(r"{}\{}", t.env.uninstall_key_parent, manifest.app_id);
+        assert!(!stub::env::testing::hkcu_key_exists(&key));
     }
 }

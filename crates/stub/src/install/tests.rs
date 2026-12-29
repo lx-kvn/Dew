@@ -4120,3 +4120,87 @@ fn 指定資料夾_上層也被刪掉_不幫忙建() {
     assert_eq!(look(&s), before);
     assert!(!s.marker());
 }
+
+// ---------- check_chosen（任務單 194） ----------
+
+/// 檢查之後暫存資料夾和測試機碼沒有任何改變，傳回檢查結果。
+fn checked(s: &Setup, env: &Env, dir: &Path) -> Result<(), InstallError> {
+    let before = look(s);
+    let result = check_chosen(env, &s.exe, dir);
+    assert_untouched(s, &before, &dir.display().to_string());
+    result
+}
+
+#[test]
+fn 選擇的位置_不存在和空的可以使用() {
+    let s = Setup::new();
+    let parent = s.t.root.join("Chosen");
+    fs::create_dir(&parent).unwrap();
+    let dir = parent.join("App");
+    checked(&s, &s.t.env, &dir).unwrap();
+    checked(&s, &s.t.env_all_users, &dir).unwrap();
+    assert!(!dir.exists());
+    fs::create_dir(&dir).unwrap();
+    checked(&s, &s.t.env, &dir).unwrap();
+}
+
+#[test]
+fn 選擇的位置_有內容_是檔案_重新導向點都不能使用() {
+    let s = Setup::new();
+    let parent = s.t.root.join("Chosen");
+    fs::create_dir(&parent).unwrap();
+
+    let full = parent.join("Full");
+    fs::create_dir(&full).unwrap();
+    fs::write(full.join("a.txt"), b"a").unwrap();
+    let file = parent.join("File");
+    fs::write(&file, b"a").unwrap();
+    let empty = parent.join("Empty");
+    fs::create_dir(&empty).unwrap();
+    let link = parent.join("Link");
+    let out = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&empty)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    for dir in [full, file, link] {
+        let err = checked(&s, &s.t.env, &dir).unwrap_err();
+        assert!(
+            matches!(err, InstallError::DirNotEmpty { .. }),
+            "{}：{err:?}",
+            dir.display()
+        );
+    }
+}
+
+#[test]
+fn 選擇的位置_上層不存在() {
+    let s = Setup::new();
+    let dir = s.t.root.join("沒有").join("App");
+    let err = checked(&s, &s.t.env, &dir).unwrap_err();
+    assert!(
+        matches!(err, InstallError::Place(PlaceError::ParentMissing(_))),
+        "{err:?}"
+    );
+    // 所有使用者範圍安裝時會建立不存在的上層
+    checked(&s, &s.t.env_all_users, &dir).unwrap();
+    assert!(!s.t.root.join("沒有").exists());
+}
+
+/// 保護的檢查只在登錄表根是 HKLM 時執行。這裡只呼叫唯讀的函式。
+#[test]
+fn 選擇的位置_一般使用者可以修改時不能給所有使用者使用() {
+    let s = Setup::new();
+    let parent = s.t.root.join("Chosen");
+    fs::create_dir(&parent).unwrap();
+    let mut env = s.t.env_all_users.clone();
+    env.reg_root = RegRoot::Hklm;
+    let err = checked(&s, &env, &parent.join("App")).unwrap_err();
+    assert!(
+        matches!(err, InstallError::Place(PlaceError::NotProtected(_))),
+        "{err:?}"
+    );
+}

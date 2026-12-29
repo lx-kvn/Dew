@@ -14,8 +14,8 @@ use std::process::ExitCode;
 use stub::busy::{BusyApp, BusyKind};
 use stub::item::Item;
 use stub::ui::{
-    AppIcon, Arrow, Aspect, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Mode, Outcome,
-    Recycled, Scene, ScopeOption, ScopeTarget, Screen, Shooter,
+    AppIcon, Arrow, Aspect, Blocked, Cause, ConflictPrompt, InstallKind, Lang, LocationReason,
+    Mode, Outcome, Recycled, Scene, ScopeOption, ScopeTarget, Screen, Shooter,
 };
 
 const USAGE: &str = "用法：ui_shots <輸出資料夾> [--icon <PNG>] [--lang <zh-TW|zh-CN|en|ja>] \
@@ -267,7 +267,32 @@ fn main() -> ExitCode {
             more: 0,
         })))
     };
-    let shots: Vec<(&str, &Screen, Scene)> = vec![
+    let moved = format!("D:\\Apps\\{name}");
+    let long =
+        format!("D:\\工作資料\\很長的資料夾名稱\\another very long folder name\\工具\\{name}");
+    let suggested = format!("D:\\Program Files\\{name}");
+    let unusable = |reason, suggested: Option<&String>| Scene::Unusable(reason, suggested.cloned());
+    let location: [(&str, &Screen, Scene); 6] = [
+        ("40-location-moved", &scope_off, Scene::Moved(moved)),
+        ("41-location-moved-long", &scope_off, Scene::Moved(long)),
+        ("42-location-hover", &scope_off, Scene::ChangeHover),
+        (
+            "43-location-shared",
+            &scope_on,
+            unusable(LocationReason::Shared, Some(&suggested)),
+        ),
+        (
+            "44-location-root",
+            &scope_on,
+            unusable(LocationReason::DriveRoot, Some(&suggested)),
+        ),
+        (
+            "45-location-occupied",
+            &install,
+            unusable(LocationReason::Occupied(name.clone()), None),
+        ),
+    ];
+    let mut shots: Vec<(&str, &Screen, Scene)> = vec![
         ("01-install", &install, Scene::Initial),
         ("02-install-dragging", &install, Scene::Dragging),
         ("03-install-progress", &install, Scene::Working),
@@ -604,6 +629,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    shots.extend(location);
     for dark in [false, true] {
         for (name, screen, scene) in &shots {
             let suffix = if dark { "-dark" } else { "" };

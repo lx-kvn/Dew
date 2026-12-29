@@ -19,8 +19,9 @@ use std::time::Duration;
 use stub::busy::{BusyApp, BusyKind};
 use stub::item::Item;
 use stub::ui::{
-    AppIcon, Arrow, Aspect, Background, Cause, InstallKind, Lang, Mode, Notifier, Outcome,
-    RunOptions, Scene, ScopeOption, ScopeTarget, Screen, Shooter, Worker, run_with,
+    AppIcon, Arrow, Aspect, Background, Cause, InstallKind, Lang, Location, LocationReason, Mode,
+    Notifier, Outcome, RunOptions, Scene, ScopeOption, ScopeTarget, Screen, Shooter, Worker,
+    run_with,
 };
 
 const USAGE: &str = "用法：ui_background [--aspect 10:7|16:9|4:3|1:1|3:4] [--image <檔案>] \
@@ -30,15 +31,45 @@ const USAGE: &str = "用法：ui_background [--aspect 10:7|16:9|4:3|1:1|3:4] [--
                      ui_background --shots <輸出資料夾> --images <圖片資料夾> [--arrows <箭頭資料夾>] \
                      [--icon <PNG>] [--lang <語言>]";
 
-/// 不做任何事的 `Worker`，只回報假的進度和結果。
+/// 不做任何事的 `Worker`，只回報假的進度和結果。更換安裝位置使用假的規則，只讀取資料夾。
 struct Pretend {
     fail: bool,
+    /// 是否勾選了供所有使用者使用。
+    machine: bool,
+    /// 上一次建議的位置。
+    suggested: Option<String>,
+}
+
+impl Pretend {
+    /// 不能使用。`drive` 是建議位置所在的磁碟機，只有勾選所有使用者時才附上建議。
+    fn refuse(&mut self, reason: LocationReason, drive: Option<char>) -> Location {
+        self.suggested = drive
+            .filter(|_| self.machine)
+            .map(|d| format!("{d}:\\Program Files\\Haze"));
+        Location::Refused {
+            reason,
+            suggested: self.suggested.clone(),
+        }
+    }
+}
+
+/// 路徑開頭的磁碟機代號。
+fn drive_of(path: &Path) -> Option<char> {
+    let text = path.to_string_lossy();
+    let mut chars = text.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+    (chars.next() == Some(':')).then(|| drive.to_ascii_uppercase())
 }
 
 impl Worker for Pretend {
     fn start(&mut self, notify: Notifier) {
         let fail = self.fail;
+        let machine = self.machine;
         std::thread::spawn(move || {
+            // 所有使用者範圍先結束等待系統管理員權限的狀態
+            if machine {
+                notify.foreground();
+            }
             for step in 1..=30 {
                 std::thread::sleep(Duration::from_millis(100));
                 notify.progress(step as f32 / 30.0);
@@ -57,6 +88,54 @@ impl Worker for Pretend {
 
     fn set_desktop_shortcut(&mut self, present: bool, notify: Notifier) {
         notify.desktop_shortcut(Some(present));
+    }
+
+    fn set_scope(&mut self, machine: bool) {
+        self.machine = machine;
+        self.suggested = None;
+    }
+
+    fn choose_location(&mut self, picked: &Path) -> Location {
+        self.suggested = None;
+        if picked.to_string_lossy().starts_with(r"\\") {
+            return self.refuse(LocationReason::Drive, None);
+        }
+        let drive = drive_of(picked);
+        if picked.parent().is_none() {
+            return self.refuse(LocationReason::DriveRoot, drive);
+        }
+        let named = picked
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("Haze"));
+        let target = if named {
+            picked.to_path_buf()
+        } else {
+            picked.join("Haze")
+        };
+        let occupied = match std::fs::read_dir(&target) {
+            Ok(mut entries) => entries.next().is_some(),
+            // 同名的檔案，或讀不到內容的資料夾
+            Err(_) => target.exists(),
+        };
+        if occupied {
+            return self.refuse(LocationReason::Occupied("Haze".into()), None);
+        }
+        // 第一層是磁碟機，第二層是根目錄，第三層是資料夾
+        let in_program_files = target
+            .components()
+            .nth(2)
+            .is_some_and(|c| c.as_os_str().eq_ignore_ascii_case("Program Files"));
+        if self.machine && !in_program_files {
+            return self.refuse(LocationReason::Shared, drive);
+        }
+        Location::Ready(target.display().to_string())
+    }
+
+    fn use_suggested(&mut self) -> Location {
+        match self.suggested.take() {
+            Some(path) => Location::Ready(path),
+            None => self.refuse(LocationReason::Other, None),
+        }
     }
 }
 
@@ -251,6 +330,25 @@ fn shots(
             scenes.push(("13-scope", &scoped, Scene::Initial));
             scenes.push(("14-waiting", &scoped, Scene::Waiting));
             scenes.push(("15-in-use", &upgrade, Scene::Result(busy.clone())));
+            let long = "D:\\工作資料\\很長的資料夾名稱\\another very long folder name\\工具\\Haze";
+            let suggested = Some("D:\\Program Files\\Haze".to_string());
+            scenes.push((
+                "16-location-moved",
+                &scoped,
+                Scene::Moved("D:\\Apps\\Haze".into()),
+            ));
+            scenes.push(("17-location-long", &scoped, Scene::Moved(long.into())));
+            scenes.push(("18-location-hover", &scoped, Scene::ChangeHover));
+            scenes.push((
+                "19-location-shared",
+                &scoped,
+                Scene::Unusable(LocationReason::Shared, suggested),
+            ));
+            scenes.push((
+                "19-location-occupied",
+                &install,
+                Scene::Unusable(LocationReason::Occupied("Haze".into()), None),
+            ));
             let (w, h) = aspect.size();
             for (name, screen, scene) in &scenes {
                 let path = out.join(format!("{stem}_{w}x{h}_{name}.png"));
@@ -348,7 +446,23 @@ fn parse() -> Result<ExitCode, String> {
             from: "0.3.0".into(),
         };
     }
-    run_with(screen, Pretend { fail }, options).map_err(|e| format!("視窗開不起來：{e}"))?;
+    // 第一次安裝時加上範圍勾選框，讓兩種範圍都能試
+    if screen.kind == InstallKind::Fresh {
+        screen.scope = Some(ScopeOption {
+            machine: false,
+            enabled: true,
+            other: Some(ScopeTarget {
+                install_path: "C:\\Program Files\\Haze".into(),
+                conflict: None,
+            }),
+        });
+    }
+    let pretend = Pretend {
+        fail,
+        machine: false,
+        suggested: None,
+    };
+    run_with(screen, pretend, options).map_err(|e| format!("視窗開不起來：{e}"))?;
     Ok(ExitCode::SUCCESS)
 }
 
