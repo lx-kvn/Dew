@@ -43,6 +43,7 @@ Dew packages a Windows app into a single setup file. To install the app, people 
 - Make installers in the Dew app or from the command line.
 - Install for the current user or for all users, and choose whether people can change this.
 - Add a command-line tool in your app to PATH.
+- Set the file types your app can open. If another app already opens a type, that does not change.
 - Create a desktop shortcut. People can clear the check box after the installation to remove it.
 - Install and uninstall silently from a script or a deployment tool.
 - Use the icon in your app or your own PNG, with optional rounded corners.
@@ -131,6 +132,8 @@ The Dew app connects to the internet only to check for a new version of Dew. It 
 
 The installer also adds the app to **Installed apps** in Windows Settings. If you choose a command-line tool, its folder is added to PATH.
 
+If you set file types, the installer registers the app for them. If no other app opens a type, double-clicking a file starts your app. If another app already does, the default app does not change, and people can choose your app with **Open with**.
+
 Uninstalling removes these items and keeps the following files:
 
 - Files that were modified after installation.
@@ -203,12 +206,17 @@ dew build myapp.dew.json --version 1.0.0
 
 This creates `My App-1.0.0-setup.exe` next to the configuration file.
 
-Keep the configuration file with your source code, and use the same app ID for every version. If the ID changes, Dew treats the new version as a different app. Run `dew --help` to see all options.
+Keep the configuration file with your source code, and use the same app ID for every version. If the ID changes, Dew treats the new version as a different app.
+
+To set the file types your app can open, add `--file-type` to `dew init`, for example `--file-type ".myapp=My App Document"`. The name after the equals sign is optional. Repeat the option for each type.
+
+Run `dew --help` to see all options.
 
 ## Known limitations
 
 - Dew cannot install dependencies such as the Visual C++ or .NET runtimes.
-- Dew cannot set up file associations, services, or scheduled tasks.
+- Dew cannot set up services or scheduled tasks.
+- File types always use the icon of the main program, and the command that opens a file cannot be customized.
 - Apps installed with an installer made by Dew 0.1.0 cannot be uninstalled silently until they are updated with an installer made by Dew 0.2.0 or later.
 - Signing an installer with your own certificate has not been tested. The uninstaller stays unsigned even if you sign the installer.
 - Closing apps built with Electron during an update has not been tested.
