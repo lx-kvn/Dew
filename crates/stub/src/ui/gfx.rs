@@ -9,11 +9,13 @@ use windows::core::Result;
 
 use ui::color::{PATH_PLATE_MAX, path_plate_alpha, rgba};
 use ui::i18n::{Lang, font_locale};
-use ui::image::{Picture, cover, cover_pixels, exe_icon, picture, png, stock_icon, to_d2d};
+use ui::image::{
+    Picture, cover, cover_pixels, exe_icon, picture, png, scaled_to_d2d, sprite, stock_icon, to_d2d,
+};
 use ui::shadow::IconShadows;
 use ui::text::{Align, Face, format, has_family};
 
-use super::{AppIcon, Background};
+use super::{AppIcon, Arrow, Aspect, Background};
 
 // ---------- 字型 ----------
 
@@ -80,6 +82,8 @@ pub struct IconSources {
     pub trash: Option<IWICBitmap>,
     pub trash_full: Option<IWICBitmap>,
     pub shield: Option<IWICBitmap>,
+    /// 自訂的箭頭和它畫出來的大小（DIP）
+    pub arrow: Option<(IWICBitmap, (f32, f32))>,
 }
 
 /// 取得系統的 UAC 盾牌。`SHGetStockIconInfo` 直接帶 `SHGSI_ICON` 在本機回傳
@@ -96,7 +100,16 @@ const TRASH_FULL: &[u8] = include_bytes!("../../assets/trash_full.png");
 
 impl IconSources {
     /// App 圖示拿不到或解不開就用 Windows 一般的程式圖示。
-    pub fn load(wic: &IWICImagingFactory, app: &AppIcon) -> Self {
+    pub fn load(wic: &IWICImagingFactory, app: &AppIcon, arrow: &Arrow, aspect: Aspect) -> Self {
+        let arrow = match arrow {
+            Arrow::Image(bytes) => sprite(wic, bytes).and_then(|b| {
+                let (mut w, mut h) = (0u32, 0u32);
+                // SAFETY: 一般 COM 呼叫
+                unsafe { b.GetSize(&mut w, &mut h) }.ok()?;
+                Some((b, arrow_size(w, h, aspect == Aspect::Portrait)))
+            }),
+            Arrow::Builtin | Arrow::Hidden => None,
+        };
         let app = match app {
             AppIcon::Stock => None,
             AppIcon::Png(b) => png(wic, b),
@@ -109,7 +122,47 @@ impl IconSources {
             trash: png(wic, TRASH_EMPTY),
             trash_full: png(wic, TRASH_FULL),
             shield: shield_icon(wic),
+            arrow,
         }
+    }
+}
+
+// ---------- 箭頭 ----------
+
+/// 自訂箭頭畫出來的大小（DIP）。圖片的一個像素對應一個 DIP，放不進範圍時等比例縮小，
+/// 不放大。左右排列的範圍是 64×64，上下排列是 64×56。
+pub fn arrow_size(w: u32, h: u32, vertical: bool) -> (f32, f32) {
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let max_h = if vertical { 56.0 } else { 64.0 };
+    let k = (64.0 / w).min(max_h / h).min(1.0);
+    (w * k, h * k)
+}
+
+/// 這次要畫哪一種箭頭。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrowKind {
+    Builtin,
+    Image,
+    Hidden,
+}
+
+/// `decoded` 是自訂的圖片解得開，`background_set` 是有設定背景圖，`background_shown` 是
+/// 背景圖解得開。高對比不顯示背景圖，畫在背景圖上的箭頭也看不到，所以一律用內建的。
+pub fn arrow_kind(
+    arrow: &Arrow,
+    decoded: bool,
+    high_contrast: bool,
+    background_set: bool,
+    background_shown: bool,
+) -> ArrowKind {
+    if high_contrast {
+        return ArrowKind::Builtin;
+    }
+    match arrow {
+        Arrow::Image(_) if decoded => ArrowKind::Image,
+        // 原本靠背景圖指示拖曳方向，背景圖解不開時不能什麼都沒有
+        Arrow::Hidden if !background_set || background_shown => ArrowKind::Hidden,
+        _ => ArrowKind::Builtin,
     }
 }
 
@@ -195,6 +248,8 @@ pub struct Gfx {
     pub shield: Option<ID2D1Bitmap>,
     /// 裁切縮放成剛好填滿畫布實體像素的背景圖
     pub background: Option<ID2D1Bitmap>,
+    /// 自訂的箭頭（已經縮放成實體像素）和它的大小（DIP）
+    pub arrow: Option<(ID2D1Bitmap, (f32, f32))>,
     /// 安裝路徑底色的不透明度，建立背景圖時算一次
     pub path_alpha: f32,
     /// App 圖示和資料夾各自的影子（照各自的形狀算）
@@ -240,7 +295,17 @@ impl Gfx {
             };
             let background = background
                 .and_then(|(p, _)| cover(wic, &rt, &p.bmp, size.width, size.height, dpi).ok());
+            let arrow = icons.arrow.as_ref().and_then(|(src, (w, h))| {
+                let k = dpi / 96.0;
+                let px = (
+                    ((w * k).round() as u32).max(1),
+                    ((h * k).round() as u32).max(1),
+                );
+                let bmp = scaled_to_d2d(wic, &rt, src, px, dpi).ok()?;
+                Some((bmp, (px.0 as f32 / k, px.1 as f32 / k)))
+            });
             Ok(Self {
+                arrow,
                 background,
                 path_alpha,
                 app_shadow: IconShadows::new(wic, &rt, icons.app.as_ref(), px, dpi),
@@ -269,5 +334,79 @@ impl Gfx {
             });
         }
         &self.brush
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 箭頭的選擇() {
+        let image = Arrow::Image(Vec::new());
+        // (設定, 圖片解得開, 高對比, 有設定背景, 背景解得開, 結果)
+        for (arrow, decoded, contrast, set, shown, expected) in [
+            (
+                &Arrow::Builtin,
+                false,
+                false,
+                true,
+                true,
+                ArrowKind::Builtin,
+            ),
+            (&image, true, false, true, true, ArrowKind::Image),
+            (&image, true, false, false, false, ArrowKind::Image),
+            (&image, true, false, true, false, ArrowKind::Image),
+            (&image, false, false, true, true, ArrowKind::Builtin),
+            (&Arrow::Hidden, false, false, true, true, ArrowKind::Hidden),
+            (
+                &Arrow::Hidden,
+                false,
+                false,
+                false,
+                false,
+                ArrowKind::Hidden,
+            ),
+            (
+                &Arrow::Hidden,
+                false,
+                false,
+                true,
+                false,
+                ArrowKind::Builtin,
+            ),
+            (&Arrow::Builtin, false, true, true, true, ArrowKind::Builtin),
+            (&image, true, true, true, true, ArrowKind::Builtin),
+            (&Arrow::Hidden, false, true, true, true, ArrowKind::Builtin),
+            (
+                &Arrow::Hidden,
+                false,
+                true,
+                false,
+                false,
+                ArrowKind::Builtin,
+            ),
+        ] {
+            assert_eq!(
+                arrow_kind(arrow, decoded, contrast, set, shown),
+                expected,
+                "{arrow:?} {decoded} {contrast} {set} {shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn 箭頭圖片只縮小不放大() {
+        for vertical in [false, true] {
+            assert_eq!(arrow_size(1, 1, vertical), (1.0, 1.0));
+            assert_eq!(arrow_size(30, 20, vertical), (30.0, 20.0));
+            // 寬圖
+            assert_eq!(arrow_size(640, 100, vertical), (64.0, 10.0));
+        }
+        // 高圖
+        assert_eq!(arrow_size(100, 640, false), (10.0, 64.0));
+        assert_eq!(arrow_size(100, 560, true), (10.0, 56.0));
+        assert_eq!(arrow_size(64, 64, false), (64.0, 64.0));
+        assert_eq!(arrow_size(64, 64, true), (56.0, 56.0));
     }
 }

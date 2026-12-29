@@ -1,15 +1,16 @@
 //! 視窗比例和背景圖的範例程式（ADR-0023）。
 //!
 //! ```text
-//! cargo run --release --example ui_background -p stub -- [--aspect 10:7|16:9|4:3|1:1] [--image <檔案>] [--dark-image <檔案>] [--dark | --light] [--lang zh-TW|zh-CN|en|ja] [--fail] [--frame-log <檔案>]
-//! cargo run --release --example ui_background -p stub -- --shots <輸出資料夾> --images <圖片資料夾>
+//! cargo run --release --example ui_background -p stub -- [--aspect 10:7|16:9|4:3|1:1|3:4] [--image <檔案>] [--dark-image <檔案>] [--arrow <PNG 檔> | --no-arrow] [--upgrade | --downgrade] [--dark | --light] [--lang zh-TW|zh-CN|en|ja] [--fail] [--frame-log <檔案>]
+//! cargo run --release --example ui_background -p stub -- --shots <輸出資料夾> --images <圖片資料夾> [--arrows <箭頭資料夾>]
 //! ```
 //!
 //! 第一種用法開啟真正的安裝視窗。拖曳之後在約 3 秒內回報進度，再顯示完成頁，`--fail` 時顯示
 //! 失敗頁。這支程式不寫任何檔案（`--frame-log` 的紀錄除外），按鈕也不會啟動程式或開啟
 //! 檔案總管。
 //!
-//! 第二種用法對每一種比例和資料夾裡的每一張圖片拍截圖，不開啟視窗。
+//! 第二種用法對每一種比例和資料夾裡的每一張圖片拍截圖，不開啟視窗。箭頭資料夾裡的
+//! `right.png` 用在左右排列，`down.png` 用在上下排列。
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -17,14 +18,16 @@ use std::time::Duration;
 
 use stub::item::Item;
 use stub::ui::{
-    AppIcon, Aspect, Background, Cause, InstallKind, Lang, Mode, Notifier, Outcome, RunOptions,
-    Scene, ScopeOption, ScopeTarget, Screen, Shooter, Worker, run_with,
+    AppIcon, Arrow, Aspect, Background, Cause, InstallKind, Lang, Mode, Notifier, Outcome,
+    RunOptions, Scene, ScopeOption, ScopeTarget, Screen, Shooter, Worker, run_with,
 };
 
-const USAGE: &str = "用法：ui_background [--aspect 10:7|16:9|4:3|1:1] [--image <檔案>] \
+const USAGE: &str = "用法：ui_background [--aspect 10:7|16:9|4:3|1:1|3:4] [--image <檔案>] \
                      [--dark-image <檔案>] [--dark | --light] [--lang <zh-TW|zh-CN|en|ja>] \
-                     [--fail] [--frame-log <檔案>]\n      \
-                     ui_background --shots <輸出資料夾> --images <圖片資料夾> [--lang <語言>]";
+                     [--fail] [--frame-log <檔案>] \
+                     [--arrow <PNG 檔> | --no-arrow] [--upgrade | --downgrade]\n      \
+                     ui_background --shots <輸出資料夾> --images <圖片資料夾> [--arrows <箭頭資料夾>] \
+                     [--lang <語言>]";
 
 /// 不做任何事的 `Worker`，只回報假的進度和結果。
 struct Pretend {
@@ -73,6 +76,7 @@ fn screen(lang: Lang, aspect: Aspect, background: Option<Background>) -> Screen 
         elevated: false,
         aspect,
         background,
+        arrow: Arrow::Builtin,
     }
 }
 
@@ -92,6 +96,7 @@ fn parse_aspect(tag: &str) -> Option<Aspect> {
         "16:9" => Some(Aspect::Wide),
         "4:3" => Some(Aspect::Classic),
         "1:1" => Some(Aspect::Square),
+        "3:4" => Some(Aspect::Portrait),
         _ => None,
     }
 }
@@ -100,8 +105,9 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("讀不到圖片 {}：{e}", path.display()))
 }
 
-/// 對每一種比例、每一張圖片拍十個畫面。
-fn shots(lang: Lang, out: &Path, images: &Path) -> Result<usize, String> {
+/// 對每一種比例、每一張圖片拍十個畫面和不顯示箭頭的初始畫面。`arrows` 有指定時再拍
+/// 自訂箭頭的初始畫面。
+fn shots(lang: Lang, out: &Path, images: &Path, arrows: Option<&Path>) -> Result<usize, String> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(images)
         .map_err(|e| format!("讀不到圖片資料夾：{e}"))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -177,7 +183,22 @@ fn shots(lang: Lang, out: &Path, images: &Path) -> Result<usize, String> {
                 left_behind: true,
                 desktop_shortcut: true,
             };
-            let scenes: [(&str, &Screen, Scene); 10] = [
+            let mut no_arrow = install.clone();
+            no_arrow.arrow = Arrow::Hidden;
+            let custom = match arrows {
+                Some(dir) => {
+                    let name = if aspect == Aspect::Portrait {
+                        "down.png"
+                    } else {
+                        "right.png"
+                    };
+                    let mut screen = install.clone();
+                    screen.arrow = Arrow::Image(read(&dir.join(name))?);
+                    Some(screen)
+                }
+                None => None,
+            };
+            let mut scenes: Vec<(&str, &Screen, Scene)> = vec![
                 ("1-initial", &install, Scene::Initial),
                 ("2-dragging", &install, Scene::Dragging),
                 ("3-working", &install, Scene::Working),
@@ -192,7 +213,11 @@ fn shots(lang: Lang, out: &Path, images: &Path) -> Result<usize, String> {
                 ("8-downgrade", &downgrade, Scene::Initial),
                 ("10-downgrade-dragging", &downgrade, Scene::Dragging),
                 ("9-denied", &denied, Scene::Denied),
+                ("11-no-arrow", &no_arrow, Scene::Initial),
             ];
+            if let Some(screen) = &custom {
+                scenes.push(("12-arrow", screen, Scene::Initial));
+            }
             let (w, h) = aspect.size();
             for (name, screen, scene) in &scenes {
                 let path = out.join(format!("{stem}_{w}x{h}_{name}.png"));
@@ -212,6 +237,8 @@ fn parse() -> Result<ExitCode, String> {
     let (mut image, mut dark_image, mut out, mut images, mut frame_log) =
         (None, None, None, None, None);
     let mut dark = None;
+    let (mut arrow, mut arrows, mut no_arrow) = (None, None, false);
+    let (mut upgrade, mut downgrade) = (false, false);
     let mut fail = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -223,6 +250,11 @@ fn parse() -> Result<ExitCode, String> {
             "--dark-image" => dark_image = Some(PathBuf::from(value()?)),
             "--shots" => out = Some(PathBuf::from(value()?)),
             "--images" => images = Some(PathBuf::from(value()?)),
+            "--arrow" => arrow = Some(PathBuf::from(value()?)),
+            "--arrows" => arrows = Some(PathBuf::from(value()?)),
+            "--no-arrow" => no_arrow = true,
+            "--upgrade" => upgrade = true,
+            "--downgrade" => downgrade = true,
             "--frame-log" => frame_log = Some(PathBuf::from(value()?)),
             "--dark" => dark = Some(true),
             "--light" => dark = Some(false),
@@ -232,7 +264,7 @@ fn parse() -> Result<ExitCode, String> {
     }
     if let Some(out) = out {
         let images = images.ok_or(USAGE)?;
-        let count = shots(lang, &out, &images)?;
+        let count = shots(lang, &out, &images, arrows.as_deref())?;
         println!("已存 {count} 張到 {}", out.display());
         return Ok(ExitCode::SUCCESS);
     }
@@ -247,8 +279,29 @@ fn parse() -> Result<ExitCode, String> {
         None => None,
     };
     let options = RunOptions { dark, frame_log };
-    run_with(screen(lang, aspect, background), Pretend { fail }, options)
-        .map_err(|e| format!("視窗開不起來：{e}"))?;
+    if arrow.is_some() && no_arrow {
+        return Err("--arrow 和 --no-arrow 不能一起使用".into());
+    }
+    if upgrade && downgrade {
+        return Err("--upgrade 和 --downgrade 不能一起使用".into());
+    }
+    let mut screen = screen(lang, aspect, background);
+    if let Some(path) = arrow {
+        screen.arrow = Arrow::Image(read(&path)?);
+    } else if no_arrow {
+        screen.arrow = Arrow::Hidden;
+    }
+    if upgrade {
+        screen.kind = InstallKind::Upgrade {
+            from: "0.1.0".into(),
+        };
+    }
+    if downgrade {
+        screen.kind = InstallKind::Downgrade {
+            from: "0.3.0".into(),
+        };
+    }
+    run_with(screen, Pretend { fail }, options).map_err(|e| format!("視窗開不起來：{e}"))?;
     Ok(ExitCode::SUCCESS)
 }
 

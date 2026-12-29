@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::core::{HSTRING, Result};
 
-use super::gfx::{BackgroundSources, Fonts, Gfx, IconSources};
+use super::gfx::{BackgroundSources, Fonts, Gfx, IconSources, arrow_kind};
 use super::view::{App, ICON};
 use super::{Lang, Outcome, Recycled, Screen};
 use crate::busy::BusyApp;
@@ -123,6 +123,14 @@ impl Shooter {
         let background = BackgroundSources::load(&self.wic, screen.background.as_ref());
         let picture = background.pick(dark);
         app.set_backdrop(picture.map(|p| p.luminance));
+        let icons = IconSources::load(&self.wic, &screen.icon, &screen.arrow, screen.aspect);
+        app.set_arrow(arrow_kind(
+            &screen.arrow,
+            icons.arrow.is_some(),
+            false,
+            screen.background.is_some(),
+            picture.is_some(),
+        ));
         match scene {
             Scene::Initial => {}
             Scene::Dragging => app.shot_dragging(),
@@ -152,7 +160,6 @@ impl Shooter {
                 app.shot_recycle(result.clone());
             }
         }
-        let icons = IconSources::load(&self.wic, &screen.icon);
         let (width, height) = screen.aspect.size();
         let (bmp, rt) = self.canvas(width, height)?;
         let sample = app.path_sample();

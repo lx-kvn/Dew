@@ -124,6 +124,58 @@ fn flatten(pixels: &mut [u8], matte: u32) -> f32 {
     (total / count.max(1) as f64) as f32
 }
 
+/// 解開箭頭的圖片並保留透明度。解不開時是 `None`。整張圖片在這裡解完，損壞的檔案
+/// 不會等到畫的時候才失敗。
+pub fn sprite(wic: &IWICImagingFactory, bytes: &[u8]) -> Option<IWICBitmap> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let decoded = png(wic, bytes)?;
+    // SAFETY: 一般 COM 呼叫
+    unsafe {
+        let (mut w, mut h) = (0u32, 0u32);
+        decoded.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PICTURE_PIXELS {
+            return None;
+        }
+        let conv = wic.CreateFormatConverter().ok()?;
+        conv.Initialize(
+            &decoded,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeMedianCut,
+        )
+        .ok()?;
+        wic.CreateBitmapFromSource(&conv, WICBitmapCacheOnLoad).ok()
+    }
+}
+
+/// 把圖片高品質縮放成 `w`×`h` 像素，變成這個畫布用的圖。
+pub fn scaled_to_d2d(
+    wic: &IWICImagingFactory,
+    rt: &ID2D1RenderTarget,
+    src: &IWICBitmap,
+    (w, h): (u32, u32),
+    dpi: f32,
+) -> Result<ID2D1Bitmap> {
+    // SAFETY: 一般 COM 呼叫
+    unsafe {
+        let scaler = wic.CreateBitmapScaler()?;
+        scaler.Initialize(src, w, h, WICBitmapInterpolationModeHighQualityCubic)?;
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: dpi,
+            dpiY: dpi,
+        };
+        rt.CreateBitmapFromWicBitmap(&scaler, Some(&props))
+    }
+}
+
 /// 等比例縮放並置中裁切時，要從 `sw`×`sh` 的圖片取哪一塊，才能剛好填滿 `dw`×`dh`。
 /// 傳回 `(x, y, 寬, 高)`，寬和高至少是 1。
 pub fn cover_rect(sw: u32, sh: u32, dw: u32, dh: u32) -> (u32, u32, u32, u32) {

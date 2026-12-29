@@ -14,8 +14,8 @@ use std::process::ExitCode;
 use stub::busy::{BusyApp, BusyKind};
 use stub::item::Item;
 use stub::ui::{
-    AppIcon, Aspect, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Mode, Outcome, Recycled,
-    Scene, ScopeOption, ScopeTarget, Screen, Shooter,
+    AppIcon, Arrow, Aspect, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Mode, Outcome,
+    Recycled, Scene, ScopeOption, ScopeTarget, Screen, Shooter,
 };
 
 const USAGE: &str = "用法：ui_shots <輸出資料夾> [--icon <PNG>] [--lang <zh-TW|zh-CN|en|ja>] \
@@ -64,6 +64,7 @@ fn screen(
         elevated: false,
         aspect: Aspect::Standard,
         background: None,
+        arrow: Arrow::Builtin,
     }
 }
 

@@ -20,10 +20,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result};
 
-use super::gfx::{BackgroundSources, Fonts, Gfx, IconSources};
+use super::gfx::{BackgroundSources, Fonts, Gfx, IconSources, arrow_kind};
 use super::texts;
 use super::view::{Action, App, ICON, InUseSlot, RecycledSlot};
-use super::{Mode, Outcome, Recycled, Screen, Worker};
+use super::{Arrow, Mode, Outcome, Recycled, Screen, Worker};
 use crate::busy::BusyApp;
 use crate::product::PRODUCT_NAME;
 use ui::system::{
@@ -189,6 +189,9 @@ struct Res {
     wic: IWICImagingFactory,
     icons: IconSources,
     background: BackgroundSources,
+    /// 安裝畫面指定的箭頭和有沒有設定背景圖，決定畫哪一種箭頭
+    arrow: Arrow,
+    background_set: bool,
     /// [`RunOptions::dark`] 指定的深淺色。`None` 是跟系統
     forced_dark: Option<bool>,
     /// 系統的高對比。開啟時不畫背景圖
@@ -243,18 +246,27 @@ fn apply_backdrop(hwnd: HWND) {
     let Some(dark) = with_app(|a| a.dark) else {
         return;
     };
-    let Some(luminance) = with_res(|r| {
+    let Some((luminance, arrow)) = with_res(|r| {
         r.gfx = None;
-        if r.high_contrast {
+        let luminance = if r.high_contrast {
             None
         } else {
             r.background.pick(dark).map(|p| p.luminance)
-        }
+        };
+        let arrow = arrow_kind(
+            &r.arrow,
+            r.icons.arrow.is_some(),
+            r.high_contrast,
+            r.background_set,
+            r.background.pick(dark).is_some(),
+        );
+        (luminance, arrow)
     }) else {
         return;
     };
     let effective = with_app(|a| {
         a.set_backdrop(luminance);
+        a.set_arrow(arrow);
         a.is_dark()
     });
     if let Some(dark) = effective {
@@ -342,6 +354,44 @@ fn render(hwnd: HWND, pace: bool) {
             }
         }
     });
+}
+
+/// 視窗在 `dpi` 下的實體像素大小。
+fn pixels((w, h): (f32, f32), dpi: f32) -> (i32, i32) {
+    (
+        (w * dpi / 96.0).round() as i32,
+        (h * dpi / 96.0).round() as i32,
+    )
+}
+
+/// 大小為 `size`（DIP）的視窗要放進 `work`（實體像素的寬和高）時使用的 DPI。放得下時就是
+/// `dpi`，放不下時降低到剛好放得下，版面的 DIP 座標不改變。
+pub(super) fn fit_dpi(size: (f32, f32), dpi: f32, work: (i32, i32)) -> f32 {
+    let (w, h) = pixels(size, dpi);
+    if (w <= work.0 && h <= work.1) || work.0 <= 0 || work.1 <= 0 {
+        return dpi;
+    }
+    96.0 * (work.0 as f32 / size.0).min(work.1 as f32 / size.1)
+}
+
+fn extent(r: &RECT) -> (i32, i32) {
+    (r.right - r.left, r.bottom - r.top)
+}
+
+fn centered(area: &RECT, w: i32, h: i32) -> (i32, i32) {
+    let (aw, ah) = extent(area);
+    (area.left + (aw - w) / 2, area.top + (ah - h) / 2)
+}
+
+fn work_area(monitor: HMONITOR) -> Option<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: info 是本函式擁有的，cbSize 已經設定
+    unsafe { GetMonitorInfoW(monitor, &mut info) }
+        .as_bool()
+        .then_some(info.rcWork)
 }
 
 fn dip(lp: LPARAM, dpi: f32) -> (f32, f32) {
@@ -582,8 +632,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             let changed = with_res(|r| {
                 let changed = dark_changed || r.high_contrast != high_contrast;
                 r.high_contrast = high_contrast;
-                // 沒有背景圖時不用重建畫圖資源
-                changed && !r.background.is_empty()
+                // 沒有背景圖、箭頭也是內建的時候，不用重建畫圖資源
+                changed && (!r.background.is_empty() || !matches!(r.arrow, Arrow::Builtin))
             })
             .unwrap_or(false);
             // 邊框的深淺色和背景圖要一起更新
@@ -597,8 +647,31 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_DPICHANGED => {
             let dpi = (wp.0 & 0xffff) as f32;
             // SAFETY: lParam 指向系統建議的新視窗位置
-            let r = unsafe { *(lp.0 as *const RECT) };
-            with_app(|a| a.dpi = dpi);
+            let mut r = unsafe { *(lp.0 as *const RECT) };
+            let size = with_app(|a| (a.layout.w, a.layout.h));
+            // SAFETY: r 是本函式擁有的
+            let work = work_area(unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST) });
+            let mut used = dpi;
+            if let (Some(size), Some(work)) = (size, work) {
+                used = fit_dpi(size, dpi, extent(&work));
+                if used < dpi {
+                    let (w, h) = pixels(size, used);
+                    // 以建議位置的中心為準，不超出工作區
+                    let x = ((r.left + r.right - w) / 2)
+                        .min(work.right - w)
+                        .max(work.left);
+                    let y = ((r.top + r.bottom - h) / 2)
+                        .min(work.bottom - h)
+                        .max(work.top);
+                    r = RECT {
+                        left: x,
+                        top: y,
+                        right: x + w,
+                        bottom: y + h,
+                    };
+                }
+            }
+            with_app(|a| a.dpi = used);
             with_res(|r| r.gfx = None);
             // SAFETY: 本視窗
             unsafe {
@@ -665,7 +738,8 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
         let wic: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let fonts = Fonts::new(&dw, screen.lang)?;
-        let icons = IconSources::load(&wic, &screen.icon);
+        let icons = IconSources::load(&wic, &screen.icon, &screen.arrow, screen.aspect);
+        let (arrow, background_set) = (screen.arrow.clone(), screen.background.is_some());
         let background = BackgroundSources::load(&wic, screen.background.as_ref());
         let (width, height) = screen.aspect.size();
         let (width, height) = (width as f32, height as f32);
@@ -684,11 +758,8 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
         });
         // 有 WS_CAPTION 系統才會給陰影和圓角；標題列由 WM_NCCALCSIZE 拿掉
         let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let dpi = GetDpiForSystem() as f32;
-        let (w, h) = (
-            (width * dpi / 96.0).round() as i32,
-            (height * dpi / 96.0).round() as i32,
-        );
+        let size = (width, height);
+        let system_dpi = GetDpiForSystem() as f32;
         let mut area = RECT::default();
         let _ = SystemParametersInfoW(
             SPI_GETWORKAREA,
@@ -696,10 +767,10 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
             Some(&mut area as *mut RECT as _),
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         );
-        let (x, y) = (
-            area.left + (area.right - area.left - w) / 2,
-            area.top + (area.bottom - area.top - h) / 2,
-        );
+        // 視窗超過工作區時整個畫面等比例縮小
+        let dpi = fit_dpi(size, system_dpi, extent(&area));
+        let (w, h) = pixels(size, dpi);
+        let (x, y) = centered(&area, w, h);
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             PCWSTR(class_name.as_ptr()),
@@ -715,7 +786,9 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
             None,
         )?;
         disable_ime(hwnd);
-        let real_dpi = GetDpiForWindow(hwnd) as f32;
+        let window_dpi = GetDpiForWindow(hwnd) as f32;
+        let monitor = work_area(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)).unwrap_or(area);
+        let real_dpi = fit_dpi(size, window_dpi, extent(&monitor));
         // 圓角、深色邊框、第一格畫好前先藏著
         let round = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(
@@ -755,6 +828,8 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
                 wic,
                 icons,
                 background,
+                arrow,
+                background_set,
                 forced_dark: options.dark,
                 high_contrast: system_high_contrast(),
                 gfx: None,
@@ -766,11 +841,14 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
         });
         apply_backdrop(hwnd);
         if real_dpi != dpi {
-            let (w, h) = (
-                (width * real_dpi / 96.0).round() as i32,
-                (height * real_dpi / 96.0).round() as i32,
-            );
-            let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER);
+            let (w, h) = pixels(size, real_dpi);
+            // 縮小過的視窗重新置中，避免有一部分在螢幕外。其他情況不改變位置
+            let ((x, y), flags) = if real_dpi < window_dpi {
+                (centered(&monitor, w, h), SWP_NOZORDER)
+            } else {
+                ((0, 0), SWP_NOMOVE | SWP_NOZORDER)
+            };
+            let _ = SetWindowPos(hwnd, None, x, y, w, h, flags);
         }
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
@@ -880,5 +958,32 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
                 let _ = DestroyWindow(hwnd);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 放不下工作區時降低_dpi() {
+        let size = (480.0, 640.0);
+        // 放得下、剛好相等
+        assert_eq!(fit_dpi(size, 96.0, (1920, 1040)), 96.0);
+        assert_eq!(fit_dpi(size, 144.0, (720, 960)), 144.0);
+        for (dpi, work) in [
+            (168.0, (1920, 1040)),
+            (144.0, (600, 2000)),
+            (192.0, (200, 100)),
+            (96.0, (1, 1)),
+        ] {
+            let used = fit_dpi(size, dpi, work);
+            assert!(used < dpi && used > 0.0, "{dpi} {work:?} {used}");
+            let (w, h) = pixels(size, used);
+            assert!(w <= work.0 && h <= work.1, "{dpi} {work:?} {w}×{h}");
+            // 至少有一邊貼齊工作區
+            assert!(work.0 - w <= 1 || work.1 - h <= 1, "{dpi} {work:?} {w}×{h}");
+        }
+        assert_eq!(fit_dpi(size, 96.0, (0, 0)), 96.0);
     }
 }

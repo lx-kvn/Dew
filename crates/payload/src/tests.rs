@@ -1550,7 +1550,10 @@ fn 檔案類型_含有_exe_時讀取和寫入都失敗() {
 
 #[test]
 fn 視窗比例以字串寫出和讀回() {
-    for (aspect, text) in Aspect::ALL.into_iter().zip(["10:7", "16:9", "4:3", "1:1"]) {
+    for (aspect, text) in Aspect::ALL
+        .into_iter()
+        .zip(["10:7", "16:9", "4:3", "1:1", "3:4"])
+    {
         let json = serde_json::to_string(&aspect).unwrap();
         assert_eq!(json, format!("\"{text}\""));
         assert_eq!(serde_json::from_str::<Aspect>(&json).unwrap(), aspect);

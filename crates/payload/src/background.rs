@@ -14,14 +14,18 @@ pub enum Aspect {
     Classic,
     #[serde(rename = "1:1")]
     Square,
+    /// 直式。圖示上下排列。
+    #[serde(rename = "3:4")]
+    Portrait,
 }
 
 impl Aspect {
-    pub const ALL: [Aspect; 4] = [
+    pub const ALL: [Aspect; 5] = [
         Aspect::Standard,
         Aspect::Wide,
         Aspect::Classic,
         Aspect::Square,
+        Aspect::Portrait,
     ];
 
     /// 視窗大小（DIP）。
@@ -31,6 +35,7 @@ impl Aspect {
             Aspect::Wide => (720, 405),
             Aspect::Classic => (600, 450),
             Aspect::Square => (540, 540),
+            Aspect::Portrait => (480, 640),
         }
     }
 }

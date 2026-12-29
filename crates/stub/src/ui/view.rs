@@ -12,7 +12,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use super::gfx::*;
 use super::texts;
-use super::{Aspect, Blocked, Cause, InstallKind, Mode, Outcome, Recycled, Screen};
+use super::{Arrow, Aspect, Blocked, Cause, InstallKind, Mode, Outcome, Recycled, Screen};
 use crate::busy::{BusyApp, BusyKind};
 use crate::item::Item;
 use ui::color::*;
@@ -79,6 +79,10 @@ pub struct Layout {
     pub home: (f32, f32),
     /// 目的地圖示的中心
     pub target: (f32, f32),
+    /// 圖示是不是上下排列（直式視窗）
+    pub vertical: bool,
+    /// 箭頭的中心
+    pub arrow: (f32, f32),
     /// 關閉鈕的中心。放右上角：Windows 的使用者習慣在那裡找關閉（熟悉感優先於照搬 macOS）
     pub close: (f32, f32),
     /// 圖示下方的內容要往下移多少（相對於 10:7）
@@ -99,25 +103,36 @@ impl Layout {
     pub fn new(aspect: Aspect) -> Self {
         let (w, h) = aspect.size();
         let (w, h) = (w as f32, h as f32);
-        let (dx, y) = match aspect {
-            Aspect::Standard => (150.0, 196.0),
-            Aspect::Wide => (180.0, 189.0),
-            Aspect::Classic => (150.0, 210.0),
-            Aspect::Square => (135.0, 252.0),
+        let vertical = aspect == Aspect::Portrait;
+        // `dx` 是圖示和水平中心的距離，兩個 y 是 App 圖示和目的地圖示的中心
+        let (dx, home_y, y) = match aspect {
+            Aspect::Standard => (150.0, 196.0, 196.0),
+            Aspect::Wide => (180.0, 189.0, 189.0),
+            Aspect::Classic => (150.0, 210.0, 210.0),
+            Aspect::Square => (135.0, 252.0, 252.0),
+            Aspect::Portrait => (0.0, 116.0, 372.0),
         };
+        // 下方的內容跟著目的地走
         let dy = y - 196.0;
         Self {
             w,
             h,
-            home: (w / 2.0 - dx, y),
+            home: (w / 2.0 - dx, home_y),
             target: (w / 2.0 + dx, y),
+            vertical,
+            arrow: (w / 2.0, if vertical { 270.0 } else { y }),
             close: (w - 28.0, 28.0),
             dy,
             title_w: w - 80.0,
-            undo_top: 352.0 + dy,
+            undo_top: if vertical { 562.0 } else { 352.0 + dy },
             opt_y: 366.0 + dy,
             // 視窗比 600 窄時，三個按鈕要放得下
-            open_max: (w - 360.0).min(OPEN_BTN_MAX_W),
+            // 直式視窗的三個按鈕放不下時分成兩列
+            open_max: if vertical {
+                OPEN_BTN_MAX_W
+            } else {
+                (w - 360.0).min(OPEN_BTN_MAX_W)
+            },
             // 視窗比較矮時清單少顯示幾行
             box_lines: if h < 420.0 {
                 BOX_MAX_LINES - 1.0
@@ -575,6 +590,8 @@ pub struct App {
     pub reduced: bool,
     /// 隨視窗比例改變的位置
     pub layout: Layout,
+    /// 這次要畫哪一種箭頭
+    arrow: ArrowKind,
     /// 正在畫背景圖時是 `Some`，值是這張圖片要不要用深色主題。
     backdrop: Option<bool>,
     pub page: Page,
@@ -640,6 +657,11 @@ impl App {
             dark,
             reduced,
             layout: Layout::new(s.aspect),
+            arrow: match s.arrow {
+                Arrow::Builtin => ArrowKind::Builtin,
+                Arrow::Image(_) => ArrowKind::Image,
+                Arrow::Hidden => ArrowKind::Hidden,
+            },
             backdrop: None,
             page: Page::Drag(Drag::new(mode)),
             prev: None,
@@ -691,6 +713,11 @@ impl App {
     /// 畫面是不是深色主題。有背景圖時由圖片決定。
     pub fn is_dark(&self) -> bool {
         self.backdrop.unwrap_or(self.dark)
+    }
+
+    /// 依照圖片解不解得開、高對比和背景圖決定的箭頭（[`arrow_kind`]）。
+    pub(super) fn set_arrow(&mut self, kind: ArrowKind) {
+        self.arrow = kind;
     }
 
     /// 設定背景圖的平均相對亮度。`None` 代表不畫背景圖（沒有圖片、解不開、高對比）。
@@ -968,13 +995,21 @@ impl App {
         let label = self.trf(texts::OPEN_NAMED, &[("n", &self.s.name)]);
         let w = measure(&self.dw, &label, &self.fonts.button, 300.0).0 + 48.0;
         let mut max = self.layout.open_max;
-        if self.has_background() {
-            // 整列按鈕也要在內容寬度之內
+        let vertical = self.layout.vertical;
+        if self.has_background() || vertical {
+            // 整列按鈕也要在內容寬度之內。直式視窗放不下時，「在檔案總管中顯示」移到
+            // 上一列，所以不算在同一列裡
             let used: f32 = others
                 .iter()
+                .filter(|b| !(vertical && b.act == Act::OpenFolder))
                 .map(|b| self.button_width(&b.label) + 12.0)
                 .sum();
-            max = max.min(self.content_max_w() - used);
+            let row = if self.has_background() {
+                self.content_max_w()
+            } else {
+                self.layout.w - 64.0
+            };
+            max = max.min(row - used);
         }
         if w <= max {
             label
@@ -1514,6 +1549,10 @@ impl App {
 
     /// 進度文字的上緣。有版本文字時往下移，避免進度文字和版本文字太接近。
     fn progress_y(&self) -> f32 {
+        // 直式視窗的進度放在路徑下方
+        if self.layout.vertical {
+            return 516.0;
+        }
         let y = if self.version_labels().is_some() {
             322.0
         } else {
@@ -1694,8 +1733,13 @@ impl App {
     pub fn shot_dragging(&mut self) {
         let mut d = Drag::new(self.mode);
         d.phase = Phase::Dragging;
-        d.x.x = self.layout.target.0 - self.layout.home.0 - 38.0;
-        d.y.x = 14.0;
+        let (home, target) = (self.layout.home, self.layout.target);
+        // 停在目的地前面一點的位置
+        (d.x.x, d.y.x) = if self.layout.vertical {
+            (14.0, target.1 - home.1 - 38.0)
+        } else {
+            (target.0 - home.0 - 38.0, 14.0)
+        };
         d.scale.x = PICKUP;
         d.tgt.x = HOVER;
         d.ghost.x = 0.16;
@@ -2666,6 +2710,25 @@ impl App {
         if bh > 0.5 {
             h += bh + 16.0;
         }
+        let widths: Vec<f32> = i
+            .buttons
+            .iter()
+            .map(|b| self.button_width(&b.label))
+            .collect();
+        let gap = 12.0;
+        let row_w = |ws: &[f32]| ws.iter().sum::<f32>() + gap * (ws.len().saturating_sub(1)) as f32;
+        // 直式視窗放不下三個按鈕時，「在檔案總管中顯示」（沒有時是第一個）獨自放在上一列
+        let upper =
+            (self.layout.vertical && widths.len() > 2 && row_w(&widths) > self.layout.w - 64.0)
+                .then(|| {
+                    i.buttons
+                        .iter()
+                        .position(|b| b.act == Act::OpenFolder)
+                        .unwrap_or(0)
+                });
+        if upper.is_some() {
+            h += 32.0 + gap;
+        }
         // 視覺重心微微偏上
         let (w_win, h_win) = (self.layout.w, self.layout.h);
         let mut top = ((h_win - h) / 2.0 - 6.0).round();
@@ -2689,18 +2752,26 @@ impl App {
         } else {
             None
         };
-        let widths: Vec<f32> = i
-            .buttons
+        let lower: Vec<f32> = widths
             .iter()
-            .map(|b| self.button_width(&b.label))
+            .enumerate()
+            .filter(|(n, _)| Some(*n) != upper)
+            .map(|(_, w)| *w)
             .collect();
-        let gap = 12.0;
-        let total: f32 = widths.iter().sum::<f32>() + gap * (widths.len().saturating_sub(1)) as f32;
-        let mut x = ((w_win - total) / 2.0).round();
+        let upper_y = y;
+        if upper.is_some() {
+            y += 32.0 + gap;
+        }
+        let mut x = ((w_win - row_w(&lower)) / 2.0).round();
         let mut buttons = Vec::new();
-        for w in widths {
-            buttons.push(rect(x, y, x + w, y + 32.0));
-            x += w + gap;
+        for (n, w) in widths.into_iter().enumerate() {
+            if Some(n) == upper {
+                let l = ((w_win - w) / 2.0).round();
+                buttons.push(rect(l, upper_y, l + w, upper_y + 32.0));
+            } else {
+                buttons.push(rect(x, y, x + w, y + 32.0));
+                x += w + gap;
+            }
         }
         let desktop = i.desktop.as_ref().map(|_| {
             let total = 16.0 + 8.0 + self.desktop_text_width();
@@ -2731,9 +2802,9 @@ impl App {
 
     // ---------- 背景圖上的半透明底色（ADR-0023） ----------
 
-    /// 圖示下方第一列文字的上緣。
-    fn label_y(&self) -> f32 {
-        self.layout.target.1 + ICON / 2.0 + 12.0
+    /// 中心在 `icon_y` 的圖示下方第一列文字的上緣。
+    fn label_y(icon_y: f32) -> f32 {
+        icon_y + ICON / 2.0 + 12.0
     }
 
     fn draw_plate(&self, g: &Gfx, p: &Plate) {
@@ -2785,9 +2856,19 @@ impl App {
     /// 有背景圖時安裝路徑的文字框。位置比沒有背景圖時低 3，才能和名稱的底色分開。
     fn path_rect(&self) -> D2D_RECT_F {
         let Layout { w, target, .. } = self.layout;
-        let half = 150.0_f32.min(w - 16.0 - target.0);
-        let py = self.label_y() + self.path_offset() + 3.0;
+        let half = self.path_half(w, target.0);
+        let py = Self::label_y(target.1) + self.path_offset() + 3.0;
         rect(target.0 - half, py, target.0 + half, py + 16.0)
+    }
+
+    /// 路徑寬度上限的一半。
+    fn path_half(&self, w: f32, cx: f32) -> f32 {
+        if self.layout.vertical {
+            (w - 48.0) / 2.0
+        } else {
+            // 不能貼到視窗右緣
+            150.0_f32.min(w - 16.0 - cx)
+        }
     }
 
     /// 路徑和名稱上緣的距離。有版本文字時路徑在版本的下面。
@@ -2846,11 +2927,11 @@ impl App {
             ..
         } = self.layout;
         let install = d.mode == Mode::Install;
-        let ly = self.label_y();
+        let (left_y, right_y) = (Self::label_y(home.1), Self::label_y(target.1));
         let labels = self.version_labels();
         let mut plates = Vec::new();
         // `cx` 置中、文字寬 `tw` 的欄位底色，`bottom` 是最後一行文字的下緣
-        let column = |cx: f32, tw: f32, bottom: f32| Plate {
+        let column = |cx: f32, ly: f32, tw: f32, bottom: f32| Plate {
             opacity: PLATE_LIGHT.a,
             rect: rect(
                 cx - tw / 2.0 - 10.0,
@@ -2865,12 +2946,12 @@ impl App {
 
         // 左欄
         let mut tw = self.line_width(&self.s.name, &self.fonts.label, 160.0);
-        let mut bottom = ly + 17.0;
+        let mut bottom = left_y + 17.0;
         if let Some((left, _)) = &labels {
             tw = tw.max(version_w(left));
-            bottom = ly + 36.0;
+            bottom = left_y + 36.0;
         }
-        plates.push(column(home.0, tw, bottom));
+        plates.push(column(home.0, left_y, tw, bottom));
 
         // 右欄
         let tl = if install {
@@ -2882,28 +2963,30 @@ impl App {
         if shield && self.shows_uninstall_shield() {
             tw += 22.0;
         }
-        let mut bottom = ly + 17.0;
+        let mut bottom = right_y + 17.0;
         if let Some((_, right)) = &labels
             && !self.waiting
         {
             tw = tw.max(version_w(right));
-            bottom = ly + 36.0;
+            bottom = right_y + 36.0;
         }
         if self.waiting {
             let s = self.tr(texts::WAITING_ELEVATION);
             tw = tw.max(self.line_width(s, &self.fonts.sub, 300.0));
-            bottom = ly + 36.0;
+            bottom = right_y + 36.0;
         }
-        plates.push(column(target.0, tw, bottom));
+        plates.push(column(target.0, right_y, tw, bottom));
 
-        // 箭頭
-        let ax = (home.0 + target.0) / 2.0;
-        plates.push(Plate {
-            opacity: PLATE_LIGHT.a,
-            rect: rect(ax - 18.0, home.1 - 18.0, ax + 18.0, home.1 + 18.0),
-            radius: 18.0,
-            alpha: a,
-        });
+        // 內建箭頭後方的圓形。自訂的圖片不加底色
+        if self.arrow == ArrowKind::Builtin {
+            let (ax, ay) = self.layout.arrow;
+            plates.push(Plate {
+                opacity: PLATE_LIGHT.a,
+                rect: rect(ax - 18.0, ay - 18.0, ax + 18.0, ay + 18.0),
+                radius: 18.0,
+                alpha: a,
+            });
+        }
 
         // 進度文字和進度條
         if !self.waiting {
@@ -3230,7 +3313,8 @@ impl App {
             self.icon_shadow(g, &g.folder_shadow, 0.0, target, d.tgt.x * d.spit.x, a);
         }
         self.icon(g, tb, target.0, target.1, d.tgt.x * d.spit.x, a);
-        let ly = self.label_y();
+        let ly = Self::label_y(target.1);
+        let left_y = Self::label_y(home.1);
         let col = |cx: f32, y: f32, h: f32| rect(cx - 80.0, y, cx + 80.0, y + h);
         let tl = if install {
             self.tr(texts::TARGET_INSTALL)
@@ -3269,7 +3353,7 @@ impl App {
                 g,
                 left,
                 &self.fonts.sub,
-                col(home.0, ly + 22.0, 16.0),
+                col(home.0, left_y + 22.0, 16.0),
                 t.sub,
                 a,
             );
@@ -3298,12 +3382,11 @@ impl App {
                 a,
             );
         } else if install && pa > 0.002 {
-            // 置中在資料夾下面，但不能貼到視窗右緣（圖示拉開到 450 之後，±150 會頂到 600）。
-            // 有背景圖時用比較小的字，位置略低
+            // 置中在資料夾下面。有背景圖時用比較小的字，位置略低
             let (font, r) = if self.backdrop.is_some() {
                 (&self.fonts.path, self.path_rect())
             } else {
-                let half = 150.0_f32.min(w - 16.0 - target.0);
+                let half = self.path_half(w, target.0);
                 let py = ly + self.path_offset();
                 (
                     &self.fonts.sub,
@@ -3327,23 +3410,18 @@ impl App {
             }
         }
 
-        // 箭頭
-        let (ax, ay) = ((home.0 + target.0) / 2.0, home.1);
-        // SAFETY: 一般 Direct2D 呼叫
-        unsafe {
-            let b = g.color(t.tertiary, a);
-            let p = |x: f32, y: f32| Vector2 {
-                X: ax + x,
-                Y: ay + y,
-            };
-            g.rt.DrawLine(p(-9.0, 0.0), p(9.0, 0.0), b, 2.0, &g.round);
-            g.rt.DrawLine(p(1.5, -7.5), p(9.0, 0.0), b, 2.0, &g.round);
-            g.rt.DrawLine(p(1.5, 7.5), p(9.0, 0.0), b, 2.0, &g.round);
-        }
+        self.draw_arrow(g, t, a);
 
         // 左欄：殘影、名稱
         self.silhouette(g, t, g.app.as_ref(), home.0, home.1, d.ghost.x * a);
-        self.text(g, n, &self.fonts.label, col(home.0, ly, 20.0), t.text, a);
+        self.text(
+            g,
+            n,
+            &self.fonts.label,
+            col(home.0, left_y, 20.0),
+            t.text,
+            a,
+        );
 
         // 進度（等待權限時不畫）
         let bv = self.progress_alpha(d, a);
@@ -3400,6 +3478,52 @@ impl App {
             let (px, py) = d.pos(&self.layout);
             self.icon_shadow(g, &g.app_shadow, d.lift.x, (px, py), d.scale.x, ia);
             self.icon(g, g.app.as_ref(), px, py, d.scale.x, ia);
+        }
+    }
+
+    /// 圖示之間的箭頭。內建的箭頭左右排列時朝右，上下排列時朝下。
+    fn draw_arrow(&self, g: &Gfx, t: &Theme, a: f32) {
+        let (ax, ay) = self.layout.arrow;
+        match (self.arrow, &g.arrow) {
+            (ArrowKind::Hidden, _) => {}
+            (ArrowKind::Image, Some((bmp, (w, h)))) => {
+                // 對齊像素才不會糊
+                let k = self.dpi / 96.0;
+                let l = ((ax - w / 2.0) * k).round() / k;
+                let top = ((ay - h / 2.0) * k).round() / k;
+                // SAFETY: 一般 Direct2D 呼叫
+                unsafe {
+                    g.rt.DrawBitmap(
+                        bmp,
+                        Some(&rect(l, top, l + w, top + h)),
+                        a,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        None,
+                    );
+                }
+            }
+            _ => {
+                let vertical = self.layout.vertical;
+                let b = g.color(t.tertiary, a);
+                // `along` 沿著箭頭的方向，`side` 和它垂直
+                let p = |along: f32, side: f32| {
+                    let (x, y) = if vertical {
+                        (side, along)
+                    } else {
+                        (along, side)
+                    };
+                    Vector2 {
+                        X: ax + x,
+                        Y: ay + y,
+                    }
+                };
+                // SAFETY: 一般 Direct2D 呼叫
+                unsafe {
+                    g.rt.DrawLine(p(-9.0, 0.0), p(9.0, 0.0), b, 2.0, &g.round);
+                    g.rt.DrawLine(p(1.5, -7.5), p(9.0, 0.0), b, 2.0, &g.round);
+                    g.rt.DrawLine(p(1.5, 7.5), p(9.0, 0.0), b, 2.0, &g.round);
+                }
+            }
         }
     }
 
@@ -3905,6 +4029,7 @@ mod grace_tests {
             elevated: false,
             aspect: Aspect::Standard,
             background: None,
+            arrow: Arrow::Builtin,
         };
         App::new(96.0, dw, fonts, screen, false, reduced)
     }
@@ -3939,6 +4064,7 @@ mod grace_tests {
             elevated: false,
             aspect: Aspect::Standard,
             background: None,
+            arrow: Arrow::Builtin,
         };
         App::new(96.0, dw, fonts, screen, false, false)
     }
@@ -3968,6 +4094,7 @@ mod grace_tests {
             elevated: false,
             aspect: Aspect::Standard,
             background: None,
+            arrow: Arrow::Builtin,
         };
         App::new(96.0, dw, fonts, screen, false, false)
     }
@@ -6812,6 +6939,7 @@ mod background_tests {
             elevated: false,
             aspect,
             background: None,
+            arrow: Arrow::Builtin,
         }
     }
 
@@ -7231,6 +7359,8 @@ mod background_tests {
                 h: 420.0,
                 home: (150.0, 196.0),
                 target: (450.0, 196.0),
+                vertical: false,
+                arrow: (300.0, 196.0),
                 close: (572.0, 28.0),
                 dy: 0.0,
                 title_w: 520.0,
@@ -7446,5 +7576,137 @@ mod background_tests {
             shooter.shoot(&s, &Scene::Initial, true, &path).unwrap();
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn 直式視窗上下拖曳_彈回和鍵盤安裝() {
+        let l = Layout::new(Aspect::Portrait);
+        assert!(l.vertical);
+        assert_eq!((l.home.0, l.target.0), (240.0, 240.0));
+        assert!(l.target.1 - l.home.1 > MAGNET_RANGE);
+        let new = || make(screen(Lang::ZhTw, Aspect::Portrait, "Haze"), Some(1.0));
+
+        // 在原位附近移動時不會被目的地吸走
+        let mut a = new();
+        a.mouse_down(l.home.0, l.home.1);
+        a.mouse_move(l.home.0, l.home.1 + 10.0);
+        let Page::Drag(d) = &a.page else {
+            panic!("應該是拖曳頁");
+        };
+        assert_eq!(d.y.x, 10.0);
+        // 半路放開彈回原位
+        a.mouse_move(l.home.0, l.home.1 + 60.0);
+        a.mouse_up(l.home.0, l.home.1 + 60.0, false);
+        assert!(a.actions.is_empty());
+        for _ in 0..240 {
+            a.advance(1.0 / 120.0);
+        }
+        let Page::Drag(d) = &a.page else {
+            panic!("應該是拖曳頁");
+        };
+        let (x, y) = d.pos(&a.layout);
+        assert!((x - l.home.0).abs() < 1.0 && (y - l.home.1).abs() < 1.0);
+        // 圖示上緣伸進上方的拖動範圍，按在圖示上仍然是拖圖示
+        assert_eq!(a.hit(l.home.0, l.home.1 - 62.0), Hit::AppIcon);
+        assert!(!a.drags_window(l.home.0, l.home.1 - 62.0));
+        assert!(a.drags_window(20.0, 20.0));
+
+        let mut a = new();
+        a.mouse_down(l.home.0, l.home.1);
+        a.mouse_move(l.target.0, l.target.1);
+        a.mouse_up(l.target.0, l.target.1, false);
+        assert_eq!(a.actions, [Action::Start]);
+
+        let mut a = new();
+        a.enter();
+        assert_eq!(a.actions, [Action::Start]);
+    }
+
+    #[test]
+    fn 自訂和隱藏的箭頭沒有圓形底色() {
+        for aspect in Aspect::ALL {
+            let mut a = make(screen(Lang::ZhTw, aspect, "Haze"), Some(1.0));
+            let count = |a: &App| {
+                let Page::Drag(d) = &a.page else {
+                    panic!("應該是拖曳頁");
+                };
+                a.drag_plates(true, 0.6, d, 1.0).len()
+            };
+            let with_circle = count(&a);
+            for kind in [ArrowKind::Image, ArrowKind::Hidden] {
+                a.set_arrow(kind);
+                assert_eq!(count(&a), with_circle - 1, "{aspect:?} {kind:?}");
+            }
+        }
+    }
+
+    fn long_done() -> Outcome {
+        Outcome::Installed {
+            kept: (0..7)
+                .map(|n| Item::Path(format!("settings {n} (0.2.0).json")))
+                .collect(),
+            left_behind: true,
+            desktop_shortcut: true,
+        }
+    }
+
+    #[test]
+    fn 三個按鈕彼此不重疊() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for name in ["Haze", LONG_NAME] {
+                    for backdrop in [None, Some(1.0)] {
+                        let context = format!("{lang:?} {aspect:?} {name} {backdrop:?}");
+                        let mut a = make(screen(lang, aspect, name), backdrop);
+                        a.show_result(&long_done());
+                        let Page::Info(i) = &a.page else {
+                            panic!("{context}：應該是結果頁");
+                        };
+                        let b = a.info_layout(i).buttons;
+                        assert_eq!(b.len(), 3, "{context}");
+                        for (n, x) in b.iter().enumerate() {
+                            assert_inside(&a, x, &context);
+                            for y in &b[n + 1..] {
+                                assert!(
+                                    x.right <= y.left
+                                        || y.right <= x.left
+                                        || x.bottom <= y.top
+                                        || y.bottom <= x.top,
+                                    "{context}：{x:?} {y:?}"
+                                );
+                            }
+                        }
+                        // 只有直式視窗會分成兩列；「關閉」和「開啟」一定在同一列
+                        assert_eq!(b[1].top, b[2].top, "{context}");
+                        if aspect != Aspect::Portrait {
+                            assert_eq!(b[0].top, b[1].top, "{context}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 視窗縮小之後點得到按鈕() {
+        let l = Layout::new(Aspect::Portrait);
+        let dpi = super::super::window::fit_dpi((l.w, l.h), 168.0, (1920, 1040));
+        assert!(dpi < 168.0);
+        let mut a = make(screen(Lang::ZhTw, Aspect::Portrait, "Haze"), Some(1.0));
+        a.dpi = dpi;
+        a.show_result(&long_done());
+        a.prev = None;
+        let Page::Info(i) = &a.page else {
+            panic!("應該是結果頁");
+        };
+        for (n, r) in a.info_layout(i).buttons.iter().enumerate() {
+            // 換成畫面上的整數像素，再照視窗訊息的算法換回 DIP
+            let k = dpi / 96.0;
+            let (px, py) = (
+                ((r.left + r.right) / 2.0 * k).round(),
+                ((r.top + r.bottom) / 2.0 * k).round(),
+            );
+            assert_eq!(a.hit(px / k, py / k), Hit::Button(n));
+        }
     }
 }

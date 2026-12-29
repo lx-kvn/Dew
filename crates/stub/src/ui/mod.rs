@@ -64,6 +64,18 @@ pub struct Screen {
     pub aspect: Aspect,
     /// 背景圖。解除安裝畫面固定是 `None`。
     pub background: Option<Background>,
+    /// 圖示之間的箭頭。解除安裝畫面固定是 `Arrow::Builtin`。
+    pub arrow: Arrow,
+}
+
+/// 圖示之間的箭頭（ADR-0023）。
+#[derive(Clone, Debug, Default)]
+pub enum Arrow {
+    #[default]
+    Builtin,
+    /// PNG 檔的內容，可以有透明的部分。
+    Image(Vec<u8>),
+    Hidden,
 }
 
 /// 安裝畫面的背景圖。內容是 PNG 或 JPEG 檔。
