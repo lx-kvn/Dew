@@ -286,7 +286,7 @@ pub(crate) mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostQuitMessage,
         RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, WM_CLOSE, WM_DESTROY,
-        WM_QUERYENDSESSION, WNDCLASSW, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW,
+        WM_QUERYENDSESSION, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
     };
     use windows::core::w;
 
@@ -639,14 +639,15 @@ pub(crate) mod tests {
                 ..Default::default()
             };
             RegisterClassW(&class);
-            // 不取得焦點，避免干擾正在使用電腦的人。
+            // 為了不干擾正在使用電腦的人，視窗不取得焦點、放在所有螢幕以外，也不出現在
+            // 工作列。視窗仍然是可見的，因為正式程式依照可見的視窗判斷程式的種類。
             let window = CreateWindowExW(
-                WS_EX_NOACTIVATE,
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 w!("DewEndAppsTest"),
                 w!("Dew 測試 App"),
                 WS_OVERLAPPEDWINDOW,
-                40,
-                40,
+                -32000,
+                -32000,
                 260,
                 120,
                 None,

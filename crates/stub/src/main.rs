@@ -1,4 +1,6 @@
-#![windows_subsystem = "windows"]
+// 安裝檔和解除安裝程式不能跳出命令列視窗。測試程式保留主控台子系統，否則它啟動的主控台
+// 程式（例如 `cmd`）會各自開啟新的終端機視窗，搶走正在使用電腦的人的焦點。
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 //! 入口（任務單 009、016、020）。先用 `role::detect` 看自己是誰，再看參數選環境和模式：
 //!
