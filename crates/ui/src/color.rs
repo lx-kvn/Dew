@@ -118,6 +118,38 @@ pub const PHOTO_DARK_BELOW: f32 = 0.18;
 pub const PLATE_LIGHT: D2D1_COLOR_F = hex(0xffffff, 0.78);
 pub const PLATE_DARK: D2D1_COLOR_F = hex(0x141418, 0.78);
 
+/// 安裝路徑的底色比其他底色淡，不透明度依照路徑後方的圖片決定（任務單 190）。
+pub const PATH_PLATE_MIN: f32 = 0.45;
+/// 深色主題在純白的圖片上需要 0.73 才達到 4.5:1，淺色主題在純黑上 0.72 就足夠。
+pub const PATH_PLATE_MAX: f32 = 0.73;
+
+/// 安裝路徑底色的不透明度：讓 `text` 對 `pixels`（RGB）的每一個像素都達到 4.5:1 的
+/// 最小值，以 0.01 為一格。`plate` 只取顏色。到 [`PATH_PLATE_MAX`] 仍然達不到時
+/// 傳回上限。
+pub fn path_plate_alpha(
+    text: D2D1_COLOR_F,
+    plate: D2D1_COLOR_F,
+    pixels: impl Iterator<Item = [u8; 3]> + Clone,
+) -> f32 {
+    let steps = (PATH_PLATE_MIN * 100.0).round() as u32..=(PATH_PLATE_MAX * 100.0).round() as u32;
+    let passes = |a: f32| {
+        let top = D2D1_COLOR_F { a, ..plate };
+        pixels.clone().all(|[r, g, b]| {
+            let bottom = D2D1_COLOR_F {
+                r: f32::from(r) / 255.0,
+                g: f32::from(g) / 255.0,
+                b: f32::from(b) / 255.0,
+                a: 1.0,
+            };
+            contrast(text, over(top, bottom)) >= 4.5
+        })
+    };
+    steps
+        .map(|s| s as f32 / 100.0)
+        .find(|&a| passes(a))
+        .unwrap_or(PATH_PLATE_MAX)
+}
+
 /// 有背景圖時的淺色主題。文字和圖示的顏色在「純黑的圖片加上 [`PLATE_LIGHT`]」上
 /// 仍然看得清楚。
 pub const PHOTO_LIGHT: Theme = Theme {
@@ -269,6 +301,39 @@ mod tests {
         for (name, t) in THEMES {
             let value = contrast(t.progress, t.track);
             assert!(value >= 3.0, "{name} 的 progress 對 track 是 {value}");
+        }
+    }
+
+    #[test]
+    fn 路徑底色的不透明度在範圍內而且看得清楚() {
+        let (white, black, gray) = ([255u8; 3], [0u8; 3], [128u8; 3]);
+        for (name, text, plate, extreme, easy) in [
+            ("淺色", PHOTO_LIGHT.sub, PLATE_LIGHT, black, white),
+            ("深色", PHOTO_DARK.sub, PLATE_DARK, white, black),
+        ] {
+            let mut mostly_easy = vec![easy; 100];
+            mostly_easy[57] = extreme;
+            for pixels in [
+                vec![white],
+                vec![black],
+                vec![gray],
+                vec![black, gray, white],
+                mostly_easy,
+            ] {
+                let a = path_plate_alpha(text, plate, pixels.iter().copied());
+                assert!((PATH_PLATE_MIN..=PATH_PLATE_MAX).contains(&a), "{name} {a}");
+                for p in &pixels {
+                    let bottom = rgba(u32::from_be_bytes([0, p[0], p[1], p[2]]), 1.0);
+                    let top = D2D1_COLOR_F { a, ..plate };
+                    let value = contrast(text, over(top, bottom));
+                    assert!(value >= 4.5, "{name} {p:?} 在 {a} 是 {value}");
+                }
+            }
+            // 容易看清楚的背景用下限，一個極端的像素就會提高
+            let low = path_plate_alpha(text, plate, [easy].into_iter());
+            let high = path_plate_alpha(text, plate, [easy, extreme].into_iter());
+            assert_eq!(low, PATH_PLATE_MIN, "{name}");
+            assert!(high > 0.68, "{name} {high}");
         }
     }
 

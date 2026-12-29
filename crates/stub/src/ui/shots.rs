@@ -155,6 +155,7 @@ impl Shooter {
         let icons = IconSources::load(&self.wic, &screen.icon);
         let (width, height) = screen.aspect.size();
         let (bmp, rt) = self.canvas(width, height)?;
+        let sample = app.path_sample();
         let g = Gfx::new(
             &self.d2d,
             &self.wic,
@@ -162,7 +163,7 @@ impl Shooter {
             &icons,
             ICON,
             96.0 * self.scale,
-            picture,
+            picture.map(|p| (p, sample.as_ref())),
         )?;
         // SAFETY: BeginDraw/EndDraw 成對
         unsafe {

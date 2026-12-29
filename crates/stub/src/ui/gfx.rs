@@ -7,9 +7,9 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::UI::Shell::*;
 use windows::core::Result;
 
-use ui::color::rgba;
+use ui::color::{PATH_PLATE_MAX, path_plate_alpha, rgba};
 use ui::i18n::{Lang, font_locale};
-use ui::image::{Picture, cover, exe_icon, picture, png, stock_icon, to_d2d};
+use ui::image::{Picture, cover, cover_pixels, exe_icon, picture, png, stock_icon, to_d2d};
 use ui::shadow::IconShadows;
 use ui::text::{Align, Face, format, has_family};
 
@@ -25,6 +25,8 @@ pub struct Fonts {
     pub msg: IDWriteTextFormat,
     pub button: IDWriteTextFormat,
     pub list: IDWriteTextFormat,
+    /// 有背景圖時的安裝路徑
+    pub path: IDWriteTextFormat,
 }
 
 impl Fonts {
@@ -64,6 +66,7 @@ impl Fonts {
             msg: format(dw, text, 13.0, n, Align::Center, true, Some((21.0, 16.0)))?,
             button: format(dw, text, 13.0, n, Align::Center, false, button_line)?,
             list: format(dw, text, 12.0, n, Align::Leading, false, fixed(12.0))?,
+            path: format(dw, text, 10.0, n, Align::Center, false, fixed(10.0))?,
         })
     }
 }
@@ -143,6 +146,43 @@ impl BackgroundSources {
 
 // ---------- 一個畫布（視窗或截圖）用的資源 ----------
 
+/// 決定安裝路徑底色的不透明度需要的資料。
+pub struct PathSample {
+    /// 路徑底色在視窗中可能出現的位置（DIP）
+    pub areas: Vec<D2D_RECT_F>,
+    pub text: D2D1_COLOR_F,
+    pub plate: D2D1_COLOR_F,
+}
+
+impl PathSample {
+    /// 取裁切縮放之後、底色後方的像素計算。取不到像素時用上限。
+    fn alpha(
+        &self,
+        wic: &IWICImagingFactory,
+        src: &IWICBitmap,
+        (dw, dh): (u32, u32),
+        dpi: f32,
+    ) -> f32 {
+        let k = dpi / 96.0;
+        let mut pixels = Vec::new();
+        for r in &self.areas {
+            let x = ((r.left * k).floor().max(0.0) as u32).min(dw);
+            let y = ((r.top * k).floor().max(0.0) as u32).min(dh);
+            let w = ((r.right * k).ceil().max(0.0) as u32).min(dw) - x;
+            let h = ((r.bottom * k).ceil().max(0.0) as u32).min(dh) - y;
+            if w == 0 || h == 0 {
+                continue;
+            }
+            match cover_pixels(wic, src, dw, dh, (x, y, w, h)) {
+                Ok(p) => pixels.extend(p),
+                Err(_) => return PATH_PLATE_MAX,
+            }
+        }
+        let rgb = pixels.chunks_exact(4).map(|p| [p[2], p[1], p[0]]);
+        path_plate_alpha(self.text, self.plate, rgb)
+    }
+}
+
 pub struct Gfx {
     pub rt: ID2D1RenderTarget,
     pub brush: ID2D1SolidColorBrush,
@@ -155,6 +195,8 @@ pub struct Gfx {
     pub shield: Option<ID2D1Bitmap>,
     /// 裁切縮放成剛好填滿畫布實體像素的背景圖
     pub background: Option<ID2D1Bitmap>,
+    /// 安裝路徑底色的不透明度，建立背景圖時算一次
+    pub path_alpha: f32,
     /// App 圖示和資料夾各自的影子（照各自的形狀算）
     pub app_shadow: IconShadows,
     pub folder_shadow: IconShadows,
@@ -168,7 +210,8 @@ impl Gfx {
         icons: &IconSources,
         icon_dip: f32,
         dpi: f32,
-        background: Option<&Picture>,
+        // 背景圖，以及決定安裝路徑底色不透明度需要的資料
+        background: Option<(&Picture, Option<&PathSample>)>,
     ) -> Result<Self> {
         // SAFETY: 一般 COM 呼叫
         unsafe {
@@ -191,10 +234,15 @@ impl Gfx {
             let mk =
                 |s: &Option<IWICBitmap>| s.as_ref().and_then(|s| to_d2d(wic, &rt, s, px, dpi).ok());
             let size = rt.GetPixelSize();
-            let background =
-                background.and_then(|p| cover(wic, &rt, &p.bmp, size.width, size.height, dpi).ok());
+            let path_alpha = match background {
+                Some((p, Some(s))) => s.alpha(wic, &p.bmp, (size.width, size.height), dpi),
+                _ => PATH_PLATE_MAX,
+            };
+            let background = background
+                .and_then(|(p, _)| cover(wic, &rt, &p.bmp, size.width, size.height, dpi).ok());
             Ok(Self {
                 background,
+                path_alpha,
                 app_shadow: IconShadows::new(wic, &rt, icons.app.as_ref(), px, dpi),
                 folder_shadow: IconShadows::new(wic, &rt, icons.folder.as_ref(), px, dpi),
                 app: mk(&icons.app),

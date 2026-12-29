@@ -131,6 +131,8 @@ impl Layout {
 /// 文字後方的一塊半透明底色。圓形的 `radius` 是邊長的一半。
 #[derive(Clone, Copy, Debug)]
 struct Plate {
+    /// 底色本身的不透明度
+    opacity: f32,
     rect: D2D_RECT_F,
     radius: f32,
     alpha: f32,
@@ -1554,6 +1556,16 @@ impl App {
         }
     }
 
+    /// 安裝路徑和它的底色的不透明度。有背景圖時，放開滑鼠之後路徑可能還沒淡出完畢，
+    /// 進度就要出現，所以同時依照進度條的值淡出，兩塊底色不會疊在一起。
+    fn path_alpha(&self, d: &Drag, a: f32) -> f32 {
+        let v = a * d.path.x.clamp(0.0, 1.0);
+        match self.backdrop {
+            Some(_) => v * Self::warning_factor(d),
+            None => v,
+        }
+    }
+
     /// 進度文字、進度條和它的底色的不透明度。有背景圖時，進度條的值過了一半才開始
     /// 出現，這時勾選框和警告的底色已經淡出完畢，兩塊半透明底色不會疊在一起。
     fn progress_alpha(&self, d: &Drag, a: f32) -> f32 {
@@ -2739,7 +2751,18 @@ impl App {
             radiusY: p.radius,
         };
         // SAFETY: 一般 Direct2D 呼叫
-        unsafe { g.rt.FillRoundedRectangle(&rr, g.color(color, p.alpha)) };
+        unsafe {
+            g.rt.FillRoundedRectangle(
+                &rr,
+                g.color(
+                    D2D1_COLOR_F {
+                        a: p.opacity,
+                        ..color
+                    },
+                    p.alpha,
+                ),
+            )
+        };
     }
 
     /// 關閉鈕後方直徑 28 的圓形。
@@ -2747,6 +2770,7 @@ impl App {
         self.backdrop?;
         let (x, y) = self.layout.close;
         Some(Plate {
+            opacity: PLATE_LIGHT.a,
             rect: rect(x - 14.0, y - 14.0, x + 14.0, y + 14.0),
             radius: 14.0,
             alpha: 1.0,
@@ -2758,9 +2782,58 @@ impl App {
         measure(&self.dw, s, f, 10_000.0).0.min(max)
     }
 
-    /// 拖曳頁的所有底色。`shield` 是盾牌圖示畫不畫得出來，`a` 是整頁的不透明度。
-    /// 沒有背景圖時是空的。
-    fn drag_plates(&self, shield: bool, d: &Drag, a: f32) -> Vec<Plate> {
+    /// 有背景圖時安裝路徑的文字框。位置比沒有背景圖時低 3，才能和名稱的底色分開。
+    fn path_rect(&self) -> D2D_RECT_F {
+        let Layout { w, target, .. } = self.layout;
+        let half = 150.0_f32.min(w - 16.0 - target.0);
+        let py = self.label_y() + self.path_offset() + 3.0;
+        rect(target.0 - half, py, target.0 + half, py + 16.0)
+    }
+
+    /// 路徑和名稱上緣的距離。有版本文字時路徑在版本的下面。
+    fn path_offset(&self) -> f32 {
+        if self.version_labels().is_some() {
+            40.0
+        } else {
+            22.0
+        }
+    }
+
+    /// 路徑底色的範圍：包住顯示的文字（太長時是截斷後的寬度），左右 8、上下 2。
+    fn path_area(&self, path: &str) -> D2D_RECT_F {
+        let r = self.path_rect();
+        let cx = self.layout.target.0;
+        let half = self.line_width(path, &self.fonts.path, r.right - r.left) / 2.0 + 8.0;
+        // 10 DIP 的字在行框裡的筆畫大約從 1 到 13
+        rect(cx - half, r.top - 1.0, cx + half, r.top + 15.0)
+    }
+
+    /// 建立背景圖的點陣圖時，決定路徑底色不透明度需要的資料。切換安裝範圍會換路徑，
+    /// 所以兩個範圍的位置都算進去。
+    pub(super) fn path_sample(&self) -> Option<PathSample> {
+        self.backdrop?;
+        if self.mode != Mode::Install {
+            return None;
+        }
+        let other = self.s.scope.as_ref().and_then(|s| s.other.as_ref());
+        let areas = std::iter::once(&self.s.install_path)
+            .chain(other.map(|o| &o.install_path))
+            .map(|p| self.path_area(p))
+            .collect();
+        Some(PathSample {
+            areas,
+            text: self.theme().sub,
+            plate: if self.is_dark() {
+                PLATE_DARK
+            } else {
+                PLATE_LIGHT
+            },
+        })
+    }
+
+    /// 拖曳頁的所有底色。`shield` 是盾牌圖示畫不畫得出來，`path_alpha` 是路徑底色的
+    /// 不透明度，`a` 是整頁的不透明度。沒有背景圖時是空的。
+    fn drag_plates(&self, shield: bool, path_alpha: f32, d: &Drag, a: f32) -> Vec<Plate> {
         if self.backdrop.is_none() {
             return Vec::new();
         }
@@ -2778,6 +2851,7 @@ impl App {
         let mut plates = Vec::new();
         // `cx` 置中、文字寬 `tw` 的欄位底色，`bottom` 是最後一行文字的下緣
         let column = |cx: f32, tw: f32, bottom: f32| Plate {
+            opacity: PLATE_LIGHT.a,
             rect: rect(
                 cx - tw / 2.0 - 10.0,
                 ly - 5.0,
@@ -2819,26 +2893,13 @@ impl App {
             let s = self.tr(texts::WAITING_ELEVATION);
             tw = tw.max(self.line_width(s, &self.fonts.sub, 300.0));
             bottom = ly + 36.0;
-        } else if install {
-            // 路徑淡入時，底色跟著顯示的程度連續變大
-            let k = d.path.x.clamp(0.0, 1.0);
-            if k > 0.0 {
-                let max = 2.0 * 150.0_f32.min(w - 16.0 - target.0);
-                let path = self.line_width(&self.s.install_path, &self.fonts.sub, max);
-                let py = if labels.is_some() {
-                    ly + 40.0
-                } else {
-                    ly + 22.0
-                };
-                tw += (path - tw).max(0.0) * k;
-                bottom += (py + 14.0 - bottom).max(0.0) * k;
-            }
         }
         plates.push(column(target.0, tw, bottom));
 
         // 箭頭
         let ax = (home.0 + target.0) / 2.0;
         plates.push(Plate {
+            opacity: PLATE_LIGHT.a,
             rect: rect(ax - 18.0, home.1 - 18.0, ax + 18.0, home.1 + 18.0),
             radius: 18.0,
             alpha: a,
@@ -2851,6 +2912,7 @@ impl App {
                 .line_width(self.progress_text(), &self.fonts.sub, PROGRESS_W)
                 .max(PROGRESS_W);
             plates.push(Plate {
+                opacity: PLATE_LIGHT.a,
                 rect: rect(
                     w / 2.0 - tw / 2.0 - 16.0,
                     y - 6.0,
@@ -2887,6 +2949,7 @@ impl App {
                 radius = 10.0;
             }
             plates.push(Plate {
+                opacity: PLATE_LIGHT.a,
                 rect: r,
                 radius,
                 alpha,
@@ -2894,6 +2957,7 @@ impl App {
         } else {
             if let Some(half) = warning {
                 plates.push(Plate {
+                    opacity: PLATE_LIGHT.a,
                     rect: rect(w / 2.0 - half, 336.0 + dy, w / 2.0 + half, 358.0 + dy),
                     radius: 10.0,
                     alpha: self.warning_alpha(d, a),
@@ -2902,11 +2966,22 @@ impl App {
             if !install && self.denied {
                 let half = denied_w() / 2.0 + 10.0;
                 plates.push(Plate {
+                    opacity: PLATE_LIGHT.a,
                     rect: rect(w / 2.0 - half, 337.0 + dy, w / 2.0 + half, 357.0 + dy),
                     radius: 8.0,
                     alpha,
                 });
             }
+        }
+
+        // 路徑的底色：大小固定，和文字用相同的值淡入淡出
+        if install && !self.waiting {
+            plates.push(Plate {
+                opacity: path_alpha,
+                rect: self.path_area(&self.s.install_path),
+                radius: 7.0,
+                alpha: self.path_alpha(d, a),
+            });
         }
 
         plates
@@ -2935,6 +3010,7 @@ impl App {
             end = end.min(h_win - 4.0);
         }
         Plate {
+            opacity: PLATE_LIGHT.a,
             rect: rect(w_win / 2.0 - half, l.top - 24.0, w_win / 2.0 + half, end),
             radius: 20.0,
             alpha: a,
@@ -3139,7 +3215,7 @@ impl App {
             ..
         } = self.layout;
         // 底色畫在圖示、文字的下面
-        for p in self.drag_plates(g.shield.is_some(), d, a) {
+        for p in self.drag_plates(g.shield.is_some(), g.path_alpha, d, a) {
             self.draw_plate(g, &p);
         }
         // 目的地
@@ -3211,7 +3287,7 @@ impl App {
         }
         // 路徑平常收起來（畫面保持乾淨），滑到資料夾上或拖曳中才出現。
         // 範圍是整台電腦時，放進資料夾後改顯示正在等待權限，這時不畫路徑。
-        let pa = d.path.x.clamp(0.0, 1.0) * a;
+        let pa = self.path_alpha(d, a);
         if self.waiting {
             self.text(
                 g,
@@ -3222,21 +3298,19 @@ impl App {
                 a,
             );
         } else if install && pa > 0.002 {
-            // 置中在資料夾下面，但不能貼到視窗右緣（圖示拉開到 450 之後，±150 會頂到 600）
-            let half = 150.0_f32.min(w - 16.0 - target.0);
-            let py = if labels.is_some() {
-                ly + 40.0
+            // 置中在資料夾下面，但不能貼到視窗右緣（圖示拉開到 450 之後，±150 會頂到 600）。
+            // 有背景圖時用比較小的字，位置略低
+            let (font, r) = if self.backdrop.is_some() {
+                (&self.fonts.path, self.path_rect())
             } else {
-                ly + 22.0
+                let half = 150.0_f32.min(w - 16.0 - target.0);
+                let py = ly + self.path_offset();
+                (
+                    &self.fonts.sub,
+                    rect(target.0 - half, py, target.0 + half, py + 16.0),
+                )
             };
-            self.text(
-                g,
-                &self.s.install_path,
-                &self.fonts.sub,
-                rect(target.0 - half, py, target.0 + half, py + 16.0),
-                t.sub,
-                pa,
-            );
+            self.text(g, &self.s.install_path, font, r, t.sub, pa);
         }
         // 降版警告：進度條往下移之後和它在同一個位置，所以在進度條明顯出現之前就淡出完畢
         if let Some(warning) = self.downgrade_warning() {
@@ -6759,6 +6833,7 @@ mod background_tests {
 
     fn icon_rect((x, y): (f32, f32)) -> Plate {
         Plate {
+            opacity: PLATE_LIGHT.a,
             rect: rect(x - 64.0, y - 64.0, x + 64.0, y + 64.0),
             radius: 0.0,
             alpha: 1.0,
@@ -6818,7 +6893,7 @@ mod background_tests {
             panic!("{context}：應該是拖曳頁");
         };
         let mut plates: Vec<Plate> = a
-            .drag_plates(true, d, 1.0)
+            .drag_plates(true, 0.6, d, 1.0)
             .into_iter()
             .filter(|p| p.alpha > 0.002)
             .collect();
@@ -7083,8 +7158,8 @@ mod background_tests {
                     panic!("應該是拖曳頁");
                 };
                 // 左欄、右欄、箭頭、進度，最後一塊是共用的底色
-                let plates = a.drag_plates(true, d, 1.0);
-                assert_eq!(plates.len(), 5, "{aspect:?}");
+                let plates = a.drag_plates(true, 0.6, d, 1.0);
+                assert_eq!(plates.len(), 6, "{aspect:?}");
                 let r = plates[4].rect;
                 assert_eq!(r.top, 335.0 + a.layout.dy);
                 assert_eq!(r.bottom, a.layout.opt_y + if denied { 36.0 } else { 14.0 });
@@ -7117,7 +7192,7 @@ mod background_tests {
                         panic!("應該是拖曳頁");
                     };
                     let plates: Vec<Plate> = a
-                        .drag_plates(true, d, 1.0)
+                        .drag_plates(true, 0.6, d, 1.0)
                         .into_iter()
                         .filter(|p| p.alpha > 0.002)
                         .collect();
@@ -7189,7 +7264,7 @@ mod background_tests {
             let Page::Drag(d) = &a.page else {
                 panic!("應該是拖曳頁");
             };
-            assert!(a.drag_plates(true, d, 1.0).is_empty());
+            assert!(a.drag_plates(true, 0.6, d, 1.0).is_empty());
             assert!(a.close_plate().is_none());
             assert_eq!(a.theme().sub, LIGHT.sub);
             assert_eq!(a.theme().tertiary, LIGHT.tertiary);
@@ -7213,30 +7288,89 @@ mod background_tests {
     }
 
     #[test]
-    fn 路徑淡入時底色連續變大() {
-        let mut a = make(screen(Lang::ZhTw, Aspect::Standard, "Haze"), Some(1.0));
-        let mut last: Option<D2D_RECT_F> = None;
-        for step in 0..=100 {
-            let Page::Drag(d) = &mut a.page else {
-                panic!("應該是拖曳頁");
-            };
-            d.path.x = step as f32 / 100.0;
-            let Page::Drag(d) = &a.page else {
-                panic!("應該是拖曳頁");
-            };
-            // 第二塊是右欄
-            let r = a.drag_plates(true, d, 1.0)[1].rect;
-            if let Some(last) = last {
-                assert!(
-                    r.right >= last.right && r.right - last.right < 3.0,
-                    "{step}"
-                );
-                assert!(
-                    r.bottom >= last.bottom && r.bottom - last.bottom < 1.0,
-                    "{step}"
-                );
+    fn 路徑和名稱的底色大小固定_彼此不重疊() {
+        let long_path = format!(r"C:\Users\x\AppData\Local\Programs\{LONG_NAME}");
+        for aspect in Aspect::ALL {
+            for lang in LANGS {
+                for versions in [false, true] {
+                    for (scoped, denied) in [(false, false), (true, false), (true, true)] {
+                        let mut s = screen(lang, aspect, "Haze");
+                        s.install_path = long_path.clone();
+                        if versions {
+                            s.kind = InstallKind::Downgrade {
+                                from: "0.2.0".into(),
+                            };
+                        }
+                        s.scope = scoped.then_some(ScopeOption {
+                            machine: false,
+                            enabled: true,
+                            other: None,
+                        });
+                        let context = format!("{lang:?} {aspect:?} {versions} {scoped} {denied}");
+                        let mut a = make(s, Some(1.0));
+                        if denied {
+                            a.shot_denied();
+                        }
+                        let mut fixed: Option<(D2D_RECT_F, D2D_RECT_F)> = None;
+                        // 路徑淡入的每一格
+                        for step in 0..=20 {
+                            let Page::Drag(d) = &mut a.page else {
+                                panic!("應該是拖曳頁");
+                            };
+                            d.path.x = step as f32 / 20.0;
+                            let Page::Drag(d) = &a.page else {
+                                panic!("應該是拖曳頁");
+                            };
+                            let plates = a.drag_plates(true, 0.6, d, 1.0);
+                            let (name, path) = (plates[1], plates[plates.len() - 1]);
+                            assert_eq!(path.alpha, d.path.x, "{context}");
+                            assert_eq!(path.radius, 7.0, "{context}");
+                            let now = (name.rect, path.rect);
+                            assert_eq!(*fixed.get_or_insert(now), now, "{context}");
+                            let gap = path.rect.top - name.rect.bottom;
+                            assert!(gap >= if versions { 2.0 } else { 3.0 }, "{context} {gap}");
+                            // 文字在底色內
+                            let text = a.path_rect();
+                            let tw = a.line_width(
+                                &a.s.install_path,
+                                &a.fonts.path,
+                                text.right - text.left,
+                            );
+                            let cx = a.layout.target.0;
+                            assert!(path.rect.left <= cx - tw / 2.0, "{context}");
+                            assert!(path.rect.right >= cx + tw / 2.0, "{context}");
+                            assert!(path.rect.top <= text.top + 1.0, "{context}");
+                            assert!(path.rect.bottom >= text.top + 13.0, "{context}");
+                            let shown: Vec<Plate> =
+                                plates.into_iter().filter(|p| p.alpha > 0.002).collect();
+                            for p in &shown {
+                                assert_inside(&a, &p.rect, &context);
+                            }
+                            assert_apart(&shown, &context);
+                        }
+                        // 從拖到資料夾上放開，到進度出現的每一格
+                        let (home, target) = (a.layout.home, a.layout.target);
+                        a.mouse_down(home.0, home.1);
+                        a.mouse_move(target.0, target.1);
+                        for _ in 0..60 {
+                            a.advance(1.0 / 120.0);
+                        }
+                        a.mouse_up(target.0, target.1, false);
+                        for frame in 0..180 {
+                            a.advance(1.0 / 120.0);
+                            let Page::Drag(d) = &a.page else {
+                                panic!("應該是拖曳頁");
+                            };
+                            let shown: Vec<Plate> = a
+                                .drag_plates(true, 0.6, d, 1.0)
+                                .into_iter()
+                                .filter(|p| p.alpha > 0.002)
+                                .collect();
+                            assert_apart(&shown, &format!("{context} 第 {frame} 格"));
+                        }
+                    }
+                }
             }
-            last = Some(r);
         }
     }
 

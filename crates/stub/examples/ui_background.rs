@@ -100,7 +100,7 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("讀不到圖片 {}：{e}", path.display()))
 }
 
-/// 對每一種比例、每一張圖片拍九個畫面。
+/// 對每一種比例、每一張圖片拍十個畫面。
 fn shots(lang: Lang, out: &Path, images: &Path) -> Result<usize, String> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(images)
         .map_err(|e| format!("讀不到圖片資料夾：{e}"))?
@@ -177,7 +177,7 @@ fn shots(lang: Lang, out: &Path, images: &Path) -> Result<usize, String> {
                 left_behind: true,
                 desktop_shortcut: true,
             };
-            let scenes: [(&str, &Screen, Scene); 9] = [
+            let scenes: [(&str, &Screen, Scene); 10] = [
                 ("1-initial", &install, Scene::Initial),
                 ("2-dragging", &install, Scene::Dragging),
                 ("3-working", &install, Scene::Working),
@@ -190,6 +190,7 @@ fn shots(lang: Lang, out: &Path, images: &Path) -> Result<usize, String> {
                 ("6-list", &upgrade, Scene::Result(long)),
                 ("7-upgrade", &upgrade, Scene::Initial),
                 ("8-downgrade", &downgrade, Scene::Initial),
+                ("10-downgrade-dragging", &downgrade, Scene::Dragging),
                 ("9-denied", &denied, Scene::Denied),
             ];
             let (w, h) = aspect.size();

@@ -146,15 +146,13 @@ pub fn cover_rect(sw: u32, sh: u32, dw: u32, dh: u32) -> (u32, u32, u32, u32) {
     ((sw - w) / 2, (sh - h) / 2, w, h)
 }
 
-/// 把背景圖裁切並縮放成剛好 `dw`×`dh` 像素（高品質縮放），變成這個畫布用的圖。
-pub fn cover(
+/// 把背景圖置中裁切並縮放成 `dw`×`dh` 像素（高品質縮放）的影像來源。
+fn scaled(
     wic: &IWICImagingFactory,
-    rt: &ID2D1RenderTarget,
     src: &IWICBitmap,
     dw: u32,
     dh: u32,
-    dpi: f32,
-) -> Result<ID2D1Bitmap> {
+) -> Result<IWICBitmapScaler> {
     // SAFETY: 一般 COM 呼叫。裁切範圍一定在來源圖片之內
     unsafe {
         let (mut sw, mut sh) = (0u32, 0u32);
@@ -172,6 +170,42 @@ pub fn cover(
         )?;
         let scaler = wic.CreateBitmapScaler()?;
         scaler.Initialize(&clip, dw, dh, WICBitmapInterpolationModeHighQualityCubic)?;
+        Ok(scaler)
+    }
+}
+
+/// [`cover`] 畫出來的圖裡 `(x, y, 寬, 高)` 這一塊的像素，32bpp BGRA。範圍要在 `dw`×`dh` 之內。
+pub fn cover_pixels(
+    wic: &IWICImagingFactory,
+    src: &IWICBitmap,
+    dw: u32,
+    dh: u32,
+    (x, y, w, h): (u32, u32, u32, u32),
+) -> Result<Vec<u8>> {
+    let mut pixels = vec![0u8; w as usize * h as usize * 4];
+    let area = WICRect {
+        X: x as i32,
+        Y: y as i32,
+        Width: w as i32,
+        Height: h as i32,
+    };
+    // SAFETY: 緩衝區的大小是 `w * 4 * h`，和傳給 CopyPixels 的範圍一致
+    unsafe { scaled(wic, src, dw, dh)?.CopyPixels(&area, w * 4, &mut pixels)? };
+    Ok(pixels)
+}
+
+/// 把背景圖裁切並縮放成剛好 `dw`×`dh` 像素（高品質縮放），變成這個畫布用的圖。
+pub fn cover(
+    wic: &IWICImagingFactory,
+    rt: &ID2D1RenderTarget,
+    src: &IWICBitmap,
+    dw: u32,
+    dh: u32,
+    dpi: f32,
+) -> Result<ID2D1Bitmap> {
+    let scaler = scaled(wic, src, dw, dh)?;
+    // SAFETY: 一般 COM 呼叫
+    unsafe {
         let props = D2D1_BITMAP_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
