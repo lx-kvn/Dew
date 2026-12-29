@@ -58,8 +58,11 @@ pub struct Theme {
     pub box_border: D2D1_COLOR_F,
 }
 
+/// 淺色主題的視窗背景色（`0xRRGGBB`）。背景圖透明的部分也墊這個顏色。
+pub const LIGHT_BG: u32 = 0xf5f5f7;
+
 pub const LIGHT: Theme = Theme {
-    bg: hex(0xf5f5f7, 1.0),
+    bg: hex(LIGHT_BG, 1.0),
     text: hex(0x1d1d1f, 1.0),
     sub: hex(0x6e6e73, 1.0),
     tertiary: hex(0x86868b, 1.0),
@@ -106,6 +109,75 @@ pub const DARK: Theme = Theme {
     box_border: hex(0x3a3a3c, 1.0),
 };
 
+// ---------- 有背景圖時（ADR-0023） ----------
+
+/// 圖片的平均相對亮度低於這個值時使用深色主題。
+pub const PHOTO_DARK_BELOW: f32 = 0.18;
+
+/// 文字後方的半透明底色。
+pub const PLATE_LIGHT: D2D1_COLOR_F = hex(0xffffff, 0.78);
+pub const PLATE_DARK: D2D1_COLOR_F = hex(0x141418, 0.78);
+
+/// 有背景圖時的淺色主題。文字和圖示的顏色在「純黑的圖片加上 [`PLATE_LIGHT`]」上
+/// 仍然看得清楚。
+pub const PHOTO_LIGHT: Theme = Theme {
+    sub: hex(0x48484d, 1.0),
+    tertiary: hex(0x636368, 1.0),
+    accent_text: hex(0x004c99, 1.0),
+    success_text: hex(0x125423, 1.0),
+    warning_text: hex(0x6e4500, 1.0),
+    danger_text: hex(0xa30010, 1.0),
+    progress: hex(0x0060c0, 1.0),
+    track: hex(0x000000, 0.14),
+    ..LIGHT
+};
+
+/// 有背景圖時的深色主題。文字和圖示的顏色在「純白的圖片加上 [`PLATE_DARK`]」上
+/// 仍然看得清楚。
+pub const PHOTO_DARK: Theme = Theme {
+    sub: hex(0xc7c7cc, 1.0),
+    tertiary: hex(0xaeaeb2, 1.0),
+    accent_text: hex(0x9ccdff, 1.0),
+    success_text: hex(0x7ee89a, 1.0),
+    warning_text: hex(0xffb340, 1.0),
+    danger_text: hex(0xffb0ab, 1.0),
+    progress: hex(0x5cb0ff, 1.0),
+    track: hex(0xffffff, 0.20),
+    ..DARK
+};
+
+/// sRGB 的一個通道（0 到 1）轉成線性。
+pub fn linear(channel: f32) -> f32 {
+    if channel <= 0.04045 {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// WCAG 2.1 的相對亮度。不考慮透明度。
+pub fn luminance(c: D2D1_COLOR_F) -> f32 {
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
+/// WCAG 2.1 的對比值，結果介於 1 和 21 之間。
+pub fn contrast(a: D2D1_COLOR_F, b: D2D1_COLOR_F) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// 半透明的 `top` 疊在不透明的 `bottom` 上得到的顏色。Direct2D 在 sRGB 的數值上混合。
+pub fn over(top: D2D1_COLOR_F, bottom: D2D1_COLOR_F) -> D2D1_COLOR_F {
+    let mix = |t: f32, b: f32| t * top.a + b * (1.0 - top.a);
+    D2D1_COLOR_F {
+        r: mix(top.r, bottom.r),
+        g: mix(top.g, bottom.g),
+        b: mix(top.b, bottom.b),
+        a: 1.0,
+    }
+}
+
 pub const fn hex(hex: u32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: ((hex >> 16) & 0xff) as f32 / 255.0,
@@ -118,25 +190,6 @@ pub const fn hex(hex: u32, a: f32) -> D2D1_COLOR_F {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// WCAG 2.1 的相對亮度。
-    fn luminance(c: D2D1_COLOR_F) -> f32 {
-        let channel = |x: f32| {
-            if x <= 0.04045 {
-                x / 12.92
-            } else {
-                ((x + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
-    }
-
-    /// WCAG 2.1 的對比值，結果介於 1 和 21 之間。
-    fn contrast(a: D2D1_COLOR_F, b: D2D1_COLOR_F) -> f32 {
-        let (la, lb) = (luminance(a), luminance(b));
-        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
-        (hi + 0.05) / (lo + 0.05)
-    }
 
     const THEMES: [(&str, Theme); 2] = [("LIGHT", LIGHT), ("DARK", DARK)];
 
@@ -216,6 +269,39 @@ mod tests {
         for (name, t) in THEMES {
             let value = contrast(t.progress, t.track);
             assert!(value >= 3.0, "{name} 的 progress 對 track 是 {value}");
+        }
+    }
+
+    #[test]
+    fn 有背景圖時_最差背景上的對比() {
+        let black = hex(0x000000, 1.0);
+        let white = hex(0xffffff, 1.0);
+        for (name, t, plate, worst) in [
+            ("淺色", PHOTO_LIGHT, PLATE_LIGHT, black),
+            ("深色", PHOTO_DARK, PLATE_DARK, white),
+        ] {
+            let bg = over(plate, worst);
+            for (field, c) in [
+                ("text", t.text),
+                ("sub", t.sub),
+                ("accent_text", t.accent_text),
+                ("success_text", t.success_text),
+                ("warning_text", t.warning_text),
+                ("danger_text", t.danger_text),
+            ] {
+                let value = contrast(c, bg);
+                assert!(value >= 4.5, "{name} 的 {field} 是 {value}");
+            }
+            // 箭頭、關閉按鈕和進度條的填色
+            for (field, c) in [("tertiary", t.tertiary), ("progress", t.progress)] {
+                let value = contrast(c, bg);
+                assert!(value >= 3.0, "{name} 的 {field} 是 {value}");
+            }
+            // 清單框是不透明的，文字對它的對比也要足夠
+            for (field, c) in [("text", t.text), ("sub", t.sub)] {
+                let value = contrast(c, t.box_bg);
+                assert!(value >= 4.5, "{name} 的 {field} 對 box_bg 是 {value}");
+            }
         }
     }
 }

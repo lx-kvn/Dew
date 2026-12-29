@@ -1,5 +1,6 @@
 //! 畫面：拖曳頁（安裝／解除安裝）和結果頁（完成、失敗、擋下來、留下的檔案）。
 //! 版面照舊專案（600×420、圖示 90、三欄），所有座標都是邏輯單位（DIP）。
+//! 視窗有四種比例，隨大小改變的位置都由 [`Layout`] 提供（ADR-0023）。
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -11,7 +12,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use super::gfx::*;
 use super::texts;
-use super::{Blocked, Cause, InstallKind, Mode, Outcome, Recycled, Screen};
+use super::{Aspect, Blocked, Cause, InstallKind, Mode, Outcome, Recycled, Screen};
 use crate::busy::{BusyApp, BusyKind};
 use crate::item::Item;
 use ui::color::*;
@@ -21,13 +22,7 @@ use ui::shadow::*;
 use ui::spring::Spring;
 use ui::text::measure;
 
-pub const W: f32 = 600.0;
-pub const H: f32 = 420.0;
 pub const ICON: f32 = 128.0;
-const HOME: (f32, f32) = (150.0, 196.0);
-const TARGET: (f32, f32) = (450.0, 196.0);
-/// 關閉放右上角：Windows 的使用者習慣在那裡找關閉（熟悉感優先於照搬 macOS）
-const CLOSE: (f32, f32) = (W - 28.0, 28.0);
 /// 只有最上面這一條可以拖動視窗，像標題列（2026-12-14 使用者要求；原本空白處都能拖）。
 /// 高度跟關閉鈕對稱：關閉鈕中心離上緣 28，這條就是 56
 const DRAG_BAR: f32 = 56.0;
@@ -67,18 +62,79 @@ const FADE_IN_START: f32 = 0.25;
 const GRACE_SECS: f32 = 4.0;
 /// 倒數結束時進度條到 25%，真正的進度接在 25%～100%。
 const GRACE_BAR: f32 = 0.25;
-/// 「復原」按鈕的位置：進度條（y 328～332）下方
-const UNDO_TOP: f32 = 352.0;
 /// 「正在結束」的畫面最少顯示的時間，避免結果很快回來時畫面閃爍。
 const ENDING_MIN: Duration = Duration::from_millis(500);
-/// 拖曳頁下方範圍勾選框那一列的垂直中心
-const OPT_Y: f32 = 366.0;
 /// 完成頁最多有三個按鈕，另外兩個加間距約 270，視窗寬 600、左右各留 32 後剩 536，所以主要按鈕最多約 240。
 const OPEN_BTN_MAX_W: f32 = 240.0;
-/// 標題、進度文字和「安裝到」按鈕文字的寬度上限。名稱放不下時只縮短名稱。
-const TITLE_W: f32 = W - 80.0;
+/// 進度文字和「安裝到」按鈕文字的寬度上限。名稱放不下時只縮短名稱。
 const PROGRESS_W: f32 = 320.0;
 const INSTALL_TO_W: f32 = 300.0;
+
+/// 隨視窗比例改變的位置。圖示下方的內容和圖示保持固定的垂直距離。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layout {
+    pub w: f32,
+    pub h: f32,
+    /// App 圖示原位的中心
+    pub home: (f32, f32),
+    /// 目的地圖示的中心
+    pub target: (f32, f32),
+    /// 關閉鈕的中心。放右上角：Windows 的使用者習慣在那裡找關閉（熟悉感優先於照搬 macOS）
+    pub close: (f32, f32),
+    /// 圖示下方的內容要往下移多少（相對於 10:7）
+    pub dy: f32,
+    /// 結果頁標題的寬度上限。名稱放不下時只縮短名稱。
+    pub title_w: f32,
+    /// 「復原」按鈕的上緣：進度條下方
+    pub undo_top: f32,
+    /// 拖曳頁下方範圍勾選框那一列的垂直中心
+    pub opt_y: f32,
+    /// 完成頁「開啟「名稱」」按鈕的寬度上限
+    pub open_max: f32,
+    /// 清單框最多顯示的行數
+    pub box_lines: f32,
+}
+
+impl Layout {
+    pub fn new(aspect: Aspect) -> Self {
+        let (w, h) = aspect.size();
+        let (w, h) = (w as f32, h as f32);
+        let (dx, y) = match aspect {
+            Aspect::Standard => (150.0, 196.0),
+            Aspect::Wide => (180.0, 189.0),
+            Aspect::Classic => (150.0, 210.0),
+            Aspect::Square => (135.0, 252.0),
+        };
+        let dy = y - 196.0;
+        Self {
+            w,
+            h,
+            home: (w / 2.0 - dx, y),
+            target: (w / 2.0 + dx, y),
+            close: (w - 28.0, 28.0),
+            dy,
+            title_w: w - 80.0,
+            undo_top: 352.0 + dy,
+            opt_y: 366.0 + dy,
+            // 視窗比 600 窄時，三個按鈕要放得下
+            open_max: (w - 360.0).min(OPEN_BTN_MAX_W),
+            // 視窗比較矮時清單少顯示幾行
+            box_lines: if h < 420.0 {
+                BOX_MAX_LINES - 1.0
+            } else {
+                BOX_MAX_LINES
+            },
+        }
+    }
+}
+
+/// 文字後方的一塊半透明底色。圓形的 `radius` 是邊長的一半。
+#[derive(Clone, Copy, Debug)]
+struct Plate {
+    rect: D2D_RECT_F,
+    radius: f32,
+    alpha: f32,
+}
 
 /// 名稱放不下時保留哪一部分。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -191,15 +247,15 @@ impl Drag {
         }
     }
 
-    fn pos(&self) -> (f32, f32) {
-        (HOME.0 + self.x.x, HOME.1 + self.y.x)
+    fn pos(&self, l: &Layout) -> (f32, f32) {
+        (l.home.0 + self.x.x, l.home.1 + self.y.x)
     }
 
-    fn icon_alpha(&self) -> f32 {
+    fn icon_alpha(&self, l: &Layout) -> f32 {
         let base = match self.phase {
             Phase::Absorbing => {
-                let (px, py) = self.pos();
-                let d = ((TARGET.0 - px).powi(2) + (TARGET.1 - py).powi(2)).sqrt();
+                let (px, py) = self.pos(l);
+                let d = ((l.target.0 - px).powi(2) + (l.target.1 - py).powi(2)).sqrt();
                 let t = (d / self.absorb_d0).clamp(0.0, 1.0);
                 t * t * (3.0 - 2.0 * t)
             }
@@ -274,6 +330,8 @@ pub struct Info {
     lines: Vec<String>,
     buttons: Vec<Btn>,
     box_h: Spring,
+    /// 清單框最多顯示的行數
+    box_lines: f32,
     scroll: Spring,
     /// 結果符號（打勾、叉叉…）的大小：做完時從小彈出來，稍微過頭再回到原大小
     pop: Spring,
@@ -310,14 +368,20 @@ impl Info {
             lines,
             buttons,
             box_h: Spring::new(0.0, 0.3, 1.0),
+            box_lines: BOX_MAX_LINES,
             scroll: Spring::new(0.0, 0.2, 1.0),
             pop: Spring::new(1.0, POP_RESPONSE, POP_DAMPING),
             desktop: None,
             recycling: false,
         };
-        i.box_h.target = i.box_target();
-        i.box_h.settle();
+        i.fit_box();
         i
+    }
+
+    /// 清單框的高度直接設成目標值。
+    fn fit_box(&mut self) {
+        self.box_h.target = self.box_target();
+        self.box_h.settle();
     }
 
     fn content_h(&self) -> f32 {
@@ -328,7 +392,8 @@ impl Info {
         if self.lines.is_empty() {
             0.0
         } else {
-            self.content_h().min(BOX_MAX_LINES * LINE_H + BOX_PAD * 2.0)
+            self.content_h()
+                .min(self.box_lines * LINE_H + BOX_PAD * 2.0)
         }
     }
 
@@ -503,8 +568,13 @@ pub struct App {
     pub dpi: f32,
     pub dw: IDWriteFactory,
     pub fonts: Fonts,
+    /// 系統是不是深色模式。畫面實際使用的主題看 [`App::is_dark`]。
     pub dark: bool,
     pub reduced: bool,
+    /// 隨視窗比例改變的位置
+    pub layout: Layout,
+    /// 正在畫背景圖時是 `Some`，值是這張圖片要不要用深色主題。
+    backdrop: Option<bool>,
     pub page: Page,
     prev: Option<Page>,
     fade: Spring,
@@ -567,6 +637,8 @@ impl App {
             fonts,
             dark,
             reduced,
+            layout: Layout::new(s.aspect),
+            backdrop: None,
             page: Page::Drag(Drag::new(mode)),
             prev: None,
             fade: Spring::new(1.0, FADE_RESPONSE, 1.0),
@@ -606,7 +678,22 @@ impl App {
     }
 
     pub fn theme(&self) -> Theme {
-        if self.dark { DARK } else { LIGHT }
+        match self.backdrop {
+            Some(true) => PHOTO_DARK,
+            Some(false) => PHOTO_LIGHT,
+            None if self.dark => DARK,
+            None => LIGHT,
+        }
+    }
+
+    /// 畫面是不是深色主題。有背景圖時由圖片決定。
+    pub fn is_dark(&self) -> bool {
+        self.backdrop.unwrap_or(self.dark)
+    }
+
+    /// 設定背景圖的平均相對亮度。`None` 代表不畫背景圖（沒有圖片、解不開、高對比）。
+    pub fn set_backdrop(&mut self, luminance: Option<f32>) {
+        self.backdrop = luminance.map(|l| l < PHOTO_DARK_BELOW);
     }
 
     /// 目前語言的文字。
@@ -696,9 +783,32 @@ impl App {
         Some(bounds)
     }
 
+    /// 版面是否要留給底色。看有沒有設定背景圖，不看 `backdrop`：有些結果頁在
+    /// [`App::set_backdrop`] 之前就建立了。畫不畫底色和顏色仍然由 `backdrop` 決定。
+    fn has_background(&self) -> bool {
+        self.s.background.is_some()
+    }
+
+    /// 結果頁的內容寬度上限。有背景圖時，內容連同底色左右各 24 的留白不可以碰到關閉鈕
+    /// 後方的圓形，所以左右各讓出 66。
+    fn content_max_w(&self) -> f32 {
+        if self.has_background() {
+            self.layout.w - 132.0
+        } else {
+            self.layout.title_w
+        }
+    }
+
     /// 結果頁的標題。放不下時保留名稱的開頭。
     fn title(&self, t: Text, args: &[(&str, &str)], key: &str) -> String {
-        self.trf_fit(t, args, key, Keep::Start, &self.fonts.title, TITLE_W)
+        self.trf_fit(
+            t,
+            args,
+            key,
+            Keep::Start,
+            &self.fonts.title,
+            self.content_max_w(),
+        )
     }
 
     /// 含程式名稱的進度文字。放不下時保留名稱的開頭。
@@ -810,6 +920,13 @@ impl App {
             None => self.balanced_width(&msg),
         };
         let mut info = Info::new(glyph, title, msg, lines, buttons);
+        // 有背景圖時，內容上方還要留給底色，比較矮的視窗讓清單少顯示一行
+        info.box_lines = if self.has_background() && self.layout.h < 500.0 {
+            self.layout.box_lines - 1.0
+        } else {
+            self.layout.box_lines
+        };
+        info.fit_box();
         info.msg_w = msg_w;
         if let Some(broken) = broken {
             info.msg_draw = broken;
@@ -836,11 +953,28 @@ impl App {
         }
     }
 
+    /// 按鈕的寬度。
+    fn button_width(&self, label: &str) -> f32 {
+        (measure(&self.dw, label, &self.fonts.button, 300.0).0 + 48.0)
+            .max(88.0)
+            .round()
+    }
+
     /// 完成頁主要按鈕的文字。程式名稱放得下時寫「開啟「名稱」」，否則寫「開啟應用程式」。
-    fn open_label(&self) -> String {
+    /// `others` 是同一列的其他按鈕。
+    fn open_label(&self, others: &[Btn]) -> String {
         let label = self.trf(texts::OPEN_NAMED, &[("n", &self.s.name)]);
         let w = measure(&self.dw, &label, &self.fonts.button, 300.0).0 + 48.0;
-        if w <= OPEN_BTN_MAX_W {
+        let mut max = self.layout.open_max;
+        if self.has_background() {
+            // 整列按鈕也要在內容寬度之內
+            let used: f32 = others
+                .iter()
+                .map(|b| self.button_width(&b.label) + 12.0)
+                .sum();
+            max = max.min(self.content_max_w() - used);
+        }
+        if w <= max {
             label
         } else {
             self.tr(texts::OPEN_APP).to_string()
@@ -903,7 +1037,8 @@ impl App {
                     ));
                 }
                 buttons.push(btn(self.tr(texts::CLOSE), Act::Done, false));
-                buttons.push(btn(&self.open_label(), Act::OpenApp, true));
+                let open = self.open_label(&buttons);
+                buttons.push(btn(&open, Act::OpenApp, true));
                 let mut info = self.info(Glyph::Check, title, msg, self.item_lines(kept), buttons);
                 info.desktop = desktop_shortcut.then_some(DesktopCheck {
                     on: true,
@@ -1377,11 +1512,12 @@ impl App {
 
     /// 進度文字的上緣。有版本文字時往下移，避免進度文字和版本文字太接近。
     fn progress_y(&self) -> f32 {
-        if self.version_labels().is_some() {
+        let y = if self.version_labels().is_some() {
             322.0
         } else {
             306.0
-        }
+        };
+        y + self.layout.dy
     }
 
     /// 降版警告。不是降版時是 `None`。
@@ -1393,6 +1529,42 @@ impl App {
             )),
             _ => None,
         }
+    }
+
+    /// 降版警告在進度條明顯出現之前淡出完畢，這個值從 1 降到 0。
+    fn warning_factor(d: &Drag) -> f32 {
+        (1.0 - 2.0 * d.bar_vis.x.clamp(0.0, 1.0)).max(0.0)
+    }
+
+    /// 降版警告的不透明度。有背景圖時和勾選框用同一個值。
+    fn warning_alpha(&self, d: &Drag, a: f32) -> f32 {
+        match self.backdrop {
+            Some(_) => self.group_alpha(d, a),
+            None => a * Self::warning_factor(d),
+        }
+    }
+
+    /// 勾選框一列和拒絕說明的不透明度。有背景圖時，降版警告也和它們一起淡出，三者
+    /// 共用的底色和文字就一直是同一個值，而且在進度出現之前淡出完畢。
+    fn group_alpha(&self, d: &Drag, a: f32) -> f32 {
+        let icon = a * d.icon_alpha(&self.layout);
+        match self.backdrop {
+            Some(_) => icon * Self::warning_factor(d),
+            None => icon,
+        }
+    }
+
+    /// 進度文字、進度條和它的底色的不透明度。有背景圖時，進度條的值過了一半才開始
+    /// 出現，這時勾選框和警告的底色已經淡出完畢，兩塊半透明底色不會疊在一起。
+    fn progress_alpha(&self, d: &Drag, a: f32) -> f32 {
+        if self.waiting {
+            return 0.0;
+        }
+        let v = match self.backdrop {
+            Some(_) => 2.0 * d.bar_vis.x - 1.0,
+            None => d.bar_vis.x,
+        };
+        v.clamp(0.0, 1.0) * a
     }
 
     /// 進度文字（含取消中、解除安裝）。只讀取算好的文字，不量測。
@@ -1444,7 +1616,7 @@ impl App {
                     "existing",
                     Keep::Ends,
                     &self.fonts.title,
-                    TITLE_W,
+                    self.content_max_w(),
                 ),
                 self.trf(texts::MSG_CONFLICT, &[("n", n)]),
                 vec![],
@@ -1510,7 +1682,7 @@ impl App {
     pub fn shot_dragging(&mut self) {
         let mut d = Drag::new(self.mode);
         d.phase = Phase::Dragging;
-        d.x.x = TARGET.0 - HOME.0 - 38.0;
+        d.x.x = self.layout.target.0 - self.layout.home.0 - 38.0;
         d.y.x = 14.0;
         d.scale.x = PICKUP;
         d.tgt.x = HOVER;
@@ -1677,6 +1849,7 @@ impl App {
         self.scope_hot.run(dt, 0.002, instant);
         self.scope_down.run(dt, 0.002, instant);
 
+        let layout = self.layout;
         let mut finish: Option<Outcome> = None;
         let mut start = false;
         let mut ask = false;
@@ -1735,7 +1908,7 @@ impl App {
                     Phase::Absorbing => {
                         let a = d.x.run(dt, 0.3, instant);
                         let b = d.y.run(dt, 0.3, instant);
-                        if !d.absorbed && (d.icon_alpha() < 0.35 || instant) {
+                        if !d.absorbed && (d.icon_alpha(&layout) < 0.35 || instant) {
                             // 目的地「收下」：彈一下
                             d.absorbed = true;
                             d.tgt.target = 1.0;
@@ -1918,18 +2091,20 @@ impl App {
     fn start_absorb(&mut self, v: (f32, f32)) {
         // 目前使用者的解除安裝先倒數，倒數完才開始（任務單 025）；安裝和整台電腦的解除安裝馬上開始
         let grace = self.has_grace();
+        let layout = self.layout;
+        let (home, target) = (layout.home, layout.target);
         let Page::Drag(d) = &mut self.page else {
             return;
         };
         d.phase = Phase::Absorbing;
         d.hovering = false;
-        let (px, py) = d.pos();
-        d.absorb_d0 = ((TARGET.0 - px).powi(2) + (TARGET.1 - py).powi(2))
+        let (px, py) = d.pos(&layout);
+        d.absorb_d0 = ((target.0 - px).powi(2) + (target.1 - py).powi(2))
             .sqrt()
             .max(1.0);
         for (s, t, v) in [
-            (&mut d.x, TARGET.0 - HOME.0, v.0),
-            (&mut d.y, TARGET.1 - HOME.1, v.1),
+            (&mut d.x, target.0 - home.0, v.0),
+            (&mut d.y, target.1 - home.1, v.1),
         ] {
             s.target = t;
             s.v = v;
@@ -1963,6 +2138,7 @@ impl App {
 
     /// 倒數期間按了「復原」：不開始，圖示從回收筒彈回原位，回到可以再拖的拖曳頁。
     fn undo_grace(&mut self) {
+        let layout = self.layout;
         let Page::Drag(d) = &mut self.page else {
             return;
         };
@@ -1976,8 +2152,8 @@ impl App {
         d.phase = Phase::Returning;
         d.absorbed = false;
         d.hovering = false;
-        d.x.x = TARGET.0 - HOME.0;
-        d.y.x = TARGET.1 - HOME.1;
+        d.x.x = layout.target.0 - layout.home.0;
+        d.y.x = layout.target.1 - layout.home.1;
         for s in [&mut d.x, &mut d.y] {
             s.v = 0.0;
             s.target = 0.0;
@@ -2017,8 +2193,9 @@ impl App {
         let w = (measure(&self.dw, self.tr(texts::UNDO), &self.fonts.button, 300.0).0 + 48.0)
             .max(88.0)
             .round();
-        let x = ((W - w) / 2.0).round();
-        rect(x, UNDO_TOP, x + w, UNDO_TOP + 32.0)
+        let x = ((self.layout.w - w) / 2.0).round();
+        let top = self.layout.undo_top;
+        rect(x, top, x + w, top + 32.0)
     }
 
     /// 範圍勾選框那一列（含文字）的點擊範圍。
@@ -2031,8 +2208,9 @@ impl App {
         )
         .0;
         let total = 16.0 + 8.0 + 16.0 + 6.0 + tw;
-        let l = ((W - total) / 2.0).round();
-        rect(l - 6.0, OPT_Y - 14.0, l + total + 6.0, OPT_Y + 14.0)
+        let l = ((self.layout.w - total) / 2.0).round();
+        let y = self.layout.opt_y;
+        rect(l - 6.0, y - 14.0, l + total + 6.0, y + 14.0)
     }
 
     /// 範圍勾選框現在能不能點。
@@ -2148,14 +2326,16 @@ impl App {
     // ---------- 輸入 ----------
 
     pub fn hit(&self, x: f32, y: f32) -> Hit {
+        let close = self.layout.close;
+        let target = self.layout.target;
         if self.prev.is_some() {
-            return if (x - CLOSE.0).hypot(y - CLOSE.1) < 14.0 {
+            return if (x - close.0).hypot(y - close.1) < 14.0 {
                 Hit::Close
             } else {
                 Hit::None
             };
         }
-        if (x - CLOSE.0).hypot(y - CLOSE.1) < 14.0 {
+        if (x - close.0).hypot(y - close.1) < 14.0 {
             return Hit::Close;
         }
         match &self.page {
@@ -2167,15 +2347,15 @@ impl App {
                     return Hit::Scope;
                 }
                 if matches!(d.phase, Phase::Idle | Phase::Returning | Phase::Dragging) {
-                    let (px, py) = d.pos();
+                    let (px, py) = d.pos(&self.layout);
                     let half = ICON * d.scale.x / 2.0;
                     if (x - px).abs() < half && (y - py).abs() < half {
                         return Hit::AppIcon;
                     }
                 }
                 if matches!(d.phase, Phase::Idle | Phase::Returning)
-                    && (x - TARGET.0).abs() < ICON / 2.0
-                    && (y - TARGET.1).abs() < ICON / 2.0
+                    && (x - target.0).abs() < ICON / 2.0
+                    && (y - target.1).abs() < ICON / 2.0
                 {
                     return Hit::Target;
                 }
@@ -2213,11 +2393,12 @@ impl App {
         let h = self.hit(x, y);
         self.pressed = Some(h);
         self.focus = None;
+        let layout = self.layout;
         if h == Hit::AppIcon
             && let Page::Drag(d) = &mut self.page
         {
             self.denied = false;
-            let (px, py) = d.pos();
+            let (px, py) = d.pos(&layout);
             d.phase = Phase::Dragging;
             d.grab = (x - px, y - py);
             d.samples.clear();
@@ -2241,6 +2422,8 @@ impl App {
             self.set_hover(self.hit(x, y));
             return;
         }
+        let layout = self.layout;
+        let (home, target) = (layout.home, layout.target);
         let Page::Drag(d) = &mut self.page else {
             return;
         };
@@ -2248,7 +2431,7 @@ impl App {
         let now = Instant::now();
         d.samples.push((now, raw.0, raw.1));
         d.samples.retain(|(t, _, _)| (now - *t).as_millis() < 80);
-        let dist = (TARGET.0 - raw.0).hypot(TARGET.1 - raw.1);
+        let dist = (target.0 - raw.0).hypot(target.1 - raw.1);
         let k = if dist < MAGNET_RANGE {
             MAGNET_STRENGTH * (1.0 - dist / MAGNET_RANGE)
         } else {
@@ -2257,26 +2440,26 @@ impl App {
         // 拖到視窗邊緣不是硬停，而是越拉越緊（橡皮筋）
         let disp = (
             rubber(
-                raw.0 + (TARGET.0 - raw.0) * k,
+                raw.0 + (target.0 - raw.0) * k,
                 ICON / 2.0,
-                W - ICON / 2.0,
-                W,
+                layout.w - ICON / 2.0,
+                layout.w,
             ),
             rubber(
-                raw.1 + (TARGET.1 - raw.1) * k,
+                raw.1 + (target.1 - raw.1) * k,
                 ICON / 2.0,
-                H - ICON / 2.0,
-                H,
+                layout.h - ICON / 2.0,
+                layout.h,
             ),
         );
-        d.x.x = disp.0 - HOME.0;
-        d.y.x = disp.1 - HOME.1;
+        d.x.x = disp.0 - home.0;
+        d.y.x = disp.1 - home.1;
         d.x.target = d.x.x;
         d.y.target = d.y.x;
         // 重疊就算命中（目的地往外撐 HIT_TOLERANCE）
         let half = ICON * d.scale.x / 2.0;
         let reach = ICON / 2.0 + HIT_TOLERANCE + half;
-        d.hovering = (disp.0 - TARGET.0).abs() < reach && (disp.1 - TARGET.1).abs() < reach;
+        d.hovering = (disp.0 - target.0).abs() < reach && (disp.1 - target.1).abs() < reach;
         d.tgt.target = if d.hovering { HOVER } else { 1.0 };
     }
 
@@ -2472,13 +2655,14 @@ impl App {
             h += bh + 16.0;
         }
         // 視覺重心微微偏上
-        let mut top = ((H - h) / 2.0 - 6.0).round();
+        let (w_win, h_win) = (self.layout.w, self.layout.h);
+        let mut top = ((h_win - h) / 2.0 - 6.0).round();
         // 勾選框在按鈕下方。`h` 的最後一項是按鈕，所以 `top + h` 是按鈕底部。
         // 有清單時版面比較高，間距改小。
         let below = if i.lines.is_empty() { 39.0 } else { 30.0 };
         if i.desktop.is_some() {
             // 勾選框超出下緣時整頁往上移。
-            let over = (top + h + below) - (H - 28.0);
+            let over = (top + h + below) - (h_win - 28.0);
             if over > 0.0 {
                 top -= over.ceil();
             }
@@ -2487,7 +2671,7 @@ impl App {
         let msg_y = title_y + title_h + 6.0;
         let mut y = msg_y + msg_h + 20.0;
         let box_r = if bh > 0.5 {
-            let r = rect((W - BOX_W) / 2.0, y, (W + BOX_W) / 2.0, y + bh);
+            let r = rect((w_win - BOX_W) / 2.0, y, (w_win + BOX_W) / 2.0, y + bh);
             y += bh + 16.0;
             Some(r)
         } else {
@@ -2496,15 +2680,11 @@ impl App {
         let widths: Vec<f32> = i
             .buttons
             .iter()
-            .map(|b| {
-                (measure(&self.dw, &b.label, &self.fonts.button, 300.0).0 + 48.0)
-                    .max(88.0)
-                    .round()
-            })
+            .map(|b| self.button_width(&b.label))
             .collect();
         let gap = 12.0;
         let total: f32 = widths.iter().sum::<f32>() + gap * (widths.len().saturating_sub(1)) as f32;
-        let mut x = ((W - total) / 2.0).round();
+        let mut x = ((w_win - total) / 2.0).round();
         let mut buttons = Vec::new();
         for w in widths {
             buttons.push(rect(x, y, x + w, y + 32.0));
@@ -2512,7 +2692,7 @@ impl App {
         }
         let desktop = i.desktop.as_ref().map(|_| {
             let total = 16.0 + 8.0 + self.desktop_text_width();
-            let l = ((W - total) / 2.0).round();
+            let l = ((w_win - total) / 2.0).round();
             let cy = (y + 32.0 + below).round();
             rect(l - 6.0, cy - 14.0, l + total + 6.0, cy + 14.0)
         });
@@ -2537,6 +2717,230 @@ impl App {
         .0
     }
 
+    // ---------- 背景圖上的半透明底色（ADR-0023） ----------
+
+    /// 圖示下方第一列文字的上緣。
+    fn label_y(&self) -> f32 {
+        self.layout.target.1 + ICON / 2.0 + 12.0
+    }
+
+    fn draw_plate(&self, g: &Gfx, p: &Plate) {
+        if p.alpha <= 0.002 {
+            return;
+        }
+        let color = if self.is_dark() {
+            PLATE_DARK
+        } else {
+            PLATE_LIGHT
+        };
+        let rr = D2D1_ROUNDED_RECT {
+            rect: p.rect,
+            radiusX: p.radius,
+            radiusY: p.radius,
+        };
+        // SAFETY: 一般 Direct2D 呼叫
+        unsafe { g.rt.FillRoundedRectangle(&rr, g.color(color, p.alpha)) };
+    }
+
+    /// 關閉鈕後方直徑 28 的圓形。
+    fn close_plate(&self) -> Option<Plate> {
+        self.backdrop?;
+        let (x, y) = self.layout.close;
+        Some(Plate {
+            rect: rect(x - 14.0, y - 14.0, x + 14.0, y + 14.0),
+            radius: 14.0,
+            alpha: 1.0,
+        })
+    }
+
+    /// 文字排成一行的寬度，不超過 `max`。
+    fn line_width(&self, s: &str, f: &IDWriteTextFormat, max: f32) -> f32 {
+        measure(&self.dw, s, f, 10_000.0).0.min(max)
+    }
+
+    /// 拖曳頁的所有底色。`shield` 是盾牌圖示畫不畫得出來，`a` 是整頁的不透明度。
+    /// 沒有背景圖時是空的。
+    fn drag_plates(&self, shield: bool, d: &Drag, a: f32) -> Vec<Plate> {
+        if self.backdrop.is_none() {
+            return Vec::new();
+        }
+        let Layout {
+            w,
+            home,
+            target,
+            dy,
+            opt_y,
+            ..
+        } = self.layout;
+        let install = d.mode == Mode::Install;
+        let ly = self.label_y();
+        let labels = self.version_labels();
+        let mut plates = Vec::new();
+        // `cx` 置中、文字寬 `tw` 的欄位底色，`bottom` 是最後一行文字的下緣
+        let column = |cx: f32, tw: f32, bottom: f32| Plate {
+            rect: rect(
+                cx - tw / 2.0 - 10.0,
+                ly - 5.0,
+                cx + tw / 2.0 + 10.0,
+                bottom + 4.0,
+            ),
+            radius: 10.0,
+            alpha: a,
+        };
+        let version_w = |s: &str| self.line_width(s, &self.fonts.sub, 160.0);
+
+        // 左欄
+        let mut tw = self.line_width(&self.s.name, &self.fonts.label, 160.0);
+        let mut bottom = ly + 17.0;
+        if let Some((left, _)) = &labels {
+            tw = tw.max(version_w(left));
+            bottom = ly + 36.0;
+        }
+        plates.push(column(home.0, tw, bottom));
+
+        // 右欄
+        let tl = if install {
+            self.tr(texts::TARGET_INSTALL)
+        } else {
+            self.tr(texts::TARGET_TRASH)
+        };
+        let mut tw = self.line_width(tl, &self.fonts.label, 160.0);
+        if shield && self.shows_uninstall_shield() {
+            tw += 22.0;
+        }
+        let mut bottom = ly + 17.0;
+        if let Some((_, right)) = &labels
+            && !self.waiting
+        {
+            tw = tw.max(version_w(right));
+            bottom = ly + 36.0;
+        }
+        if self.waiting {
+            let s = self.tr(texts::WAITING_ELEVATION);
+            tw = tw.max(self.line_width(s, &self.fonts.sub, 300.0));
+            bottom = ly + 36.0;
+        } else if install {
+            // 路徑淡入時，底色跟著顯示的程度連續變大
+            let k = d.path.x.clamp(0.0, 1.0);
+            if k > 0.0 {
+                let max = 2.0 * 150.0_f32.min(w - 16.0 - target.0);
+                let path = self.line_width(&self.s.install_path, &self.fonts.sub, max);
+                let py = if labels.is_some() {
+                    ly + 40.0
+                } else {
+                    ly + 22.0
+                };
+                tw += (path - tw).max(0.0) * k;
+                bottom += (py + 14.0 - bottom).max(0.0) * k;
+            }
+        }
+        plates.push(column(target.0, tw, bottom));
+
+        // 箭頭
+        let ax = (home.0 + target.0) / 2.0;
+        plates.push(Plate {
+            rect: rect(ax - 18.0, home.1 - 18.0, ax + 18.0, home.1 + 18.0),
+            radius: 18.0,
+            alpha: a,
+        });
+
+        // 進度文字和進度條
+        if !self.waiting {
+            let y = self.progress_y();
+            let tw = self
+                .line_width(self.progress_text(), &self.fonts.sub, PROGRESS_W)
+                .max(PROGRESS_W);
+            plates.push(Plate {
+                rect: rect(
+                    w / 2.0 - tw / 2.0 - 16.0,
+                    y - 6.0,
+                    w / 2.0 + tw / 2.0 + 16.0,
+                    y + 34.0,
+                ),
+                radius: 14.0,
+                alpha: self.progress_alpha(d, a),
+            });
+        }
+
+        // 降版警告、勾選框一列和拒絕說明。解除安裝畫面只有說明。
+        let warning = self
+            .downgrade_warning()
+            .map(|s| self.line_width(&s, &self.fonts.sub, 420.0) / 2.0 + 10.0);
+        let denied_w = || self.line_width(self.tr(texts::DENIED), &self.fonts.sub, w - 20.0);
+        let alpha = self.group_alpha(d, a);
+        if install && self.s.scope.is_some() {
+            let r = self.scope_rect();
+            let mut r = rect(r.left, opt_y - 11.0, r.right, opt_y + 11.0);
+            let mut radius = 8.0;
+            if self.denied {
+                let half = denied_w() / 2.0 + 10.0;
+                r.left = r.left.min(w / 2.0 - half);
+                r.right = r.right.max(w / 2.0 + half);
+                r.bottom = opt_y + 35.0;
+            }
+            // 有降版警告時兩者共用一塊
+            if let Some(half) = warning {
+                r.left = r.left.min(w / 2.0 - half);
+                r.right = r.right.max(w / 2.0 + half);
+                r.top = 335.0 + dy;
+                r.bottom = opt_y + if self.denied { 36.0 } else { 14.0 };
+                radius = 10.0;
+            }
+            plates.push(Plate {
+                rect: r,
+                radius,
+                alpha,
+            });
+        } else {
+            if let Some(half) = warning {
+                plates.push(Plate {
+                    rect: rect(w / 2.0 - half, 336.0 + dy, w / 2.0 + half, 358.0 + dy),
+                    radius: 10.0,
+                    alpha: self.warning_alpha(d, a),
+                });
+            }
+            if !install && self.denied {
+                let half = denied_w() / 2.0 + 10.0;
+                plates.push(Plate {
+                    rect: rect(w / 2.0 - half, 337.0 + dy, w / 2.0 + half, 357.0 + dy),
+                    radius: 8.0,
+                    alpha,
+                });
+            }
+        }
+
+        plates
+    }
+
+    /// 結果頁包住符號、標題、說明、清單、按鈕和勾選框的底色。
+    fn info_plate(&self, i: &Info, l: &InfoLayout, a: f32) -> Plate {
+        let (w_win, h_win) = (self.layout.w, self.layout.h);
+        // 寬度：最寬的內容。置中的內容用寬度，按鈕和勾選框用實際的左右緣
+        let mut half = 22.0_f32;
+        half = half.max(self.line_width(&i.title, &self.fonts.title, w_win - 80.0) / 2.0);
+        let mut bottom = l.title_y + 24.0;
+        if !i.msg.is_empty() {
+            half = half.max(measure(&self.dw, &i.msg_draw, &self.fonts.msg, i.msg_w).0 / 2.0);
+            bottom = l.msg_y + l.msg_h;
+        }
+        let rects = l.box_r.iter().chain(&l.buttons).chain(&l.desktop);
+        for r in rects {
+            half = half.max(w_win / 2.0 - r.left).max(r.right - w_win / 2.0);
+            bottom = bottom.max(r.bottom);
+        }
+        let half = (half + 24.0).min(w_win / 2.0);
+        // 桌面捷徑的勾選框靠近視窗下緣時，下方的留白縮小（最少 10）
+        let mut end = bottom + 24.0;
+        if l.desktop.is_some() {
+            end = end.min(h_win - 4.0);
+        }
+        Plate {
+            rect: rect(w_win / 2.0 - half, l.top - 24.0, w_win / 2.0 + half, end),
+            radius: 20.0,
+            alpha: a,
+        }
+    }
+
     // ---------- 畫 ----------
 
     pub fn draw(&self, g: &Gfx) {
@@ -2546,6 +2950,19 @@ impl App {
         unsafe {
             rt.SetTransform(&Matrix3x2::identity());
             rt.Clear(Some(&t.bg));
+            // 背景圖和畫布的像素 1:1 對應，不淡出也不縮放
+            if self.backdrop.is_some()
+                && let Some(b) = &g.background
+            {
+                let size = b.GetSize();
+                rt.DrawBitmap(
+                    b,
+                    Some(&rect(0.0, 0.0, size.width, size.height)),
+                    1.0,
+                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    None,
+                );
+            }
             let f = self.fade.x.clamp(0.0, 1.0);
             if let Some(prev) = &self.prev {
                 let out = (1.0 - f / FADE_OUT_END).max(0.0);
@@ -2559,8 +2976,8 @@ impl App {
                     s,
                     s,
                     Vector2 {
-                        X: W / 2.0,
-                        Y: H / 2.0,
+                        X: self.layout.w / 2.0,
+                        Y: self.layout.h / 2.0,
                     },
                 );
                 self.with_layer(g, f, m, |a| self.draw_page(g, &t, &self.page, a));
@@ -2660,7 +3077,7 @@ impl App {
         alpha: f32,
     ) {
         // 深色背景上黑影看不太出來，加深一點
-        let k = if self.dark { 1.6 } else { 1.0 };
+        let k = if self.is_dark() { 1.6 } else { 1.0 };
         let [far, near] = shadow_layers(lift);
         for (sh, (dy, grow, op)) in [(&sh.far, far), (&sh.near, near)] {
             let Some(sh) = sh else { continue };
@@ -2714,6 +3131,17 @@ impl App {
     fn draw_drag(&self, g: &Gfx, t: &Theme, d: &Drag, a: f32) {
         let n = &self.s.name;
         let install = d.mode == Mode::Install;
+        let Layout {
+            w,
+            home,
+            target,
+            dy,
+            ..
+        } = self.layout;
+        // 底色畫在圖示、文字的下面
+        for p in self.drag_plates(g.shield.is_some(), d, a) {
+            self.draw_plate(g, &p);
+        }
         // 目的地
         let tb = if install {
             g.folder.as_ref()
@@ -2723,10 +3151,10 @@ impl App {
             g.trash.as_ref()
         };
         if install {
-            self.icon_shadow(g, &g.folder_shadow, 0.0, TARGET, d.tgt.x * d.spit.x, a);
+            self.icon_shadow(g, &g.folder_shadow, 0.0, target, d.tgt.x * d.spit.x, a);
         }
-        self.icon(g, tb, TARGET.0, TARGET.1, d.tgt.x * d.spit.x, a);
-        let ly = TARGET.1 + ICON / 2.0 + 12.0;
+        self.icon(g, tb, target.0, target.1, d.tgt.x * d.spit.x, a);
+        let ly = self.label_y();
         let col = |cx: f32, y: f32, h: f32| rect(cx - 80.0, y, cx + 80.0, y + h);
         let tl = if install {
             self.tr(texts::TARGET_INSTALL)
@@ -2736,7 +3164,7 @@ impl App {
         let machine_uninstall = self.shows_uninstall_shield();
         if machine_uninstall && let Some(s) = &g.shield {
             let tw = measure(&self.dw, tl, &self.fonts.label, 400.0).0 + 2.0;
-            let (sx, tx) = shield_label_x(TARGET.0, tw);
+            let (sx, tx) = shield_label_x(target.0, tw);
             // SAFETY: 一般 Direct2D 呼叫
             unsafe {
                 g.rt.DrawBitmap(
@@ -2756,7 +3184,7 @@ impl App {
                 a,
             );
         } else {
-            self.text(g, tl, &self.fonts.label, col(TARGET.0, ly, 20.0), t.text, a);
+            self.text(g, tl, &self.fonts.label, col(target.0, ly, 20.0), t.text, a);
         }
         // 升級、重新安裝、降版、比不出新舊：兩欄名稱下方各寫版本
         let labels = self.version_labels();
@@ -2765,7 +3193,7 @@ impl App {
                 g,
                 left,
                 &self.fonts.sub,
-                col(HOME.0, ly + 22.0, 16.0),
+                col(home.0, ly + 22.0, 16.0),
                 t.sub,
                 a,
             );
@@ -2775,7 +3203,7 @@ impl App {
                     g,
                     right,
                     &self.fonts.sub,
-                    col(TARGET.0, ly + 22.0, 16.0),
+                    col(target.0, ly + 22.0, 16.0),
                     t.sub,
                     a,
                 );
@@ -2789,13 +3217,13 @@ impl App {
                 g,
                 self.tr(texts::WAITING_ELEVATION),
                 &self.fonts.sub,
-                rect(TARGET.0 - 150.0, ly + 22.0, TARGET.0 + 150.0, ly + 38.0),
+                rect(target.0 - 150.0, ly + 22.0, target.0 + 150.0, ly + 38.0),
                 t.sub,
                 a,
             );
         } else if install && pa > 0.002 {
             // 置中在資料夾下面，但不能貼到視窗右緣（圖示拉開到 450 之後，±150 會頂到 600）
-            let half = 150.0_f32.min(W - 16.0 - TARGET.0);
+            let half = 150.0_f32.min(w - 16.0 - target.0);
             let py = if labels.is_some() {
                 ly + 40.0
             } else {
@@ -2805,20 +3233,20 @@ impl App {
                 g,
                 &self.s.install_path,
                 &self.fonts.sub,
-                rect(TARGET.0 - half, py, TARGET.0 + half, py + 16.0),
+                rect(target.0 - half, py, target.0 + half, py + 16.0),
                 t.sub,
                 pa,
             );
         }
         // 降版警告：進度條往下移之後和它在同一個位置，所以在進度條明顯出現之前就淡出完畢
-        if let Some(w) = self.downgrade_warning() {
-            let wa = a * (1.0 - 2.0 * d.bar_vis.x.clamp(0.0, 1.0)).max(0.0);
+        if let Some(warning) = self.downgrade_warning() {
+            let wa = self.warning_alpha(d, a);
             if wa > 0.002 {
                 self.text(
                     g,
-                    &w,
+                    &warning,
                     &self.fonts.sub,
-                    rect(90.0, 340.0, 510.0, 358.0),
+                    rect(w / 2.0 - 210.0, 340.0 + dy, w / 2.0 + 210.0, 358.0 + dy),
                     t.warning_text,
                     wa,
                 );
@@ -2826,7 +3254,7 @@ impl App {
         }
 
         // 箭頭
-        let (ax, ay) = ((HOME.0 + TARGET.0) / 2.0, HOME.1);
+        let (ax, ay) = ((home.0 + target.0) / 2.0, home.1);
         // SAFETY: 一般 Direct2D 呼叫
         unsafe {
             let b = g.color(t.tertiary, a);
@@ -2840,22 +3268,18 @@ impl App {
         }
 
         // 左欄：殘影、名稱
-        self.silhouette(g, t, g.app.as_ref(), HOME.0, HOME.1, d.ghost.x * a);
-        self.text(g, n, &self.fonts.label, col(HOME.0, ly, 20.0), t.text, a);
+        self.silhouette(g, t, g.app.as_ref(), home.0, home.1, d.ghost.x * a);
+        self.text(g, n, &self.fonts.label, col(home.0, ly, 20.0), t.text, a);
 
         // 進度（等待權限時不畫）
-        let bv = if self.waiting {
-            0.0
-        } else {
-            d.bar_vis.x.clamp(0.0, 1.0) * a
-        };
+        let bv = self.progress_alpha(d, a);
         if bv > 0.002 {
             let y = self.progress_y();
             self.text(
                 g,
                 self.progress_text(),
                 &self.fonts.sub,
-                rect(140.0, y, 460.0, y + 16.0),
+                rect(w / 2.0 - 160.0, y, w / 2.0 + 160.0, y + 16.0),
                 t.sub,
                 bv,
             );
@@ -2864,7 +3288,7 @@ impl App {
             // SAFETY: 一般 Direct2D 呼叫
             unsafe {
                 let rr = |r: f32| D2D1_ROUNDED_RECT {
-                    rect: rect(140.0, ty, 140.0 + r, ty + 4.0),
+                    rect: rect(w / 2.0 - 160.0, ty, w / 2.0 - 160.0 + r, ty + 4.0),
                     radiusX: 2.0,
                     radiusY: 2.0,
                 };
@@ -2879,7 +3303,7 @@ impl App {
         if install {
             self.draw_scope(g, t, d, a);
         } else if self.denied {
-            self.draw_denied(g, t, 340.0, a * d.icon_alpha());
+            self.draw_denied(g, t, 340.0 + dy, self.group_alpha(d, a));
         }
 
         // 倒數期間的「復原」（倒數完淡出）
@@ -2897,9 +3321,9 @@ impl App {
         }
 
         // 拖著的圖示畫在最上面
-        let ia = d.icon_alpha() * a;
+        let ia = d.icon_alpha(&self.layout) * a;
         if ia > 0.002 {
-            let (px, py) = d.pos();
+            let (px, py) = d.pos(&self.layout);
             self.icon_shadow(g, &g.app_shadow, d.lift.x, (px, py), d.scale.x, ia);
             self.icon(g, g.app.as_ref(), px, py, d.scale.x, ia);
         }
@@ -2911,20 +3335,26 @@ impl App {
             return;
         };
         // 圖示放進資料夾後，選項跟著淡出
-        let base = a * d.icon_alpha();
+        let base = self.group_alpha(d, a);
+        let opt_y = self.layout.opt_y;
         if base < 0.002 {
             return;
         }
-        let dim = if sc.enabled { 1.0 } else { 0.45 };
+        // 背景圖上的停用文字要比較深才看得清楚
+        let dim = match (sc.enabled, self.backdrop) {
+            (true, _) => 1.0,
+            (false, Some(_)) => 0.7,
+            (false, None) => 0.45,
+        };
         let a = base * dim;
         let l = self.scope_rect().left + 6.0;
-        self.draw_check(g, t, l, OPT_Y, sc.machine, a);
+        self.draw_check(g, t, l, opt_y, sc.machine, a);
         if let Some(s) = &g.shield {
             // SAFETY: 一般 Direct2D 呼叫
             unsafe {
                 g.rt.DrawBitmap(
                     s,
-                    Some(&rect(l + 24.0, OPT_Y - 8.0, l + 40.0, OPT_Y + 8.0)),
+                    Some(&rect(l + 24.0, opt_y - 8.0, l + 40.0, opt_y + 8.0)),
                     a,
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     None,
@@ -2942,12 +3372,12 @@ impl App {
             g,
             self.tr(texts::SCOPE_OPTION),
             &self.fonts.label,
-            rect(l + 46.0, OPT_Y - 8.0, l + 46.0 + tw, OPT_Y + 12.0),
+            rect(l + 46.0, opt_y - 8.0, l + 46.0 + tw, opt_y + 12.0),
             t.text,
             a,
         );
         if self.denied {
-            self.draw_denied(g, t, OPT_Y + 17.0, a);
+            self.draw_denied(g, t, opt_y + 17.0, a);
         }
     }
 
@@ -2965,7 +3395,7 @@ impl App {
             if on {
                 // 深色模式的 accent 和 accent_hover 兩種藍色太接近，滑鼠移上去時看不出變化。
                 // 因此深色模式改成往白色混合，讓滑鼠移上去時變亮，按住時再變暗。
-                let hot_fill = if self.dark {
+                let hot_fill = if self.is_dark() {
                     mix(t.accent, rgba(0xffffff, 1.0), 0.20 * h)
                 } else {
                     mix(t.accent, t.accent_hover, h)
@@ -2999,7 +3429,7 @@ impl App {
             g,
             self.tr(texts::DENIED),
             &self.fonts.sub,
-            rect(0.0, top, W, top + 16.0),
+            rect(0.0, top, self.layout.w, top + 16.0),
             t.danger_text,
             a,
         );
@@ -3007,7 +3437,11 @@ impl App {
 
     fn draw_info(&self, g: &Gfx, t: &Theme, i: &Info, a: f32) {
         let l = self.info_layout(i);
-        let (cx, cy) = (W / 2.0, l.top + 22.0);
+        let w_win = self.layout.w;
+        if self.backdrop.is_some() {
+            self.draw_plate(g, &self.info_plate(i, &l, a));
+        }
+        let (cx, cy) = (w_win / 2.0, l.top + 22.0);
         let color = match i.glyph {
             Glyph::Check => t.success,
             Glyph::Cross => t.danger,
@@ -3072,7 +3506,7 @@ impl App {
             g,
             &i.title,
             &self.fonts.title,
-            rect(40.0, l.title_y, W - 40.0, l.title_y + 24.0),
+            rect(40.0, l.title_y, w_win - 40.0, l.title_y + 24.0),
             t.text,
             a,
         );
@@ -3081,9 +3515,9 @@ impl App {
             &i.msg_draw,
             &self.fonts.msg,
             rect(
-                (W - i.msg_w) / 2.0,
+                (w_win - i.msg_w) / 2.0,
                 l.msg_y,
-                (W + i.msg_w) / 2.0,
+                (w_win + i.msg_w) / 2.0,
                 l.msg_y + l.msg_h + 4.0,
             ),
             t.sub,
@@ -3274,14 +3708,18 @@ impl App {
         let hot = self.hover == Hit::Close && !disabled;
         // 解除安裝進行中不能關，把關閉鈕調暗
         let dim = if disabled { 0.35 } else { 1.0 };
+        let close = self.layout.close;
+        if let Some(p) = self.close_plate() {
+            self.draw_plate(g, &p);
+        }
         // SAFETY: 一般 Direct2D 呼叫
         unsafe {
             if hot {
                 g.rt.FillEllipse(
                     &D2D1_ELLIPSE {
                         point: Vector2 {
-                            X: CLOSE.0,
-                            Y: CLOSE.1,
+                            X: close.0,
+                            Y: close.1,
                         },
                         radiusX: 12.0,
                         radiusY: 12.0,
@@ -3291,8 +3729,8 @@ impl App {
             }
             let b = g.color(if hot { t.text } else { t.tertiary }, dim);
             let p = |x: f32, y: f32| Vector2 {
-                X: CLOSE.0 + x,
-                Y: CLOSE.1 + y,
+                X: close.0 + x,
+                Y: close.1 + y,
             };
             g.rt.DrawLine(p(-4.5, -4.5), p(4.5, 4.5), b, 1.5, &g.round);
             g.rt.DrawLine(p(-4.5, 4.5), p(4.5, -4.5), b, 1.5, &g.round);
@@ -3352,7 +3790,15 @@ mod shadow_tests {
 mod grace_tests {
     use super::*;
     use crate::busy::BusyKind;
-    use crate::ui::{AppIcon, ConflictPrompt, Lang, ScopeOption, ScopeTarget};
+    use crate::ui::{AppIcon, Aspect, ConflictPrompt, Lang, ScopeOption, ScopeTarget};
+
+    // 10:7 的位置。畫面實際使用的是 `Layout`。
+    const W: f32 = 600.0;
+    const H: f32 = 420.0;
+    const HOME: (f32, f32) = (150.0, 196.0);
+    const TARGET: (f32, f32) = (450.0, 196.0);
+    const CLOSE: (f32, f32) = (W - 28.0, 28.0);
+    const TITLE_W: f32 = W - 80.0;
 
     fn busy(names: &[&str]) -> Vec<BusyApp> {
         names
@@ -3383,6 +3829,8 @@ mod grace_tests {
             scope: None,
             blocked: None,
             elevated: false,
+            aspect: Aspect::Standard,
+            background: None,
         };
         App::new(96.0, dw, fonts, screen, false, reduced)
     }
@@ -3415,6 +3863,8 @@ mod grace_tests {
             scope: None,
             blocked: None,
             elevated: false,
+            aspect: Aspect::Standard,
+            background: None,
         };
         App::new(96.0, dw, fonts, screen, false, false)
     }
@@ -3442,6 +3892,8 @@ mod grace_tests {
             scope: None,
             blocked,
             elevated: false,
+            aspect: Aspect::Standard,
+            background: None,
         };
         App::new(96.0, dw, fonts, screen, false, false)
     }
@@ -4442,14 +4894,14 @@ mod grace_tests {
     #[test]
     fn 開啟按鈕_名稱短時寫出名稱() {
         let a = app_with(InstallKind::Fresh, "0.2.0", None);
-        assert_eq!(a.open_label(), "開啟「Haze」");
+        assert_eq!(a.open_label(&[]), "開啟「Haze」");
     }
 
     #[test]
     fn 開啟按鈕_名稱太長時用固定文字() {
         let mut a = app_with(InstallKind::Fresh, "0.2.0", None);
         a.s.name = "Haze Professional Edition for Workgroups".into();
-        assert_eq!(a.open_label(), "開啟應用程式");
+        assert_eq!(a.open_label(&[]), "開啟應用程式");
     }
 
     #[test]
@@ -6251,5 +6703,614 @@ mod grace_tests {
                 assert!(b.bottom <= d.top, "{lang:?} {} {}", b.bottom, d.top);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::*;
+    use crate::busy::BusyKind;
+    use crate::ui::{
+        AppIcon, Background, ConflictPrompt, Lang, Scene, ScopeOption, ScopeTarget, Shooter,
+    };
+
+    const LANGS: [Lang; 4] = [Lang::ZhTw, Lang::ZhCn, Lang::En, Lang::Ja];
+
+    const LONG_NAME: &str =
+        "Northwind 企業級跨平台影像處理與資料同步工作室專業版 Ultimate Edition 2026";
+
+    fn screen(lang: Lang, aspect: Aspect, name: &str) -> Screen {
+        Screen {
+            mode: Mode::Install,
+            lang,
+            name: name.into(),
+            version: "0.2.0".into(),
+            install_path: format!(
+                "C:\\Users\\x\\AppData\\Local\\Programs\\{name}\\這是一個很長很長的資料夾名稱"
+            ),
+            icon: AppIcon::Stock,
+            already_installed: false,
+            kind: InstallKind::Fresh,
+            new_version: "0.2.0".into(),
+            conflict: None,
+            scope: None,
+            blocked: None,
+            elevated: false,
+            aspect,
+            background: None,
+        }
+    }
+
+    fn make(screen: Screen, backdrop: Option<f32>) -> App {
+        // SAFETY: 一般 COM 呼叫；DirectWrite 的共用工廠不用先初始化 COM
+        let dw: IDWriteFactory =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.expect("DirectWrite");
+        let fonts = Fonts::new(&dw, screen.lang).expect("字型");
+        let mut screen = screen;
+        // 版面看有沒有設定背景圖，內容不會被解碼
+        screen.background = backdrop.map(|_| Background {
+            image: Vec::new(),
+            dark: None,
+        });
+        let mut app = App::new(96.0, dw, fonts, screen, false, false);
+        app.set_backdrop(backdrop);
+        app
+    }
+
+    fn icon_rect((x, y): (f32, f32)) -> Plate {
+        Plate {
+            rect: rect(x - 64.0, y - 64.0, x + 64.0, y + 64.0),
+            radius: 0.0,
+            alpha: 1.0,
+        }
+    }
+
+    /// 兩個圓角矩形有沒有重疊。圓角矩形是「內縮 `radius` 的矩形」往外擴 `radius`。
+    fn overlap(a: &Plate, b: &Plate) -> bool {
+        let core = |p: &Plate| {
+            let r = p
+                .radius
+                .min((p.rect.right - p.rect.left) / 2.0)
+                .min((p.rect.bottom - p.rect.top) / 2.0);
+            (
+                rect(
+                    p.rect.left + r,
+                    p.rect.top + r,
+                    p.rect.right - r,
+                    p.rect.bottom - r,
+                ),
+                r,
+            )
+        };
+        let ((a, ra), (b, rb)) = (core(a), core(b));
+        let dx = (b.left - a.right).max(a.left - b.right).max(0.0);
+        let dy = (b.top - a.bottom).max(a.top - b.bottom).max(0.0);
+        if ra + rb == 0.0 {
+            return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        }
+        dx.hypot(dy) < ra + rb - 0.01
+    }
+
+    fn assert_inside(a: &App, r: &D2D_RECT_F, context: &str) {
+        let (w, h) = (a.layout.w, a.layout.h);
+        assert!(
+            r.left >= 0.0 && r.top >= 0.0 && r.right <= w && r.bottom <= h,
+            "{context}：{r:?} 超出 {w}×{h}"
+        );
+    }
+
+    fn assert_apart(plates: &[Plate], context: &str) {
+        for (i, x) in plates.iter().enumerate() {
+            for y in &plates[i + 1..] {
+                assert!(
+                    !overlap(x, y),
+                    "{context}：底色重疊 {:?} {:?}",
+                    x.rect,
+                    y.rect
+                );
+            }
+        }
+    }
+
+    /// 檢查拖曳頁的底色和勾選框、復原按鈕。
+    fn check_drag(a: &App, context: &str) {
+        let Page::Drag(d) = &a.page else {
+            panic!("{context}：應該是拖曳頁");
+        };
+        let mut plates: Vec<Plate> = a
+            .drag_plates(true, d, 1.0)
+            .into_iter()
+            .filter(|p| p.alpha > 0.002)
+            .collect();
+        plates.push(a.close_plate().expect("關閉鈕的底色"));
+        for p in &plates {
+            assert_inside(a, &p.rect, context);
+            for icon in [a.layout.home, a.layout.target] {
+                assert!(
+                    !overlap(p, &icon_rect(icon)),
+                    "{context}：底色蓋住圖示 {:?}",
+                    p.rect
+                );
+            }
+        }
+        // 降版警告和進度條互相淡入淡出的期間之外，任何兩塊都不重疊
+        assert_apart(&plates, context);
+        if d.grace.is_some() {
+            assert_inside(a, &a.undo_rect(), context);
+        }
+        if a.s.scope.is_some() {
+            assert_inside(a, &a.scope_rect(), context);
+        }
+    }
+
+    /// 檢查結果頁的內容和底色。
+    fn check_info(a: &App, context: &str) {
+        let Page::Info(i) = &a.page else {
+            panic!("{context}：應該是結果頁");
+        };
+        let l = a.info_layout(i);
+        let plate = a.info_plate(i, &l, 1.0);
+        assert_inside(a, &plate.rect, context);
+        assert_apart(&[plate, a.close_plate().expect("關閉鈕的底色")], context);
+        let glyph = rect(
+            a.layout.w / 2.0 - 22.0,
+            l.top,
+            a.layout.w / 2.0 + 22.0,
+            l.top + 44.0,
+        );
+        for r in std::iter::once(&glyph)
+            .chain(&l.box_r)
+            .chain(&l.buttons)
+            .chain(&l.desktop)
+        {
+            assert_inside(a, r, context);
+            assert!(
+                r.left >= plate.rect.left
+                    && r.right <= plate.rect.right
+                    && r.top >= plate.rect.top
+                    && r.bottom <= plate.rect.bottom,
+                "{context}：{r:?} 超出底色 {:?}",
+                plate.rect
+            );
+        }
+        assert!(l.top - plate.rect.top >= 23.9, "{context}：上方留白不足");
+        let last = l
+            .desktop
+            .iter()
+            .chain(&l.buttons)
+            .map(|r| r.bottom)
+            .fold(l.msg_y + l.msg_h, f32::max);
+        assert!(plate.rect.bottom - last >= 10.0, "{context}：下方留白不足");
+    }
+
+    fn drag_states(lang: Lang, aspect: Aspect, name: &str) {
+        let ctx = |s: &str| format!("{lang:?} {aspect:?} {name} {s}");
+        let kinds = [
+            InstallKind::Fresh,
+            InstallKind::Upgrade {
+                from: "0.2.0".into(),
+            },
+            InstallKind::Downgrade {
+                from: "10.20.30-beta.4".into(),
+            },
+        ];
+        let scope = |enabled| ScopeOption {
+            machine: true,
+            enabled,
+            other: Some(ScopeTarget {
+                install_path: "C:\\Program Files\\Haze".into(),
+                conflict: None,
+            }),
+        };
+        for kind in kinds {
+            for scoped in [false, true] {
+                let mut s = screen(lang, aspect, name);
+                s.kind = kind.clone();
+                s.scope = scoped.then(|| scope(true));
+                let mut a = make(s.clone(), Some(1.0));
+                check_drag(&a, &ctx("開始"));
+                if let Page::Drag(d) = &mut a.page {
+                    d.path.x = 1.0;
+                }
+                check_drag(&a, &ctx("路徑"));
+                a.shot_denied();
+                check_drag(&a, &ctx("拒絕"));
+                let mut a = make(s.clone(), Some(0.0));
+                a.shot_dragging();
+                check_drag(&a, &ctx("拖曳中"));
+                let mut a = make(s.clone(), Some(0.0));
+                a.shot_working();
+                check_drag(&a, &ctx("安裝中"));
+                let mut a = make(s, Some(0.0));
+                a.shot_waiting();
+                check_drag(&a, &ctx("等待權限"));
+            }
+        }
+        let mut s = screen(lang, aspect, name);
+        s.mode = Mode::Uninstall;
+        let mut a = make(s.clone(), Some(1.0));
+        check_drag(&a, &ctx("解除安裝"));
+        a.shot_denied();
+        check_drag(&a, &ctx("解除安裝拒絕"));
+        let mut a = make(s, Some(1.0));
+        a.shot_grace();
+        check_drag(&a, &ctx("倒數"));
+    }
+
+    fn result_states(lang: Lang, aspect: Aspect, name: &str) {
+        let list: Vec<Item> = (0..8)
+            .map(|n| Item::Path(format!("themes\\我的主題很長的名稱 {n} (0.2.0).toml")))
+            .collect();
+        let apps: Vec<BusyApp> = ["甲", name]
+            .iter()
+            .map(|n| BusyApp {
+                name: n.to_string(),
+                kind: BusyKind::Window,
+            })
+            .collect();
+        let installed = |kept: Vec<Item>, left_behind, desktop_shortcut| Outcome::Installed {
+            kept,
+            left_behind,
+            desktop_shortcut,
+        };
+        let outcomes = [
+            installed(vec![], false, false),
+            installed(vec![], false, true),
+            installed(list.clone(), false, true),
+            installed(list.clone(), true, true),
+            installed(vec![], true, true),
+            Outcome::InstallRolledBack(Cause::DiskFull),
+            Outcome::InstallRolledBack(Cause::Blocked),
+            Outcome::InstallIncomplete(list.clone()),
+            Outcome::Cancelled,
+            Outcome::AlreadyInstalled,
+            Outcome::InstallInterrupted,
+            Outcome::Uninstalled {
+                kept: list.clone(),
+                more: 3,
+                can_recycle: true,
+            },
+            Outcome::UninstallIncomplete(list.clone()),
+            Outcome::InstallInUse(apps.clone()),
+            Outcome::AppsLeft {
+                apps: apps.clone(),
+                forced: false,
+            },
+            Outcome::AppsLeft {
+                apps: apps.clone(),
+                forced: true,
+            },
+            Outcome::UninstallFailed { removed: true },
+        ];
+        let upgrade = InstallKind::Upgrade {
+            from: "0.2.0".into(),
+        };
+        for kind in [InstallKind::Fresh, upgrade] {
+            let mut s = screen(lang, aspect, name);
+            s.kind = kind;
+            for (n, o) in outcomes.iter().enumerate() {
+                let mut a = make(s.clone(), Some(1.0));
+                a.show_result(o);
+                check_info(&a, &format!("{lang:?} {aspect:?} {name} 結果 {n}"));
+            }
+        }
+        let mut s = screen(lang, aspect, name);
+        for blocked in [
+            Blocked::LockedToMachine,
+            Blocked::LockedToUser,
+            Blocked::InstalledInBoth,
+        ] {
+            s.blocked = Some(blocked);
+            check_info(
+                &make(s.clone(), Some(1.0)),
+                &format!("{lang:?} {aspect:?} {name} {blocked:?}"),
+            );
+        }
+        s.blocked = None;
+        for proposed in [None, Some(format!("{name} 2"))] {
+            s.conflict = Some(ConflictPrompt {
+                existing: name.into(),
+                proposed: proposed.clone(),
+                proposed_path: proposed,
+            });
+            let mut a = make(s.clone(), Some(1.0));
+            a.shot_conflict();
+            check_info(&a, &format!("{lang:?} {aspect:?} {name} 撞名"));
+        }
+        let mut a = make(screen(lang, aspect, name), Some(1.0));
+        a.shot_ending(&apps);
+        check_info(&a, &format!("{lang:?} {aspect:?} {name} 正在結束"));
+    }
+
+    #[test]
+    fn 四種比例和語言的拖曳頁都在視窗內而且底色不重疊() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for name in ["Haze", LONG_NAME] {
+                    drag_states(lang, aspect, name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 四種比例和語言的結果頁都在視窗內而且底色不重疊() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for name in ["Haze", LONG_NAME] {
+                    result_states(lang, aspect, name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 建立之後才設定背景時_已安裝的頁面不碰關閉鈕() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for blocked in [None, Some(Blocked::InstalledInBoth)] {
+                    let mut s = screen(lang, aspect, LONG_NAME);
+                    s.already_installed = true;
+                    s.blocked = blocked;
+                    // `make` 在 `App::new` 之後才呼叫 `set_backdrop`
+                    check_info(
+                        &make(s, Some(1.0)),
+                        &format!("{lang:?} {aspect:?} {blocked:?}"),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 降版警告和勾選框共用一塊底色() {
+        for aspect in Aspect::ALL {
+            let mut s = screen(Lang::En, aspect, "Haze");
+            s.kind = InstallKind::Downgrade {
+                from: "0.2.0".into(),
+            };
+            s.scope = Some(ScopeOption {
+                machine: false,
+                enabled: true,
+                other: None,
+            });
+            for denied in [false, true] {
+                let mut a = make(s.clone(), Some(1.0));
+                if denied {
+                    a.shot_denied();
+                }
+                let Page::Drag(d) = &a.page else {
+                    panic!("應該是拖曳頁");
+                };
+                // 左欄、右欄、箭頭、進度，最後一塊是共用的底色
+                let plates = a.drag_plates(true, d, 1.0);
+                assert_eq!(plates.len(), 5, "{aspect:?}");
+                let r = plates[4].rect;
+                assert_eq!(r.top, 335.0 + a.layout.dy);
+                assert_eq!(r.bottom, a.layout.opt_y + if denied { 36.0 } else { 14.0 });
+                assert_inside(&a, &r, "共用底色");
+            }
+        }
+    }
+
+    #[test]
+    fn 開始安裝的每一格_底色不重疊而且文字都有底色() {
+        for aspect in Aspect::ALL {
+            for scoped in [false, true] {
+                let mut s = screen(Lang::ZhTw, aspect, "Haze");
+                s.kind = InstallKind::Downgrade {
+                    from: "0.2.0".into(),
+                };
+                s.scope = scoped.then_some(ScopeOption {
+                    machine: false,
+                    enabled: true,
+                    other: None,
+                });
+                let mut a = make(s, Some(1.0));
+                let (home, target) = (a.layout.home, a.layout.target);
+                a.mouse_down(home.0, home.1);
+                a.mouse_move(target.0, target.1);
+                a.mouse_up(target.0, target.1, false);
+                for frame in 0..180 {
+                    a.advance(1.0 / 120.0);
+                    let Page::Drag(d) = &a.page else {
+                        panic!("應該是拖曳頁");
+                    };
+                    let plates: Vec<Plate> = a
+                        .drag_plates(true, d, 1.0)
+                        .into_iter()
+                        .filter(|p| p.alpha > 0.002)
+                        .collect();
+                    assert_apart(&plates, &format!("{aspect:?} {scoped} 第 {frame} 格"));
+                    // 警告和勾選框的底色淡出完畢之後，進度才出現
+                    assert!(
+                        a.progress_alpha(d, 1.0) <= 0.002 || a.group_alpha(d, 1.0) <= 0.002,
+                        "{aspect:?} {scoped} 第 {frame} 格"
+                    );
+                    // 警告文字看得到時，有一塊不透明度不低於它的底色包住它
+                    let wa = a.warning_alpha(d, 1.0);
+                    let y = 347.0 + a.layout.dy;
+                    assert!(
+                        wa <= 0.002
+                            || plates.iter().any(|p| p.alpha >= wa - 0.001
+                                && p.rect.top <= y - 7.0
+                                && p.rect.bottom >= y + 7.0),
+                        "{aspect:?} {scoped} 第 {frame} 格"
+                    );
+                }
+                let Page::Drag(d) = &a.page else {
+                    panic!("應該是拖曳頁");
+                };
+                assert!(d.bar_vis.x > 0.9, "進度條應該出現了");
+            }
+        }
+    }
+
+    #[test]
+    fn 標準比例的位置和原本相同() {
+        let l = Layout::new(Aspect::Standard);
+        assert_eq!(
+            l,
+            Layout {
+                w: 600.0,
+                h: 420.0,
+                home: (150.0, 196.0),
+                target: (450.0, 196.0),
+                close: (572.0, 28.0),
+                dy: 0.0,
+                title_w: 520.0,
+                undo_top: 352.0,
+                opt_y: 366.0,
+                open_max: 240.0,
+                box_lines: 5.0,
+            }
+        );
+    }
+
+    #[test]
+    fn 各比例的圖示位置() {
+        for (aspect, dx, y) in [
+            (Aspect::Standard, 150.0, 196.0),
+            (Aspect::Wide, 180.0, 189.0),
+            (Aspect::Classic, 150.0, 210.0),
+            (Aspect::Square, 135.0, 252.0),
+        ] {
+            let l = Layout::new(aspect);
+            assert_eq!(l.home, (l.w / 2.0 - dx, y), "{aspect:?}");
+            assert_eq!(l.target, (l.w / 2.0 + dx, y), "{aspect:?}");
+            assert_eq!(l.opt_y - 366.0, y - 196.0, "{aspect:?}");
+        }
+    }
+
+    #[test]
+    fn 沒有背景圖時不畫底色也不換顏色() {
+        for aspect in Aspect::ALL {
+            let a = make(screen(Lang::ZhTw, aspect, "Haze"), None);
+            let Page::Drag(d) = &a.page else {
+                panic!("應該是拖曳頁");
+            };
+            assert!(a.drag_plates(true, d, 1.0).is_empty());
+            assert!(a.close_plate().is_none());
+            assert_eq!(a.theme().sub, LIGHT.sub);
+            assert_eq!(a.theme().tertiary, LIGHT.tertiary);
+        }
+    }
+
+    #[test]
+    fn 圖片的亮度決定主題() {
+        let mut a = make(screen(Lang::ZhTw, Aspect::Standard, "Haze"), Some(0.1799));
+        assert!(a.is_dark());
+        assert_eq!(a.theme().sub, PHOTO_DARK.sub);
+        a.set_backdrop(Some(0.18));
+        assert!(!a.is_dark());
+        assert_eq!(a.theme().sub, PHOTO_LIGHT.sub);
+        // 系統是深色模式時，主題仍然由圖片決定
+        a.dark = true;
+        assert!(!a.is_dark());
+        a.set_backdrop(None);
+        assert!(a.is_dark());
+        assert_eq!(a.theme().sub, DARK.sub);
+    }
+
+    #[test]
+    fn 路徑淡入時底色連續變大() {
+        let mut a = make(screen(Lang::ZhTw, Aspect::Standard, "Haze"), Some(1.0));
+        let mut last: Option<D2D_RECT_F> = None;
+        for step in 0..=100 {
+            let Page::Drag(d) = &mut a.page else {
+                panic!("應該是拖曳頁");
+            };
+            d.path.x = step as f32 / 100.0;
+            let Page::Drag(d) = &a.page else {
+                panic!("應該是拖曳頁");
+            };
+            // 第二塊是右欄
+            let r = a.drag_plates(true, d, 1.0)[1].rect;
+            if let Some(last) = last {
+                assert!(
+                    r.right >= last.right && r.right - last.right < 3.0,
+                    "{step}"
+                );
+                assert!(
+                    r.bottom >= last.bottom && r.bottom - last.bottom < 1.0,
+                    "{step}"
+                );
+            }
+            last = Some(r);
+        }
+    }
+
+    #[test]
+    fn 四種比例都能用滑鼠和鍵盤完成拖曳() {
+        for aspect in Aspect::ALL {
+            let l = Layout::new(aspect);
+            let mut a = make(screen(Lang::ZhTw, aspect, "Haze"), Some(1.0));
+            assert_eq!(a.hit(l.home.0, l.home.1), Hit::AppIcon, "{aspect:?}");
+            assert_eq!(a.hit(l.target.0, l.target.1), Hit::Target, "{aspect:?}");
+            assert_eq!(a.hit(l.close.0, l.close.1), Hit::Close, "{aspect:?}");
+            assert!(a.drags_window(l.w / 2.0, 10.0), "{aspect:?}");
+            a.mouse_down(l.home.0, l.home.1);
+            a.mouse_move(l.target.0, l.target.1);
+            a.mouse_up(l.target.0, l.target.1, false);
+            assert_eq!(a.actions, [Action::Start], "{aspect:?}");
+
+            let mut a = make(screen(Lang::ZhTw, aspect, "Haze"), Some(1.0));
+            a.enter();
+            assert_eq!(a.actions, [Action::Start], "{aspect:?}");
+
+            // 結果頁的按鈕畫在哪裡就點在哪裡
+            a.show_result(&Outcome::Cancelled);
+            let Page::Info(i) = &a.page else {
+                panic!("應該是結果頁");
+            };
+            let r = a.info_layout(i).buttons[0];
+            let at = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            assert_eq!(a.hit(at.0, at.1), Hit::Button(0), "{aspect:?}");
+        }
+    }
+
+    /// 1×1 的 PNG。
+    const TINY_PNG: [u8; 69] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x50,
+        0x70, 0x68, 0x00, 0x00, 0x01, 0x64, 0x00, 0xe1, 0xc7, 0x13, 0xc9, 0xf6, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    #[test]
+    fn 損壞的圖片和空的內容和很小的圖片都不會當掉() {
+        let dir = std::env::temp_dir().join(format!("dew-bg-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shooter = Shooter::new(Lang::ZhTw, 1.0).unwrap();
+        let cases: [(&str, Vec<u8>, bool); 4] = [
+            ("empty", Vec::new(), false),
+            ("garbage", b"not an image".to_vec(), false),
+            ("truncated", TINY_PNG[..40].to_vec(), false),
+            ("tiny", TINY_PNG.to_vec(), true),
+        ];
+        // SAFETY: `Shooter::new` 已經初始化 COM
+        let wic: windows::Win32::Graphics::Imaging::IWICImagingFactory = unsafe {
+            windows::Win32::System::Com::CoCreateInstance(
+                &windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory,
+                None,
+                windows::Win32::System::Com::CLSCTX_INPROC_SERVER,
+            )
+        }
+        .unwrap();
+        for (name, image, decodes) in cases {
+            let background = Background {
+                image: image.clone(),
+                dark: Some(image),
+            };
+            let sources = BackgroundSources::load(&wic, Some(&background));
+            assert_eq!(sources.pick(false).is_some(), decodes, "{name}");
+            assert_eq!(sources.pick(true).is_some(), decodes, "{name}");
+            let mut s = screen(Lang::ZhTw, Aspect::Wide, "Haze");
+            s.background = Some(background);
+            let path = dir.join(format!("{name}.png"));
+            shooter.shoot(&s, &Scene::Initial, true, &path).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

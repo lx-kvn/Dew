@@ -97,8 +97,8 @@ use stub::secure;
 use stub::self_delete::{self, ARG_FROM, ARG_PARENT};
 use stub::silent::{self, args::Job, code::Code};
 use stub::ui::{
-    self, AppIcon, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Mode as UiMode, Notifier,
-    Outcome as UiOutcome, ScopeOption, ScopeTarget, Screen, Worker, texts,
+    self, AppIcon, Aspect, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Mode as UiMode,
+    Notifier, Outcome as UiOutcome, ScopeOption, ScopeTarget, Screen, Worker, texts,
 };
 use stub::undo::{Outcome, Report};
 use stub::uninstall::recycle::{Bin, BinError, Capacity, Leftovers, Recycled};
@@ -857,6 +857,8 @@ fn screen_from_check(check: &Check, lang: Lang) -> Screen {
         scope: None,
         blocked: None,
         elevated: false,
+        aspect: Aspect::Standard,
+        background: None,
     }
 }
 
@@ -2626,6 +2628,8 @@ fn uninstall_screen(
         }),
         blocked: None,
         elevated,
+        aspect: Aspect::Standard,
+        background: None,
     })
 }
 

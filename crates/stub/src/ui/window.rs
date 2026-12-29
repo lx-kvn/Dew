@@ -20,13 +20,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result};
 
-use super::gfx::{Fonts, Gfx, IconSources};
+use super::gfx::{BackgroundSources, Fonts, Gfx, IconSources};
 use super::texts;
-use super::view::{Action, App, H, ICON, InUseSlot, RecycledSlot, W};
+use super::view::{Action, App, ICON, InUseSlot, RecycledSlot};
 use super::{Mode, Outcome, Recycled, Screen, Worker};
 use crate::busy::BusyApp;
 use crate::product::PRODUCT_NAME;
-use ui::system::{disable_ime, ms_since_process_start, system_dark, system_reduced_motion};
+use ui::system::{
+    disable_ime, ms_since_process_start, system_dark, system_high_contrast, system_reduced_motion,
+};
 
 const WM_PROGRESS: u32 = WM_APP + 1;
 const WM_DONE: u32 = WM_APP + 2;
@@ -186,6 +188,11 @@ struct Res {
     d2d: ID2D1Factory,
     wic: IWICImagingFactory,
     icons: IconSources,
+    background: BackgroundSources,
+    /// [`RunOptions::dark`] 指定的深淺色。`None` 是跟系統
+    forced_dark: Option<bool>,
+    /// 系統的高對比。開啟時不畫背景圖
+    high_contrast: bool,
     gfx: Option<Gfx>,
     first_frame: bool,
     /// 動畫中每一格：開始時間、處理了幾則訊息、處理訊息多久、畫多久、等螢幕多久（ms），攢一批再寫檔
@@ -230,8 +237,47 @@ fn with_res<R>(f: impl FnOnce(&mut Res) -> R) -> Option<R> {
     RES.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
 }
 
+/// 依系統的深淺色和高對比決定要不要畫背景圖、畫哪一張，並同步視窗邊框的深淺色。
+/// 同時丟掉畫圖資源，讓下一格依新的圖片重建。
+fn apply_backdrop(hwnd: HWND) {
+    let Some(dark) = with_app(|a| a.dark) else {
+        return;
+    };
+    let Some(luminance) = with_res(|r| {
+        r.gfx = None;
+        if r.high_contrast {
+            None
+        } else {
+            r.background.pick(dark).map(|p| p.luminance)
+        }
+    }) else {
+        return;
+    };
+    let effective = with_app(|a| {
+        a.set_backdrop(luminance);
+        a.is_dark()
+    });
+    if let Some(dark) = effective {
+        set_dark_frame(hwnd, dark);
+    }
+}
+
+fn set_dark_frame(hwnd: HWND, dark: bool) {
+    let dark_bool = BOOL(dark as i32);
+    // SAFETY: hwnd 是本程式的視窗，參數大小正確
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_bool as *const BOOL as _,
+            size_of::<BOOL>() as u32,
+        );
+    }
+}
+
 fn render(hwnd: HWND, pace: bool) {
-    let (dpi, animating) = with_app(|a| (a.dpi, a.animating())).unwrap_or((96.0, false));
+    let (dpi, animating, dark) =
+        with_app(|a| (a.dpi, a.animating(), a.dark)).unwrap_or((96.0, false, false));
     with_res(|r| {
         if r.gfx.is_none() {
             let mut rc = RECT::default();
@@ -255,7 +301,10 @@ fn render(hwnd: HWND, pace: bool) {
             // SAFETY: 一般 COM 呼叫
             let made = unsafe { r.d2d.CreateHwndRenderTarget(&props, &hprops) }.and_then(|h| {
                 let rt: ID2D1RenderTarget = h.cast()?;
-                Gfx::new(&r.d2d, &r.wic, rt, &r.icons, ICON, dpi)
+                let picture = (!r.high_contrast)
+                    .then(|| r.background.pick(dark))
+                    .flatten();
+                Gfx::new(&r.d2d, &r.wic, rt, &r.icons, ICON, dpi, picture)
             });
             match made {
                 Ok(g) => r.gfx = Some(g),
@@ -517,12 +566,28 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
-            let dark = system_dark();
+            let forced = with_res(|r| r.forced_dark).flatten();
+            let dark = forced.unwrap_or_else(system_dark);
             let reduced = system_reduced_motion();
-            with_app(|a| {
+            let high_contrast = system_high_contrast();
+            let dark_changed = with_app(|a| {
+                let changed = a.dark != dark;
                 a.dark = dark;
                 a.reduced = reduced;
-            });
+                changed
+            })
+            .unwrap_or(false);
+            let changed = with_res(|r| {
+                let changed = dark_changed || r.high_contrast != high_contrast;
+                r.high_contrast = high_contrast;
+                // 沒有背景圖時不用重建畫圖資源
+                changed && !r.background.is_empty()
+            })
+            .unwrap_or(false);
+            // 邊框的深淺色和背景圖要一起更新
+            if changed {
+                apply_backdrop(hwnd);
+            }
             invalidate(hwnd);
             // SAFETY: 其他處理交給系統
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -599,6 +664,9 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let fonts = Fonts::new(&dw, screen.lang)?;
         let icons = IconSources::load(&wic, &screen.icon);
+        let background = BackgroundSources::load(&wic, screen.background.as_ref());
+        let (width, height) = screen.aspect.size();
+        let (width, height) = (width as f32, height as f32);
 
         let dark = options.dark.unwrap_or_else(system_dark);
         let reduced = system_reduced_motion();
@@ -616,8 +684,8 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
         let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let dpi = GetDpiForSystem() as f32;
         let (w, h) = (
-            (W * dpi / 96.0).round() as i32,
-            (H * dpi / 96.0).round() as i32,
+            (width * dpi / 96.0).round() as i32,
+            (height * dpi / 96.0).round() as i32,
         );
         let mut area = RECT::default();
         let _ = SystemParametersInfoW(
@@ -654,13 +722,7 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
             &round as *const _ as _,
             size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
         );
-        let dark_bool = BOOL(dark as i32);
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark_bool as *const BOOL as _,
-            size_of::<BOOL>() as u32,
-        );
+        set_dark_frame(hwnd, dark);
         let cloak = BOOL(1);
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -690,6 +752,9 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
                 d2d,
                 wic,
                 icons,
+                background,
+                forced_dark: options.dark,
+                high_contrast: system_high_contrast(),
                 gfx: None,
                 first_frame: true,
                 frame_log: options.frame_log.clone(),
@@ -697,10 +762,11 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
                 last_draw: (0.0, 0.0),
             })
         });
+        apply_backdrop(hwnd);
         if real_dpi != dpi {
             let (w, h) = (
-                (W * real_dpi / 96.0).round() as i32,
-                (H * real_dpi / 96.0).round() as i32,
+                (width * real_dpi / 96.0).round() as i32,
+                (height * real_dpi / 96.0).round() as i32,
             );
             let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER);
         }

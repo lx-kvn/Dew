@@ -14,6 +14,7 @@ mod view;
 mod window;
 
 pub use ::ui::i18n::Lang;
+pub use payload::Aspect;
 pub use shots::{Scene, Shooter};
 pub use window::{Notifier, RunOptions, run, run_with};
 
@@ -59,6 +60,18 @@ pub struct Screen {
     /// 畫面的行程是否已經有系統管理員權限。只有解除安裝畫面使用。`true` 時不會出現權限確認
     /// 視窗，所以不顯示盾牌。
     pub elevated: bool,
+    /// 視窗的比例（ADR-0023）。解除安裝畫面固定是 `Aspect::Standard`。
+    pub aspect: Aspect,
+    /// 背景圖。解除安裝畫面固定是 `None`。
+    pub background: Option<Background>,
+}
+
+/// 安裝畫面的背景圖。內容是 PNG 或 JPEG 檔。
+#[derive(Clone, Debug)]
+pub struct Background {
+    pub image: Vec<u8>,
+    /// 深色模式使用的圖片。沒有時兩種模式共用 `image`。
+    pub dark: Option<Vec<u8>>,
 }
 
 /// 拖曳頁下方範圍的勾選框。`Screen::scope` 是 `None` 時不畫。

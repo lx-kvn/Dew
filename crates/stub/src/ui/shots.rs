@@ -12,8 +12,8 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::core::{HSTRING, Result};
 
-use super::gfx::{Fonts, Gfx, IconSources};
-use super::view::{App, H, ICON, W};
+use super::gfx::{BackgroundSources, Fonts, Gfx, IconSources};
+use super::view::{App, ICON};
 use super::{Lang, Outcome, Recycled, Screen};
 use crate::busy::BusyApp;
 
@@ -59,8 +59,6 @@ pub struct Shooter {
     dw: IDWriteFactory,
     wic: IWICImagingFactory,
     fonts: Fonts,
-    bmp: IWICBitmap,
-    rt: ID2D1RenderTarget,
     /// 放大倍率，2 代表 192 DPI。
     scale: f32,
 }
@@ -75,9 +73,30 @@ impl Shooter {
             let wic: IWICImagingFactory =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
             let fonts = Fonts::new(&dw, lang)?;
-            let (pw, ph) = ((W * scale) as u32, (H * scale) as u32);
-            let bmp =
-                wic.CreateBitmap(pw, ph, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
+            Ok(Self {
+                d2d,
+                dw,
+                wic,
+                fonts,
+                scale,
+            })
+        }
+    }
+
+    /// 畫布大小依照視窗的比例。
+    fn canvas(&self, width: u32, height: u32) -> Result<(IWICBitmap, ID2D1RenderTarget)> {
+        let (pw, ph) = (
+            (width as f32 * self.scale) as u32,
+            (height as f32 * self.scale) as u32,
+        );
+        // SAFETY: 一般 COM 呼叫
+        unsafe {
+            let bmp = self.wic.CreateBitmap(
+                pw,
+                ph,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapCacheOnLoad,
+            )?;
             let props = D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                 pixelFormat: D2D1_PIXEL_FORMAT {
@@ -86,20 +105,12 @@ impl Shooter {
                 },
                 ..Default::default()
             };
-            let rt = d2d.CreateWicBitmapRenderTarget(&bmp, &props)?;
-            Ok(Self {
-                d2d,
-                dw,
-                wic,
-                fonts,
-                bmp,
-                rt,
-                scale,
-            })
+            let rt = self.d2d.CreateWicBitmapRenderTarget(&bmp, &props)?;
+            Ok((bmp, rt))
         }
     }
 
-    /// 畫一格存成 `path`（PNG）。
+    /// 畫一格存成 `path`（PNG）。`dark` 是系統的深淺色。
     pub fn shoot(&self, screen: &Screen, scene: &Scene, dark: bool, path: &Path) -> Result<()> {
         let mut app = App::new(
             96.0 * self.scale,
@@ -109,6 +120,9 @@ impl Shooter {
             dark,
             false,
         );
+        let background = BackgroundSources::load(&self.wic, screen.background.as_ref());
+        let picture = background.pick(dark);
+        app.set_backdrop(picture.map(|p| p.luminance));
         match scene {
             Scene::Initial => {}
             Scene::Dragging => app.shot_dragging(),
@@ -139,13 +153,16 @@ impl Shooter {
             }
         }
         let icons = IconSources::load(&self.wic, &screen.icon);
+        let (width, height) = screen.aspect.size();
+        let (bmp, rt) = self.canvas(width, height)?;
         let g = Gfx::new(
             &self.d2d,
             &self.wic,
-            self.rt.clone(),
+            rt,
             &icons,
             ICON,
             96.0 * self.scale,
+            picture,
         )?;
         // SAFETY: BeginDraw/EndDraw 成對
         unsafe {
@@ -153,7 +170,7 @@ impl Shooter {
             app.draw(&g);
             g.rt.EndDraw(None, None)?;
         }
-        save_png(&self.wic, &self.bmp, path)
+        save_png(&self.wic, &bmp, path)
     }
 }
 

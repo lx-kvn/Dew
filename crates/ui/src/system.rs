@@ -2,6 +2,7 @@
 
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Registry::*;
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Input::Ime::{HIMC, ImmAssociateContext};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, w};
@@ -51,6 +52,25 @@ pub fn system_reduced_motion() -> bool {
         )
     };
     ok.is_ok() && !on.as_bool()
+}
+
+/// 系統是不是開啟了高對比。讀不到時當作沒有開啟。
+pub fn system_high_contrast() -> bool {
+    let size = size_of::<HIGHCONTRASTW>() as u32;
+    let mut info = HIGHCONTRASTW {
+        cbSize: size,
+        ..Default::default()
+    };
+    // SAFETY: 輸出參數是本函式擁有的，cbSize 已設好
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            size,
+            Some(&mut info as *mut HIGHCONTRASTW as _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    ok.is_ok() && (info.dwFlags.0 & HCF_HIGHCONTRASTON.0) != 0
 }
 
 /// 讓視窗不使用輸入法。輸入法在中文或日文模式會先處理空白鍵，視窗就收不到。

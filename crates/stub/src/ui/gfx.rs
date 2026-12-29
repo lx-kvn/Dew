@@ -9,11 +9,11 @@ use windows::core::Result;
 
 use ui::color::rgba;
 use ui::i18n::{Lang, font_locale};
-use ui::image::{exe_icon, png, stock_icon, to_d2d};
+use ui::image::{Picture, cover, exe_icon, picture, png, stock_icon, to_d2d};
 use ui::shadow::IconShadows;
 use ui::text::{Align, Face, format, has_family};
 
-use super::AppIcon;
+use super::{AppIcon, Background};
 
 // ---------- 字型 ----------
 
@@ -110,6 +110,37 @@ impl IconSources {
     }
 }
 
+// ---------- 背景圖 ----------
+
+/// 解碼完成的背景圖。解不開的那一張是 `None`。
+pub struct BackgroundSources {
+    light: Option<Picture>,
+    dark: Option<Picture>,
+}
+
+impl BackgroundSources {
+    pub fn load(wic: &IWICImagingFactory, background: Option<&Background>) -> Self {
+        let decode = |bytes: &[u8]| picture(wic, bytes, ui::color::LIGHT_BG);
+        Self {
+            light: background.and_then(|b| decode(&b.image)),
+            dark: background.and_then(|b| b.dark.as_deref()).and_then(decode),
+        }
+    }
+
+    /// 沒有任何可以畫的圖片。
+    pub fn is_empty(&self) -> bool {
+        self.light.is_none() && self.dark.is_none()
+    }
+
+    /// 目前要使用的圖片。深色模式而且有深色的圖片時用深色的，其他情況用一般的。
+    pub fn pick(&self, system_dark: bool) -> Option<&Picture> {
+        match &self.dark {
+            Some(d) if system_dark => Some(d),
+            _ => self.light.as_ref(),
+        }
+    }
+}
+
 // ---------- 一個畫布（視窗或截圖）用的資源 ----------
 
 pub struct Gfx {
@@ -122,6 +153,8 @@ pub struct Gfx {
     pub trash: Option<ID2D1Bitmap>,
     pub trash_full: Option<ID2D1Bitmap>,
     pub shield: Option<ID2D1Bitmap>,
+    /// 裁切縮放成剛好填滿畫布實體像素的背景圖
+    pub background: Option<ID2D1Bitmap>,
     /// App 圖示和資料夾各自的影子（照各自的形狀算）
     pub app_shadow: IconShadows,
     pub folder_shadow: IconShadows,
@@ -135,6 +168,7 @@ impl Gfx {
         icons: &IconSources,
         icon_dip: f32,
         dpi: f32,
+        background: Option<&Picture>,
     ) -> Result<Self> {
         // SAFETY: 一般 COM 呼叫
         unsafe {
@@ -156,7 +190,11 @@ impl Gfx {
             let px = (icon_dip * dpi / 96.0).round() as u32;
             let mk =
                 |s: &Option<IWICBitmap>| s.as_ref().and_then(|s| to_d2d(wic, &rt, s, px, dpi).ok());
+            let size = rt.GetPixelSize();
+            let background =
+                background.and_then(|p| cover(wic, &rt, &p.bmp, size.width, size.height, dpi).ok());
             Ok(Self {
+                background,
                 app_shadow: IconShadows::new(wic, &rt, icons.app.as_ref(), px, dpi),
                 folder_shadow: IconShadows::new(wic, &rt, icons.folder.as_ref(), px, dpi),
                 app: mk(&icons.app),

@@ -3,6 +3,7 @@
 //! 負載接在空殼程式本體後面，起點是 exe 最後一個區段的結尾（ADR-0001）。
 //! 讀的是外來的檔案，所以任何輸入都只能得到錯誤或正確的資料，不能讓程式崩潰或吃光記憶體。
 
+mod background;
 mod error;
 mod file_type;
 mod format;
@@ -12,6 +13,7 @@ mod read;
 pub mod version;
 mod write;
 
+pub use background::Aspect;
 pub use error::PayloadError;
 pub use file_type::{
     FileType, FileTypeError, MAX_EXT_LEN, MAX_FILE_TYPES, MAX_TYPE_NAME_LEN, check_file_types,

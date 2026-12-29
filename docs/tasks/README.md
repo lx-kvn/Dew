@@ -311,6 +311,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [186](m8/186-file-types-field.md) | 打包工具的檔案類型欄位 | 否 | DeepSeek | Opus | 完成 |
 | [187](m8/187-form-scroll.md) | 填資料頁放不下時可以捲動 | 否 | Sonnet | Opus，手感由使用者確認 | 完成 |
 | [188](m8/188-quiet-tests.md) | 執行測試時不跳出視窗 | 是，只改測試 | Sonnet | Opus | 完成 |
+| [189](m8/189-background-view.md) | 安裝畫面的四種比例和背景圖 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
 
 ## 全部單子共用的規定
 

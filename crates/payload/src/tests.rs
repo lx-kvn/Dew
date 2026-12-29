@@ -1547,3 +1547,18 @@ fn 檔案類型_含有_exe_時讀取和寫入都失敗() {
     };
     assert!(msg.starts_with("file_types "), "{msg}");
 }
+
+#[test]
+fn 視窗比例以字串寫出和讀回() {
+    for (aspect, text) in Aspect::ALL.into_iter().zip(["10:7", "16:9", "4:3", "1:1"]) {
+        let json = serde_json::to_string(&aspect).unwrap();
+        assert_eq!(json, format!("\"{text}\""));
+        assert_eq!(serde_json::from_str::<Aspect>(&json).unwrap(), aspect);
+        let (w, h) = aspect.size();
+        let (a, b) = text.split_once(':').unwrap();
+        let (a, b): (u32, u32) = (a.parse().unwrap(), b.parse().unwrap());
+        assert_eq!(w * b, h * a, "{text}");
+    }
+    assert!(serde_json::from_str::<Aspect>("\"3:2\"").is_err());
+    assert_eq!(Aspect::default(), Aspect::Standard);
+}
