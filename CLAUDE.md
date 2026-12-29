@@ -9,7 +9,7 @@
 - **名稱是 Dew**（2026-12-12 定案，GitHub 上沒有同類工具撞名）。程式碼裡會出現在使用者電腦上的名字一律從 `product.rs` 的常數拿，不要到處寫死。
 - 技術：Rust + `windows` crate。安裝檔的畫面不用介面框架，自己用 Win32 + Direct2D + DirectWrite 畫，預設用 CPU 畫（ADR-0005）。打包工具 `Dew.exe` 也用同樣的方式自己畫（ADR-0010）。
 - 本機 Rust 是 1.93，`Cargo.toml` 寫 `rust-version = "1.93"`（edition 2024）。不要擅自更新使用者電腦上的 Rust。
-- 介面走 Apple 風格。Claude Code 做介面、動畫前先載入 `apple-design` skill。
+- 介面走 Apple 風格。Claude Code 做介面、動畫前先載入 `apple-design` skill。設計或修改畫面之前也要先讀 `ui-design` skill，避免畫面看起來像 AI 產生的。
 - 畫 App 圖示一律用使用者給的 Apple 圓角範本（Affinity 檔）：`../素材/App Icon 範本/`（repo 上一層）。`App Icon 範本.af` 是滿版的，`App Icon 完整範本.af` 含陰影跟留白。`App Icon 圖標繪製範本.af`／`.svg` 多了輔助線（米字線、128 一格的格線、三個同心圓），畫新圖示時拿來對齊；它的圓角曲線跟 `App Icon 曲線範本.svg` 一樣。
 
 ## 文件地圖
