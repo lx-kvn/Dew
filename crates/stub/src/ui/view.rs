@@ -204,6 +204,8 @@ struct Measured {
     /// 兩個範圍的安裝路徑中較寬的那一個
     path_w: f32,
     scope_w: Option<f32>,
+    /// 拒絕說明的寬度
+    denied_w: f32,
     /// 圖片上 App 名稱和目的地名稱的寬度
     name_w: [f32; 2],
     /// 進度文字和取消中的文字較寬的那一個，進度條的左緣由它決定
@@ -555,6 +557,18 @@ fn best_breaks(
         );
         chosen.pop();
     }
+}
+
+/// 使用拖曳頁位置的圖片區，會隨頁面改變的部分。
+struct HomeStage<'a> {
+    /// 原位淡影的不透明度
+    ghost: f32,
+    /// 資料夾的大小
+    scale: f32,
+    /// 畫在圖片區原位的 App 圖示的不透明度
+    icon: f32,
+    /// 畫在資訊區上面的拖曳中圖示，以及它的不透明度
+    dragged: Option<(&'a Drag, f32)>,
 }
 
 pub enum Page {
@@ -3785,7 +3799,16 @@ impl App {
             let w = avail - if icon { bar::NOTE_ICON } else { 0.0 };
             let h = measure(&self.dw, &text, &self.fonts.bar_wrap, w).1;
             let lines = (h / bar::LINE).round().max(1.0) as u32;
-            (text, Note { lines, icon })
+            let mut full = width(&text, &self.fonts.bar_wrap);
+            if icon {
+                full += bar::NOTE_ICON;
+            }
+            let note = Note {
+                lines,
+                icon,
+                width: full,
+            };
+            (text, note)
         });
         let other = self.s.scope.as_ref().and_then(|s| s.other.as_ref());
         let path_w = std::iter::once(&self.s.install_path)
@@ -3806,6 +3829,7 @@ impl App {
             note,
             path_w,
             scope_w,
+            denied_w: width(self.tr(texts::DENIED), &self.fonts.bar),
             name_w,
             progress_w,
         }
@@ -3817,6 +3841,7 @@ impl App {
             w: self.layout.w,
             h: self.layout.h,
             denied,
+            denied_w: m.map_or(0.0, |m| m.denied_w),
             note: m.and_then(|m| m.note.as_ref()).map(|n| n.1),
             path_w: m.map_or(0.0, |m| m.path_w),
             scope_w: m.and_then(|m| m.scope_w),
@@ -3840,6 +3865,11 @@ impl App {
             h: self.layout.h,
             title_w: width(&i.title, &self.fonts.bar_title),
             msg_h,
+            msg_w: if i.msg.contains('\n') {
+                f32::INFINITY
+            } else {
+                width(&i.msg, &self.fonts.bar_wrap)
+            },
             lines: i.lines.len(),
             buttons: i
                 .buttons
@@ -3989,7 +4019,11 @@ impl App {
             }
             None => draw(&self.page, 1.0),
         };
-        pages(&|p, a| self.draw_stage_page(g, t, stage, p, a));
+        let home = self.home_stage();
+        match &home {
+            Some(h) => self.draw_home(g, t, stage, h),
+            None => pages(&|p, a| self.draw_stage_page(g, t, stage, p, a)),
+        }
 
         let k = self.dpi / 96.0;
         let Layout { w, h, .. } = self.layout;
@@ -4007,11 +4041,16 @@ impl App {
         unsafe { g.rt.PopAxisAlignedClip() };
 
         // 拖著的圖示畫在資訊區的上面
-        match (&self.page, &self.prev) {
-            (Page::Drag(d), prev) => {
+        match (home, &self.page, &self.prev) {
+            (Some(h), _, _) => {
+                if let Some((d, a)) = h.dragged {
+                    self.draw_dragged(g, d, a);
+                }
+            }
+            (None, Page::Drag(d), prev) => {
                 self.draw_dragged(g, d, if prev.is_some() { into } else { 1.0 });
             }
-            (Page::Info(_), Some(Page::Drag(d))) => self.draw_dragged(g, d, out),
+            (None, Page::Info(_), Some(Page::Drag(d))) => self.draw_dragged(g, d, out),
             _ => {}
         }
         self.draw_staged_close(g, t, stage);
@@ -4067,33 +4106,134 @@ impl App {
         self.text(g, s, &self.fonts.name, name_rect(center), color, a);
     }
 
+    /// 這個頁面的圖片區是否使用拖曳頁的位置。拖曳頁本身，以及沒有安裝或還沒有安裝的結果頁
+    /// 都使用。資訊區太高、會蓋到名稱的結果頁不使用。
+    fn at_home(&self, p: &Page) -> bool {
+        match p {
+            Page::Drag(_) => true,
+            Page::Info(i) => {
+                let lowest = self.layout.name_center(true).1;
+                i.glyph != Glyph::Check && self.info_bar(i).top >= lowest + 16.0
+            }
+        }
+    }
+
+    /// App 圖示停在原位時的不透明度。圖示不在原位時是 `None`。
+    fn resting_icon(&self, p: &Page) -> Option<f32> {
+        match p {
+            Page::Info(_) => Some(1.0),
+            Page::Drag(d) => {
+                let a = d.icon_alpha(&self.layout);
+                let near = d.x.x.abs() < 0.5
+                    && d.y.x.abs() < 0.5
+                    && (d.scale.x - 1.0).abs() < 0.01
+                    && d.lift.x.abs() < 0.01;
+                (near || a <= 0.002).then_some(a)
+            }
+        }
+    }
+
+    /// 目前的頁面和換出的頁面都使用拖曳頁的位置時，圖片區要怎麼畫。這時資料夾、箭頭和
+    /// 名稱直接畫在原位，只有淡影和 App 圖示交叉淡化，不經過換頁的淡出和淡入。
+    fn home_stage(&self) -> Option<HomeStage<'_>> {
+        if !self.at_home(&self.page) || self.prev.as_ref().is_some_and(|p| !self.at_home(p)) {
+            return None;
+        }
+        let ghost = |p: &Page| match p {
+            Page::Drag(d) => d.ghost.x,
+            Page::Info(_) => 0.0,
+        };
+        let scale = |p: &Page| match p {
+            Page::Drag(d) => d.tgt.x * d.spit.x,
+            Page::Info(_) => 1.0,
+        };
+        let Some(prev) = &self.prev else {
+            let dragged = match &self.page {
+                Page::Drag(d) => Some((d, 1.0)),
+                Page::Info(_) => None,
+            };
+            return Some(HomeStage {
+                ghost: ghost(&self.page),
+                scale: scale(&self.page),
+                icon: if dragged.is_some() { 0.0 } else { 1.0 },
+                dragged,
+            });
+        };
+        let f = self.fade.x.clamp(0.0, 1.0);
+        let mix = |from: f32, to: f32| from + (to - from) * f;
+        let (icon, dragged) = match (self.resting_icon(prev), self.resting_icon(&self.page)) {
+            (Some(from), Some(to)) => (mix(from, to), None),
+            _ => {
+                // 圖示不在原位的拖曳頁照原本的位置畫，和原位的圖示交叉淡化
+                let info = |p: &Page| f32::from(u8::from(matches!(p, Page::Info(_))));
+                let dragged = match (&self.page, prev) {
+                    (Page::Drag(d), _) => Some((d, f)),
+                    (_, Page::Drag(d)) => Some((d, 1.0 - f)),
+                    _ => None,
+                };
+                (mix(info(prev), info(&self.page)), dragged)
+            }
+        };
+        Some(HomeStage {
+            ghost: mix(ghost(prev), ghost(&self.page)),
+            scale: mix(scale(prev), scale(&self.page)),
+            icon,
+            dragged,
+        })
+    }
+
+    /// 拖曳頁位置的圖片區。被拖曳的 App 圖示另外畫在資訊區的上面。
+    fn draw_home(&self, g: &Gfx, t: &Theme, stage: &StageStyle, h: &HomeStage) {
+        let l = self.layout;
+        let labels = [self.s.name.as_str(), self.tr(texts::TARGET_INSTALL)];
+        // 光暈畫在圖示下面
+        for (i, halo) in stage.name_halos.iter().enumerate() {
+            let center = l.name_center(i == 1);
+            self.draw_halo(g, halo.as_ref(), center, stage.names[i], 1.0);
+        }
+        self.icon_shadow(g, &g.folder_shadow, REST_LIFT, l.target, h.scale, 1.0);
+        self.icon(g, g.folder.as_ref(), l.target.0, l.target.1, h.scale, 1.0);
+        self.draw_staged_arrow(g, t, stage, 1.0);
+        let ghost = Theme {
+            text: stage.text,
+            ..*t
+        };
+        let (hx, hy) = l.home;
+        self.silhouette(g, &ghost, g.app.as_ref(), hx, hy, h.ghost);
+        for (i, s) in labels.iter().enumerate() {
+            let center = l.name_center(i == 1);
+            let name = (*s, self.name_width(i));
+            self.draw_name(g, (t, stage), name, (center, stage.names[i]), 1.0);
+        }
+        if h.icon > 0.002 {
+            self.icon_shadow(g, &g.app_shadow, REST_LIFT, l.home, 1.0, h.icon);
+            self.icon(g, g.app.as_ref(), hx, hy, 1.0, h.icon);
+        }
+    }
+
+    /// 不使用拖曳頁位置的結果頁：剩下的空間夠高時，只顯示置中的 App 圖示和名稱。
+    /// 拖曳頁一律使用 `draw_home`。
     fn draw_stage_page(&self, g: &Gfx, t: &Theme, stage: &StageStyle, p: &Page, a: f32) {
         let n = &self.s.name;
         match p {
             Page::Drag(d) => {
-                let l = self.layout;
-                let target = self.tr(texts::TARGET_INSTALL);
-                let labels = [n.as_str(), target];
-                // 光暈畫在圖示下面
-                for (i, halo) in stage.name_halos.iter().enumerate() {
-                    let center = l.name_center(i == 1);
-                    self.draw_halo(g, halo.as_ref(), center, stage.names[i], a);
-                }
-                let scale = d.tgt.x * d.spit.x;
-                self.icon_shadow(g, &g.folder_shadow, REST_LIFT, l.target, scale, a);
-                self.icon(g, g.folder.as_ref(), l.target.0, l.target.1, scale, a);
-                self.draw_staged_arrow(g, t, stage, a);
-                let ghost = Theme {
-                    text: stage.text,
-                    ..*t
+                // 和另一個不使用原位的結果頁交換時，整個拖曳頁一起淡化
+                let h = HomeStage {
+                    ghost: d.ghost.x,
+                    scale: d.tgt.x * d.spit.x,
+                    icon: 0.0,
+                    dragged: None,
                 };
-                let (hx, hy) = l.home;
-                self.silhouette(g, &ghost, g.app.as_ref(), hx, hy, d.ghost.x * a);
-                for (i, s) in labels.iter().enumerate() {
-                    let center = l.name_center(i == 1);
-                    let name = (*s, self.name_width(i));
-                    self.draw_name(g, (t, stage), name, (center, stage.names[i]), a);
-                }
+                self.draw_home(g, t, stage, &h);
+            }
+            Page::Info(_) if self.at_home(p) => {
+                let h = HomeStage {
+                    ghost: 0.0,
+                    scale: 1.0,
+                    icon: 1.0,
+                    dragged: None,
+                };
+                self.draw_home(g, t, stage, &h);
             }
             Page::Info(i) => {
                 let space = self.layout.h - self.info_bar(i).height;
@@ -4185,16 +4325,12 @@ impl App {
                 // 換行格式的基線在上緣下方 14，單行框在 13.2
                 let top = r.top - 0.8;
                 let area = rect(left, top, r.right, r.bottom + 2.0);
-                self.text(g, text, &self.fonts.bar_wrap, area, t.text, rows);
+                self.draw_note(g, text, area, t.text, rows);
             }
-            self.text(
-                g,
-                &self.s.install_path,
-                &self.fonts.bar_path,
-                layout.path,
-                t.sub,
-                rows,
-            );
+            if let Some(r) = layout.path {
+                let path = &self.s.install_path;
+                self.text(g, path, &self.fonts.bar_path, r, t.sub, rows);
+            }
             self.draw_bar_scope(g, t, &layout, rows);
         }
         if content > 0.002 {
@@ -4223,6 +4359,35 @@ impl App {
                     g.rt.FillRoundedRectangle(&rr(fill.max(4.0)), g.color(t.progress, content));
                 }
             }
+        }
+    }
+
+    /// 版本或降版警告。換行時行距和資訊區各列的間距相同。
+    fn draw_note(&self, g: &Gfx, s: &str, r: D2D_RECT_F, c: D2D1_COLOR_F, a: f32) {
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        // SAFETY: 一般 DirectWrite 和 Direct2D 呼叫。文字版面只改自己的行距，不影響共用的格式
+        unsafe {
+            let Ok(layout) = self
+                .dw
+                .CreateTextLayout(&wide(s), &self.fonts.bar_wrap, w, h)
+            else {
+                return;
+            };
+            if layout
+                .SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, bar::ROW, 14.0)
+                .is_err()
+            {
+                return;
+            }
+            g.rt.DrawTextLayout(
+                Vector2 {
+                    X: r.left,
+                    Y: r.top,
+                },
+                &layout,
+                g.color(c, a),
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
         }
     }
 
@@ -7506,7 +7671,7 @@ mod background_tests {
             assert_within(r, &above, context);
         }
         let area = bar_area(a);
-        let mut rows = vec![bar.path];
+        let mut rows: Vec<D2D_RECT_F> = bar.path.into_iter().collect();
         rows.extend(bar.denied);
         rows.extend(bar.note);
         rows.extend(bar.scope);
@@ -7775,18 +7940,166 @@ mod background_tests {
         s
     }
 
+    /// 使用一般長度的名稱和路徑，整台電腦的範圍可以選。
+    fn usual(lang: Lang, aspect: Aspect, kind: InstallKind) -> Screen {
+        let mut s = screen(lang, aspect, "Dew");
+        s.install_path = "C:\\Users\\x\\AppData\\Local\\Programs\\Dew".into();
+        s.kind = kind;
+        s.new_version = "0.2.0".into();
+        s.scope = Some(ScopeOption {
+            machine: false,
+            enabled: true,
+            other: Some(ScopeTarget {
+                install_path: "C:\\Program Files\\Dew".into(),
+                conflict: None,
+            }),
+        });
+        s
+    }
+
+    fn done_outcome() -> Outcome {
+        Outcome::Installed {
+            kept: vec![],
+            left_behind: false,
+            desktop_shortcut: true,
+        }
+    }
+
+    #[test]
+    fn 一般情況下資訊區高60() {
+        let from = |v: &str| v.to_string();
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for (label, kind) in [
+                    ("第一次安裝", InstallKind::Fresh),
+                    (
+                        "升級",
+                        InstallKind::Upgrade {
+                            from: from("0.1.0"),
+                        },
+                    ),
+                    (
+                        "降版",
+                        InstallKind::Downgrade {
+                            from: from("0.3.0"),
+                        },
+                    ),
+                ] {
+                    let s = usual(lang, aspect, kind);
+                    let open = make(s.clone(), Some(1.0));
+                    let mut working = make(s.clone(), Some(1.0));
+                    working.shot_working();
+                    let mut done = make(s.clone(), Some(1.0));
+                    done.show_result(&done_outcome());
+                    let mut failed = make(s.clone(), Some(1.0));
+                    failed.show_result(&Outcome::InstallRolledBack(Cause::DiskFull));
+                    assert_eq!(working.bar.target, open.bar.target);
+                    for (state, a) in [("開啟", &open), ("完成", &done), ("失敗", &failed)] {
+                        let height = a.bar.target;
+                        if lang == Lang::ZhTw {
+                            assert_eq!(height, 60.0, "{aspect:?} {label} {state}");
+                        } else if height != 60.0 {
+                            println!("{lang:?} {aspect:?} {label} {state}：{height}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 失敗頁使用拖曳頁的位置_成功頁置中() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                let s = usual(lang, aspect, InstallKind::Fresh);
+                let mut a = make(s.clone(), Some(1.0));
+                let before = a.layout;
+                a.show_result(&Outcome::InstallRolledBack(Cause::DiskFull));
+                let h = a.home_stage().expect("失敗頁使用原位");
+                assert_eq!((h.icon, h.ghost, h.scale), (1.0, 0.0, 1.0));
+                assert!(h.dragged.is_none());
+                assert_eq!(
+                    (a.layout.home, a.layout.target),
+                    (before.home, before.target)
+                );
+                // 圖示不能拖曳
+                assert_eq!(a.hit(before.home.0, before.home.1), Hit::None);
+                assert_eq!(a.hit(before.target.0, before.target.1), Hit::None);
+                let mut a = make(s, Some(1.0));
+                a.show_result(&done_outcome());
+                assert!(a.home_stage().is_none(), "{lang:?} {aspect:?}");
+            }
+        }
+        // 資訊區太高時不使用原位
+        let mut a = make(screen(Lang::ZhTw, Aspect::Wide, "Haze"), Some(1.0));
+        a.show_result(&long_done());
+        assert!(a.home_stage().is_none());
+    }
+
+    #[test]
+    fn 安裝中換到失敗頁時圖片區不淡出() {
+        for aspect in Aspect::ALL {
+            let mut a = make(usual(Lang::ZhTw, aspect, InstallKind::Fresh), Some(1.0));
+            a.shot_working();
+            a.work_done(Outcome::InstallRolledBack(Cause::DiskFull));
+            let mut icon = 0.0;
+            let mut fading = 0;
+            for _ in 0..360 {
+                a.advance(1.0 / 120.0);
+                // 原位的資料夾、箭頭和名稱一律以不透明繪製
+                let h = a.home_stage().expect("兩個頁面都使用原位");
+                assert_eq!(h.scale.round(), 1.0, "{aspect:?}");
+                assert!(h.icon >= icon - 0.01, "{aspect:?} {} {icon}", h.icon);
+                icon = h.icon;
+                fading += u32::from(a.prev.is_some());
+            }
+            assert!(matches!(a.page, Page::Info(_)) && a.prev.is_none());
+            assert!(fading > 0, "應該經過換頁");
+            assert_eq!(icon, 1.0);
+        }
+    }
+
+    #[test]
+    fn 撞名詢問頁返回時圖示保持不透明() {
+        let mut s = usual(Lang::ZhTw, Aspect::Standard, InstallKind::Fresh);
+        s.conflict = Some(ConflictPrompt {
+            existing: "Dew".into(),
+            proposed: Some("Dew 2".into()),
+            proposed_path: Some("C:\\Dew 2".into()),
+        });
+        let mut a = make(s, Some(1.0));
+        a.shot_conflict();
+        let Page::Info(i) = &a.page else {
+            panic!("應該是詢問頁");
+        };
+        let back = center(&a.info_bar(i).buttons[0]);
+        click(&mut a, back);
+        assert!(matches!(a.page, Page::Drag(_)) && a.prev.is_some());
+        for _ in 0..360 {
+            let h = a.home_stage().expect("兩個頁面都使用原位");
+            assert!(h.icon > 0.99 || h.dragged.is_some_and(|d| d.1 == 1.0));
+            a.advance(1.0 / 120.0);
+        }
+    }
+
     #[test]
     fn 降版警告在資訊區最上面() {
         for aspect in Aspect::ALL {
             let mut a = make(downgrade_screen(aspect), Some(1.0));
             let bar = a.drag_bar();
             let note = bar.note.expect("警告");
-            assert!(note.bottom <= bar.path.top, "{aspect:?}");
-            assert!(note.bottom <= bar.scope.expect("勾選框").top, "{aspect:?}");
+            assert!(note.bottom <= bar.path.expect("路徑").top, "{aspect:?}");
+            // 勾選框在右邊的正中間，或在警告下面的列
+            let scope = bar.scope.expect("勾選框");
+            assert!(
+                note.bottom <= scope.top || note.right + 16.0 <= scope.left + 6.0,
+                "{aspect:?}"
+            );
             let before = (a.layout.home, a.layout.target, bar.height);
             a.shot_denied();
             let denied = a.drag_bar();
-            assert_eq!(denied.height, before.2 + 20.0, "{aspect:?}");
+            assert!(denied.height > before.2, "{aspect:?}");
+            assert_eq!((denied.height - before.2) % 20.0, 0.0, "{aspect:?}");
             assert!(
                 denied.denied.expect("說明").bottom <= denied.note.expect("警告").top,
                 "{aspect:?}"
@@ -7895,7 +8208,7 @@ mod background_tests {
         let mut a = make(screen(Lang::ZhTw, Aspect::Portrait, "Haze"), Some(1.0));
         a.work_done(long_done());
         a.show_result(&long_done());
-        a.bar.x = 44.0;
+        a.bar.x = 60.0;
         let Page::Info(i) = &a.page else {
             panic!("應該是結果頁");
         };
@@ -8046,9 +8359,11 @@ mod background_tests {
         // 路徑不需要滑鼠移上去
         let a = make(screen(Lang::ZhTw, Aspect::Standard, "Haze"), Some(1.0));
         let bar = a.drag_bar();
-        assert_eq!(bar.height, 44.0);
-        assert!(bar.path.right - bar.path.left > 500.0);
-        assert!(bar.path.top >= bar.top);
+        assert_eq!(bar.height, 60.0);
+        let path = bar.path.expect("路徑");
+        let path_w = a.measured.as_ref().expect("量好的寬度").path_w;
+        assert!(path.right - path.left >= path_w.min(500.0));
+        assert!(path.top >= bar.top);
     }
 
     #[test]

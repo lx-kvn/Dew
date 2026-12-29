@@ -1,4 +1,4 @@
-//! 有背景圖時視窗下方資訊區的版面（ADR-0023、任務單 192）。只有位置的計算，不量測文字，
+//! 有背景圖時視窗下方資訊區的版面（ADR-0023、任務單 192、193）。只有位置的計算，不量測文字，
 //! 也不繪製。寬度和高度由呼叫的人量好傳入，座標是整個視窗的 DIP。
 
 use ui::geom::rect;
@@ -6,10 +6,14 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
 /// 資訊區左右的留白。
 pub const PAD: f32 = 16.0;
-/// 拖曳頁一列的高度，以及第一列中心到資訊區上緣的距離。
-const ROW: f32 = 20.0;
-const FIRST_ROW: f32 = 22.0;
-/// 會換行的文字每一行的高度。
+/// 資訊區在一般情況下的高度。
+pub const HEIGHT: f32 = 60.0;
+/// 拖曳頁一列的高度，以及超過一列時第一列中心到資訊區上緣的距離。
+pub const ROW: f32 = 20.0;
+const FIRST_ROW: f32 = 20.0;
+/// 結果頁高 60 的排法中，第二列中心到資訊區上緣的距離。
+const SECOND_ROW: f32 = 41.0;
+/// 結果頁清單和說明每一行的高度。
 pub const LINE: f32 = 18.0;
 /// 降版警告的三角形和後面的間距。
 pub const NOTE_ICON: f32 = 20.0;
@@ -42,6 +46,8 @@ pub struct Note {
     pub lines: u32,
     /// 前面有沒有三角形驚嘆號
     pub icon: bool,
+    /// 不換行時的寬度，包含三角形
+    pub width: f32,
 }
 
 /// 拖曳頁資訊區的內容。
@@ -51,8 +57,10 @@ pub struct DragInput {
     /// 視窗的高度
     pub h: f32,
     pub denied: bool,
+    /// 拒絕說明的寬度
+    pub denied_w: f32,
     pub note: Option<Note>,
-    /// 兩個範圍的安裝路徑中較寬的那一個
+    /// 兩個範圍的安裝路徑中較寬的那一個。0 代表沒有路徑
     pub path_w: f32,
     /// 勾選框連同盾牌和文字的寬度
     pub scope_w: Option<f32>,
@@ -65,52 +73,86 @@ pub struct DragBar {
     pub denied: Option<D2D_RECT_F>,
     /// 版本或警告。有三角形時，三角形也在這個範圍裡
     pub note: Option<D2D_RECT_F>,
-    pub path: D2D_RECT_F,
+    pub path: Option<D2D_RECT_F>,
     /// 勾選框的點擊範圍。方塊的左緣是 `left + 6`
     pub scope: Option<D2D_RECT_F>,
 }
 
-/// 由上到下是拒絕說明、版本或警告、路徑和勾選框。
+/// 勾選框放在哪裡。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ScopeSpot {
+    /// 右邊，在整個資訊區的垂直正中間
+    Middle,
+    /// 右邊，和路徑同一列
+    PathRow,
+    /// 靠左，獨自在最後一列
+    OwnRow,
+}
+
+/// 左邊由上到下是拒絕說明、版本或警告和路徑，勾選框依能不能放下決定位置。
 pub fn drag_bar(i: DragInput) -> DragBar {
-    let avail = i.w - PAD * 2.0;
-    // 路徑放得下，或剩下的寬度還夠用時，勾選框和路徑在同一列
-    let moved = i.scope_w.is_some_and(|s| {
-        let rest = avail - PATH_GAP - s;
-        i.path_w > rest && rest < PATH_MIN
-    });
     let note_lines = i.note.map_or(0, |n| n.lines.max(1));
-    let rows = u32::from(i.denied) + u32::from(i.note.is_some()) + 1 + u32::from(moved);
-    let extra = note_lines.saturating_sub(1) as f32 * LINE;
-    let height = 24.0 + ROW * rows as f32 + extra;
+    let has_path = i.path_w > 0.0;
+    let left_rows = u32::from(i.denied) + note_lines + u32::from(has_path);
+    let spot = i.scope_w.map(|s| {
+        // 勾選框在右邊時，左邊的內容最多可以有多寬
+        let beside = i.w - PAD * 2.0 - PATH_GAP - s;
+        let all_fit = (!i.denied || i.denied_w <= beside)
+            && i.note.is_none_or(|n| n.lines <= 1 && n.width <= beside)
+            && i.path_w <= beside;
+        let only_path = !i.denied && i.note.is_none();
+        if all_fit {
+            ScopeSpot::Middle
+        } else if !only_path && has_path && (i.path_w <= beside || beside >= PATH_MIN) {
+            // 版本或警告在自己的列，使用整個寬度
+            ScopeSpot::PathRow
+        } else {
+            ScopeSpot::OwnRow
+        }
+    });
+    let rows = left_rows + u32::from(spot == Some(ScopeSpot::OwnRow));
+    let height = HEIGHT + ROW * rows.saturating_sub(2) as f32;
     let top = i.h - height;
-    let mut cy = top + FIRST_ROW;
-    let full = |cy: f32, size: f32| line_rect(PAD, i.w - PAD, cy, size);
+    let mut cy = top + if rows > 1 { FIRST_ROW } else { height / 2.0 };
+    let limit = match (spot, i.scope_w) {
+        (Some(ScopeSpot::Middle), Some(s)) => i.w - PAD - s - PATH_GAP,
+        _ => i.w - PAD,
+    };
     let denied = i.denied.then(|| {
-        let r = full(cy, 13.0);
+        let r = line_rect(PAD, limit, cy, 13.0);
         cy += ROW;
         r
     });
     let note = i.note.map(|_| {
-        let first = full(cy, 13.0);
-        cy += ROW + extra;
-        rect(first.left, first.top, first.right, first.bottom + extra)
+        let first = line_rect(PAD, limit, cy, 13.0);
+        cy += ROW * note_lines as f32;
+        let bottom = first.bottom + ROW * (note_lines - 1) as f32;
+        rect(first.left, first.top, first.right, bottom)
     });
-    let path_cy = cy;
-    let scope_cy = if moved { cy + ROW } else { cy };
-    let scope = i.scope_w.map(|s| {
-        let l = i.w - PAD - s;
-        rect(l - 6.0, scope_cy - 11.0, i.w - PAD + 6.0, scope_cy + 11.0)
+    let path = has_path.then(|| {
+        let right = match (spot, i.scope_w) {
+            (Some(ScopeSpot::PathRow), Some(s)) => i.w - PAD - s - PATH_GAP,
+            _ => limit,
+        };
+        let r = line_rect(PAD, right, cy, 11.0);
+        cy += ROW;
+        r
     });
-    let right = match i.scope_w {
-        Some(s) if !moved => i.w - PAD - s - PATH_GAP,
-        _ => i.w - PAD,
-    };
+    let scope = spot.zip(i.scope_w).map(|(spot, s)| {
+        let (l, cy) = match spot {
+            ScopeSpot::Middle => (i.w - PAD - s, top + height / 2.0),
+            // `cy` 已經移到路徑的下一列
+            ScopeSpot::PathRow => (i.w - PAD - s, cy - ROW),
+            ScopeSpot::OwnRow => (PAD, cy),
+        };
+        rect(l - 6.0, cy - 11.0, l + s + 6.0, cy + 11.0)
+    });
     DragBar {
         top,
         height,
         denied,
         note,
-        path: line_rect(PAD, right, path_cy, 11.0),
+        path,
         scope,
     }
 }
@@ -123,6 +165,8 @@ pub struct InfoInput {
     pub title_w: f32,
     /// 說明換行之後的高度，沒有說明時是 0
     pub msg_h: f32,
+    /// 說明不換行時的寬度。說明內含換行字元時是無限大
+    pub msg_w: f32,
     /// 清單的項目數
     pub lines: usize,
     /// 按鈕的寬度，由左到右
@@ -170,26 +214,37 @@ pub fn info_bar(i: &InfoInput) -> InfoBar {
     let all: Vec<usize> = (0..i.buttons.len()).collect();
     let row = row_width(i.buttons.iter().copied());
     let mut buttons = vec![D2D_RECT_F::default(); i.buttons.len()];
-    // 只有標題和按鈕時排成矮的一條
-    let beside = |w: f32| row == 0.0 || w + PATH_GAP + row <= avail;
-    if i.msg_h <= 0.0 && i.lines == 0 && beside(i.title_w) && i.desktop_w.is_none_or(beside) {
-        let height = 72.0;
-        let top = i.h - height;
-        let title_cy = top + if i.desktop_w.is_some() { 23.0 } else { 36.0 };
-        place(&mut buttons, &i.buttons, &all, right, top + 36.0);
-        let title_right = if row > 0.0 {
+    // 內容能和整列按鈕並排時使用固定的高度
+    let beside = |w: f32| w + if row > 0.0 { PATH_GAP + row } else { 0.0 } <= avail;
+    let has_msg = i.msg_h > 0.0;
+    if i.lines == 0
+        && !(has_msg && i.desktop_w.is_some())
+        && beside(i.title_w)
+        && (!has_msg || beside(i.msg_w))
+        && i.desktop_w.is_none_or(beside)
+    {
+        let top = i.h - HEIGHT;
+        let two = has_msg || i.desktop_w.is_some();
+        let title_cy = top + if two { FIRST_ROW } else { HEIGHT / 2.0 };
+        place(&mut buttons, &i.buttons, &all, right, top + HEIGHT / 2.0);
+        let text_right = if row > 0.0 {
             right - row - PATH_GAP
         } else {
             right
         };
+        // 說明使用換行格式，基線在上緣下方 14，筆畫中心在上緣下方 9.32
+        let msg = has_msg.then(|| {
+            let y = top + SECOND_ROW - 9.32;
+            rect(PAD, y, text_right, y + LINE)
+        });
         return InfoBar {
             top,
-            height,
-            title: line_rect(PAD, title_right, title_cy, 14.0),
-            msg: None,
+            height: HEIGHT,
+            title: line_rect(PAD, text_right, title_cy, 14.0),
+            msg,
             list: None,
             buttons,
-            desktop: i.desktop_w.map(|w| desktop_rect(w, top + 49.0)),
+            desktop: i.desktop_w.map(|w| desktop_rect(w, top + SECOND_ROW)),
         };
     }
 
@@ -228,7 +283,7 @@ pub fn info_bar(i: &InfoInput) -> InfoBar {
     while shown > LIST_MIN && i.h - height_with(shown) < MIN_TOP {
         shown -= 1;
     }
-    let height = height_with(shown);
+    let height = height_with(shown).max(HEIGHT);
     let top = i.h - height;
     let mut y = top + PAD;
     let title = line_rect(PAD, right, y + 10.0, 14.0);
@@ -286,78 +341,132 @@ mod tests {
             w: 600.0,
             h: 420.0,
             denied: false,
+            denied_w: 300.0,
             note: None,
             path_w: 250.0,
             scope_w: Some(200.0),
         }
     }
 
-    #[test]
-    fn 資訊區的高度隨列數改變() {
-        let note = |lines| Some(Note { lines, icon: true });
-        for (i, height) in [
-            (input(), 44.0),
-            (
-                DragInput {
-                    note: note(1),
-                    ..input()
-                },
-                64.0,
-            ),
-            (
-                DragInput {
-                    note: note(1),
-                    denied: true,
-                    ..input()
-                },
-                84.0,
-            ),
-            (
-                DragInput {
-                    note: note(2),
-                    ..input()
-                },
-                82.0,
-            ),
-        ] {
-            let bar = drag_bar(i);
-            assert_eq!(bar.height, height, "{i:?}");
-            assert_eq!(bar.top, 420.0 - height, "{i:?}");
+    fn note(lines: u32, width: f32) -> Option<Note> {
+        Some(Note {
+            lines,
+            icon: true,
+            width,
+        })
+    }
+
+    fn center(r: D2D_RECT_F) -> f32 {
+        (r.top + r.bottom) / 2.0
+    }
+
+    /// 單行文字框的筆畫中心。
+    fn stroke(r: D2D_RECT_F, size: f32) -> f32 {
+        r.top + (1.0156 - 0.36) * size
+    }
+
+    /// 各列由上到下不重疊、都在資訊區內，勾選框和左邊的內容至少隔 16。
+    fn check(i: DragInput) -> DragBar {
+        let bar = drag_bar(i);
+        assert_eq!(bar.top, i.h - bar.height, "{i:?}");
+        let rows: Vec<D2D_RECT_F> = [bar.denied, bar.note, bar.path]
+            .into_iter()
+            .flatten()
+            .collect();
+        for pair in rows.windows(2) {
+            assert!(pair[0].bottom <= pair[1].top, "{i:?}：{pair:?}");
         }
+        for r in rows.iter().chain(&bar.scope) {
+            assert!(r.top >= bar.top && r.bottom <= i.h, "{i:?}：{r:?}");
+        }
+        if let Some(s) = bar.scope {
+            for r in &rows {
+                let below = r.bottom <= s.top + 1.0 || s.bottom <= r.top + 1.0;
+                assert!(below || r.right + 16.0 <= s.left + 6.0, "{i:?}：{r:?}");
+            }
+        }
+        bar
     }
 
     #[test]
-    fn 只有一列時在正中間() {
-        let bar = drag_bar(input());
-        let scope = bar.scope.unwrap();
-        assert_eq!((scope.top + scope.bottom) / 2.0, bar.top + 22.0);
+    fn 一列和兩列高60_第三列起每列加20() {
+        let one = check(input());
+        assert_eq!(one.height, 60.0);
+        assert!((stroke(one.path.unwrap(), 11.0) - one.top - 30.0).abs() < 0.01);
+        let two = check(DragInput {
+            note: note(1, 260.0),
+            ..input()
+        });
+        assert_eq!(two.height, 60.0);
+        assert!((stroke(two.note.unwrap(), 13.0) - two.top - 20.0).abs() < 0.01);
+        assert!((stroke(two.path.unwrap(), 11.0) - two.top - 40.0).abs() < 0.01);
+        let three = check(DragInput {
+            note: note(1, 260.0),
+            denied: true,
+            ..input()
+        });
+        assert_eq!(three.height, 80.0);
+        assert!((stroke(three.path.unwrap(), 11.0) - three.top - 60.0).abs() < 0.01);
     }
 
     #[test]
-    fn 路徑放不下時先縮短_剩下不到200才把勾選框移到下一列() {
-        // 剩下 568 - 16 - 200 = 352，路徑縮短後留在同一列
-        let long = drag_bar(DragInput {
+    fn 說明換行時每多一行多一列() {
+        let bar = check(DragInput {
+            note: note(2, 700.0),
+            ..input()
+        });
+        // 說明兩列、路徑一列，勾選框和路徑同一列
+        assert_eq!(bar.height, 80.0);
+        let n = bar.note.unwrap();
+        let single = line_rect(0.0, 1.0, 0.0, 13.0);
+        assert!((n.bottom - n.top - (single.bottom - single.top) - 20.0).abs() < 0.01);
+        assert!((stroke(bar.path.unwrap(), 11.0) - bar.top - 60.0).abs() < 0.01);
+        assert_eq!(center(bar.scope.unwrap()), bar.top + 60.0);
+    }
+
+    #[test]
+    fn 勾選框的四種位置() {
+        // 右邊、垂直正中間：剩下 568 - 16 - 200 = 352
+        for i in [
+            input(),
+            DragInput {
+                note: note(1, 352.0),
+                ..input()
+            },
+        ] {
+            let bar = check(i);
+            let s = bar.scope.unwrap();
+            assert_eq!((s.right, center(s)), (590.0, bar.top + 30.0), "{i:?}");
+        }
+        // 只有路徑而且放不下：勾選框在第二列靠左，路徑使用整個寬度
+        let second = check(DragInput {
+            path_w: 353.0,
+            ..input()
+        });
+        let s = second.scope.unwrap();
+        assert_eq!(second.height, 60.0);
+        assert_eq!((s.left, center(s)), (10.0, second.top + 40.0));
+        assert_eq!(second.path.unwrap().right, 584.0);
+        // 說明放不下：勾選框和路徑同一列，路徑縮短
+        let beside = check(DragInput {
+            note: note(1, 500.0),
             path_w: 900.0,
             ..input()
         });
-        assert_eq!(long.height, 44.0);
-        assert!(long.path.right + 16.0 <= long.scope.unwrap().left + 6.0);
-        // 剩下 568 - 16 - 360 = 192
-        let moved = drag_bar(DragInput {
-            path_w: 900.0,
+        let s = beside.scope.unwrap();
+        assert_eq!(beside.height, 60.0);
+        assert_eq!((s.right, center(s)), (590.0, beside.top + 40.0));
+        assert_eq!(beside.path.unwrap().right, 368.0);
+        assert_eq!(beside.note.unwrap().right, 584.0);
+        // 剩下 568 - 16 - 360 = 192，路徑又放不下：勾選框在最後一列
+        let own = check(DragInput {
+            note: note(1, 500.0),
             scope_w: Some(360.0),
             ..input()
         });
-        assert_eq!(moved.height, 64.0);
-        assert!(moved.scope.unwrap().top >= moved.path.bottom - 4.0);
-        assert_eq!(moved.path.right, 584.0);
-        // 剩下不到 200，但路徑放得下
-        let short = drag_bar(DragInput {
-            path_w: 150.0,
-            scope_w: Some(360.0),
-            ..input()
-        });
-        assert_eq!(short.height, 44.0);
+        let s = own.scope.unwrap();
+        assert_eq!(own.height, 80.0);
+        assert_eq!((s.left, center(s)), (10.0, own.top + 60.0));
     }
 
     fn info() -> InfoInput {
@@ -366,6 +475,7 @@ mod tests {
             h: 420.0,
             title_w: 120.0,
             msg_h: 0.0,
+            msg_w: 0.0,
             lines: 0,
             buttons: vec![76.0, 100.0],
             upper: 0,
@@ -374,16 +484,75 @@ mod tests {
     }
 
     #[test]
-    fn 只有標題時高72_放不下時換排法() {
-        let bar = info_bar(&info());
-        assert_eq!(bar.height, 72.0);
-        assert_eq!(bar.buttons[1].right, 584.0);
-        let wide = info_bar(&InfoInput {
-            title_w: 500.0,
+    fn 標題加一項內容時高60() {
+        let title_only = InfoInput {
+            desktop_w: None,
+            ..info()
+        };
+        let with_msg = InfoInput {
+            msg_h: 18.0,
+            msg_w: 200.0,
+            ..title_only.clone()
+        };
+        for (i, title_cy) in [(title_only, 30.0), (with_msg, 20.0), (info(), 20.0)] {
+            let bar = info_bar(&i);
+            assert_eq!(bar.height, 60.0, "{i:?}");
+            assert!((stroke(bar.title, 14.0) - bar.top - title_cy).abs() < 0.01);
+            assert_eq!(bar.buttons[1].right, 584.0);
+            assert_eq!(center(bar.buttons[0]), bar.top + 30.0);
+            assert!(bar.title.right + 16.0 <= bar.buttons[0].left);
+            if let Some(m) = bar.msg {
+                assert!((m.top + 9.32 - bar.top - 41.0).abs() < 0.01);
+                assert!(m.right + 16.0 <= bar.buttons[0].left);
+            }
+            if let Some(d) = bar.desktop {
+                assert_eq!(center(d), bar.top + 41.0);
+            }
+        }
+    }
+
+    #[test]
+    fn 內容放不下時使用比較高的排法() {
+        let msg = InfoInput {
+            msg_h: 18.0,
+            msg_w: 200.0,
+            desktop_w: None,
+            ..info()
+        };
+        for i in [
+            InfoInput {
+                title_w: 500.0,
+                ..info()
+            },
+            InfoInput {
+                msg_w: 500.0,
+                ..msg.clone()
+            },
+            InfoInput {
+                msg_w: f32::INFINITY,
+                ..msg.clone()
+            },
+            InfoInput {
+                desktop_w: Some(130.0),
+                ..msg.clone()
+            },
+            InfoInput { lines: 1, ..info() },
+        ] {
+            let bar = info_bar(&i);
+            assert!(bar.height > 60.0, "{i:?}");
+            assert!(bar.buttons[0].top >= bar.title.bottom, "{i:?}");
+        }
+    }
+
+    #[test]
+    fn 比較高的排法至少高60() {
+        let bar = info_bar(&InfoInput {
+            title_w: 900.0,
+            buttons: Vec::new(),
+            desktop_w: None,
             ..info()
         });
-        assert!(wide.height > 72.0);
-        assert!(wide.buttons[0].top >= wide.title.bottom);
+        assert_eq!(bar.height, 60.0);
     }
 
     #[test]
