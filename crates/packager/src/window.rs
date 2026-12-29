@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{EM_SETSEL, WM_MOUSELEAVE};
+use windows::Win32::UI::Controls::{EM_GETRECT, EM_SETSEL, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -37,7 +37,7 @@ use crate::update::{self, CheckError, Checked};
 use crate::update_panel::{self, Start};
 use crate::view::{
     App, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop, UpdateState, W,
-    adv_edit_rect, edit_rect, field_box, form_height, path_box,
+    adv_edit_rect, edit_rect, field_box, file_types_edit_rect, form_height, path_box,
 };
 use crate::welcome;
 use ui::color::{DARK, LIGHT};
@@ -66,10 +66,10 @@ const WM_CHANGED: u32 = WM_APP + 8;
 const WM_JOB: u32 = WM_APP + 9;
 /// 動畫中一格從開始算起，最多花多久處理訊息（ms）。照空殼的做法：剩下的留到下一格。
 const MSG_BUDGET_MS: f64 = 2.5;
-/// 打字欄位的控制項 ID 從這個開始（名稱、版本、發行者、可讀 ID、撞名時的名稱）。
+/// 打字欄位的控制項 ID 從這個開始（名稱、版本、發行者、可讀 ID、撞名時的名稱、可開啟的檔案類型）。
 const EDIT_ID: usize = 100;
-const EDIT_COUNT: usize = 5;
-/// 原本就有的四個欄位數量；第五個（撞名時的名稱）只在展開「進階」時出現。
+const EDIT_COUNT: usize = 6;
+/// 原本就有的四個欄位數量；第五個（撞名時的名稱）和第六個（可開啟的檔案類型）只在展開「進階」時出現。
 const BASE_EDIT_COUNT: usize = 4;
 
 /// 背景執行緒把結果放這裡，再用 `PostMessageW` 叫視窗來拿。
@@ -133,6 +133,10 @@ thread_local! {
     static RES: RefCell<Option<Res>> = const { RefCell::new(None) };
     /// 輸入框的顏色：(背景刷子, 字色, 底色)。`WM_CTLCOLOREDIT` 隨時會來，所以不放在要借用的狀態裡
     static EDIT_STYLE: Cell<(isize, u32, u32)> = const { Cell::new((0, 0, 0)) };
+    /// 編號 5 輸入框的範例文字顏色（`t.sub`）和目前的介面語言。`WM_PAINT` 隨時會來，所以不放在要借用的狀態裡
+    static FILE_TYPES_CUE: Cell<(u32, Lang)> = const { Cell::new((0, Lang::ZhTw)) };
+    /// 編號 5 輸入框替換前的視窗程序
+    static FILE_TYPES_OLD_PROC: Cell<WNDPROC> = const { Cell::new(None) };
 }
 
 /// 借一下狀態。**裡面不能開對話框或送會回到 wndproc 的訊息**，不然會重複借用。
@@ -267,6 +271,10 @@ fn pick_language(hwnd: HWND) {
 
 fn set_language(hwnd: HWND, choice: LangChoice) {
     with_app(|a| a.set_language(choice));
+    FILE_TYPES_CUE.with(|c| {
+        let (color, _) = c.get();
+        c.set((color, choice.lang()));
+    });
     let saved = with_res(|r| r.store.clone())
         .flatten()
         .is_some_and(|s| s.update(|s| s.language = choice).is_ok());
@@ -280,6 +288,7 @@ fn set_language(hwnd: HWND, choice: LangChoice) {
         r.font_dpi = 0.0;
     });
     place_edits(hwnd);
+    invalidate_file_types_edit();
 }
 
 // ---------- 檢查更新 ----------
@@ -858,6 +867,12 @@ fn apply_theme(dark: bool) {
             let _ = DeleteObject(HGDIOBJ(old.0 as _));
         }
     }
+    let sub = colorref(t.sub).0;
+    let lang = with_app(|a| a.lang);
+    FILE_TYPES_CUE.with(|c| {
+        let old = c.get();
+        c.set((sub, lang.unwrap_or(old.1)));
+    });
     let edits = with_res(|r| r.edits).unwrap_or_default();
     for e in edits.into_iter().filter(|e| !e.0.is_null()) {
         // SAFETY: e 是本視窗的子視窗
@@ -892,7 +907,74 @@ fn edit_text(e: HWND) -> String {
     }
 }
 
-/// 輸入框只在填資料頁出現，位置對齊自己畫的框；第 5 個（撞名時的名稱）只在展開「進階」時出現。
+/// 編號 5（可開啟的檔案類型）輸入框的視窗程序：空的時候在系統畫完之後補上範例文字。
+extern "system" fn file_types_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let old = FILE_TYPES_OLD_PROC.with(Cell::get);
+    // SAFETY: old 是替換前系統給的視窗程序，訊息原樣轉交
+    let result = unsafe { CallWindowProcW(old, hwnd, msg, wp, lp) };
+    if msg == WM_PAINT {
+        // SAFETY: hwnd 是本程式的輸入框；繪製前後都成對還原 caret 和 GDI 物件
+        unsafe {
+            if GetWindowTextLengthW(hwnd) == 0 {
+                let _ = HideCaret(Some(hwnd));
+                draw_file_types_cue(hwnd);
+                let _ = ShowCaret(Some(hwnd));
+            }
+        }
+    }
+    result
+}
+
+/// 在編號 5 輸入框的格式矩形內畫範例文字。呼叫端確認輸入框是空的。
+fn draw_file_types_cue(hwnd: HWND) {
+    let (color, lang) = FILE_TYPES_CUE.with(Cell::get);
+    // SAFETY: hwnd 是本程式的輸入框；DC 和選入的字型用完都還原
+    unsafe {
+        let hdc = GetDC(Some(hwnd));
+        if hdc.is_invalid() {
+            return;
+        }
+        let font = HFONT(SendMessageW(hwnd, WM_GETFONT, None, None).0 as _);
+        let old_font = if font.is_invalid() {
+            None
+        } else {
+            Some(SelectObject(hdc, HGDIOBJ(font.0)))
+        };
+        let _ = SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, COLORREF(color));
+        let mut rc = RECT::default();
+        let _ = SendMessageW(
+            hwnd,
+            EM_GETRECT,
+            None,
+            Some(LPARAM(&mut rc as *mut RECT as isize)),
+        );
+        let mut text: Vec<u16> = texts::FILE_TYPES_EXAMPLE.get(lang).encode_utf16().collect();
+        DrawTextW(
+            hdc,
+            &mut text,
+            &mut rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        if let Some(old) = old_font {
+            SelectObject(hdc, old);
+        }
+        let _ = ReleaseDC(Some(hwnd), hdc);
+    }
+}
+
+/// 換語言或主題時重畫編號 5 的輸入框，範例文字才會跟著換。
+fn invalidate_file_types_edit() {
+    let edit = with_res(|r| r.edits[EDIT_COUNT - 1]).unwrap_or_default();
+    if !edit.0.is_null() {
+        // SAFETY: edit 是本視窗的子視窗
+        unsafe {
+            let _ = InvalidateRect(Some(edit), None, true);
+        }
+    }
+}
+
+/// 輸入框只在填資料頁出現，位置對齊自己畫的框；第 5 個和第 6 個輸入框都只在展開「進階」時出現。
 /// DPI 變了字型也跟著換。藏起有焦點的輸入框之前先把焦點移走，不然會留著焦點框。
 fn place_edits(hwnd: HWND) {
     let Some((dpi, on_form, adv_open)) = with_app(|a| (a.dpi, a.page == Page::Form, a.adv_open))
@@ -926,8 +1008,10 @@ fn place_edits(hwnd: HWND) {
         let show = on_form && (i < BASE_EDIT_COUNT || adv_open);
         let r = if i < BASE_EDIT_COUNT {
             edit_rect(i)
-        } else {
+        } else if i == BASE_EDIT_COUNT {
             adv_edit_rect()
+        } else {
+            file_types_edit_rect()
         };
         // SAFETY: e 是本視窗的子視窗；先移走焦點再藏起來
         unsafe {
@@ -1655,6 +1739,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                             if refill {
                                 sync_edits(hwnd);
                             }
+                            if i == EDIT_COUNT - 1 {
+                                // SAFETY: edit 是本視窗的子視窗；清掉舊字才不會留著系統直接畫上去的內容
+                                unsafe {
+                                    let _ = InvalidateRect(Some(edit), None, true);
+                                }
+                            }
                         }
                     }
                     _ => {}
@@ -1863,6 +1953,13 @@ fn run_inner(
                 Some(WPARAM(font.0 as usize)),
                 Some(LPARAM(1)),
             );
+            if i == EDIT_COUNT - 1 {
+                // SAFETY: *e 是本程式的輸入框；替換視窗程序並保存系統原本的程序
+                let prev =
+                    SetWindowLongPtrW(*e, GWLP_WNDPROC, file_types_wndproc as *const () as isize);
+                // SAFETY: SetWindowLongPtrW 回傳的就是原本的視窗程序
+                FILE_TYPES_OLD_PROC.with(|p| p.set(std::mem::transmute::<isize, WNDPROC>(prev)));
+            }
         }
         let mut app = App::new(real_dpi as f32, dark, lang);
         app.lang_choice = choice;

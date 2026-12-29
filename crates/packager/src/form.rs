@@ -6,7 +6,9 @@ use builder::{
     BuildConfig, IconSource, IdError, NameError, Scan, default_folder_name, normalize_readable_id,
     suggest_readable_id,
 };
-use payload::{FileType, InstallScope};
+use payload::{
+    FileType, FileTypeError, InstallScope, MAX_FILE_TYPES, check_file_types, normalize_ext,
+};
 use ui::i18n::Lang;
 
 use crate::texts;
@@ -55,6 +57,34 @@ impl PathError {
     }
 }
 
+/// 「可開啟的檔案類型」不能使用的原因。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileTypesError {
+    /// 不是正確的副檔名。內容是使用者輸入的那一段文字。
+    Bad(String),
+    /// 由系統執行的副檔名。內容不含開頭的點。
+    Blocked(String),
+    /// 重複的副檔名。內容不含開頭的點。
+    Duplicate(String),
+    /// 數量超過上限。
+    TooMany,
+}
+
+impl FileTypesError {
+    /// 畫面上顯示的原因。
+    pub fn text(&self, lang: Lang) -> String {
+        match self {
+            Self::Bad(e) => texts::FILE_TYPES_ERR_BAD.fill(lang, &[("e", e)]),
+            Self::Blocked(e) => texts::FILE_TYPES_ERR_BLOCKED.fill(lang, &[("e", e)]),
+            Self::Duplicate(e) => texts::FILE_TYPES_ERR_DUPLICATE.fill(lang, &[("e", e)]),
+            Self::TooMany => {
+                let n = MAX_FILE_TYPES.to_string();
+                texts::FILE_TYPES_ERR_MANY.fill(lang, &[("n", &n)])
+            }
+        }
+    }
+}
+
 /// 可讀 ID 欄位：使用者沒動過之前，改名稱或發行者就跟著重算；動過就不再動。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdField {
@@ -99,8 +129,10 @@ pub struct Form {
     path_ok: bool,
     /// 安裝時要不要建立桌面捷徑（ADR-0020）。
     desktop_shortcut: bool,
-    /// App 可以開啟的檔案類型（ADR-0022）。畫面上不能改，存設定檔時原樣寫回。
-    file_types: Vec<FileType>,
+    /// 「可開啟的檔案類型」輸入框中的文字，照使用者輸入的樣子保存。
+    file_types_text: String,
+    /// 開啟設定檔時的檔案類型，只用來查詢類型名稱，開啟之後不再修改。
+    file_type_names: Vec<FileType>,
     pub icon: IconSource,
     pub round_icon: bool,
     /// 預設的安裝範圍（ADR-0015）。
@@ -143,6 +175,12 @@ impl Form {
         };
         let path_exe = config.and_then(|c| c.path_exe.clone());
         let path_ok = path_exe.as_ref().is_none_or(|p| scan.exes.contains(p));
+        let file_type_names = config.map(|c| c.file_types.clone()).unwrap_or_default();
+        let file_types_text = file_type_names
+            .iter()
+            .map(|ft| format!(".{}", ft.ext))
+            .collect::<Vec<_>>()
+            .join(", ");
         Self {
             version: guess_version(scan, &main, main_ok),
             name,
@@ -153,7 +191,8 @@ impl Form {
             path_exe,
             path_ok,
             desktop_shortcut: config.is_none_or(|c| c.desktop_shortcut),
-            file_types: config.map(|c| c.file_types.clone()).unwrap_or_default(),
+            file_types_text,
+            file_type_names,
             icon: config.map_or(IconSource::FromMainExe, |c| c.icon.clone()),
             round_icon: config.is_some_and(|c| c.round_icon),
             scope_default: config.map_or(InstallScope::User, |c| c.scope_default),
@@ -192,6 +231,52 @@ impl Form {
 
     pub fn conflict_text(&self) -> &str {
         &self.conflict_folder_name
+    }
+
+    pub fn file_types_text(&self) -> &str {
+        &self.file_types_text
+    }
+
+    pub fn set_file_types(&mut self, s: &str) {
+        self.file_types_text = s.to_string();
+    }
+
+    /// 把輸入框的文字整理成檔案類型的清單。
+    fn parse_file_types(&self) -> Result<Vec<FileType>, FileTypesError> {
+        let mut list: Vec<FileType> = Vec::new();
+        let parts = self
+            .file_types_text
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、' | ';' | '；'));
+        for part in parts {
+            if part.is_empty() || part == "." {
+                continue;
+            }
+            let ext = normalize_ext(part).map_err(|_| FileTypesError::Bad(part.to_string()))?;
+            let name = self
+                .file_type_names
+                .iter()
+                .find(|ft| ft.ext == ext)
+                .and_then(|ft| ft.name.clone());
+            list.push(FileType { ext, name });
+            match check_file_types(&list) {
+                Ok(()) => {}
+                Err(FileTypeError::TooMany) => return Err(FileTypesError::TooMany),
+                Err(FileTypeError::BlockedExt(e)) => return Err(FileTypesError::Blocked(e)),
+                Err(FileTypeError::DuplicateExt(e)) => return Err(FileTypesError::Duplicate(e)),
+                Err(
+                    FileTypeError::EmptyExt
+                    | FileTypeError::ExtTooLong(_)
+                    | FileTypeError::BadExt(_)
+                    | FileTypeError::BadName(_),
+                ) => return Err(FileTypesError::Bad(part.to_string())),
+            }
+        }
+        Ok(list)
+    }
+
+    /// 「可開啟的檔案類型」不能使用的原因。
+    pub fn file_types_error(&self) -> Option<FileTypesError> {
+        self.parse_file_types().err()
     }
 
     /// 沒填撞名時的名稱時預設用什麼：「`<安裝資料夾名> 2`」。
@@ -300,6 +385,7 @@ impl Form {
             && self.main_ok
             && self.conflict_error().is_none()
             && self.path_error().is_none()
+            && self.file_types_error().is_none()
     }
 
     /// 把目前的值組成打包設定和版本字串。欄位不合格回 `None`。
@@ -323,7 +409,7 @@ impl Form {
             main_exe: self.main.clone(),
             path_exe: self.path_exe.clone(),
             desktop_shortcut: self.desktop_shortcut,
-            file_types: self.file_types.clone(),
+            file_types: self.parse_file_types().ok()?,
             icon: self.icon.clone(),
             round_icon: self.round_icon,
             scope_default: self.scope_default,
@@ -590,6 +676,152 @@ mod tests {
         f.version = "1.0".into();
         f.id.user_edit("com.lai.haze");
         assert!(f.build_config().unwrap().0.file_types.is_empty());
+    }
+
+    #[test]
+    fn 檔案類型_分隔的寫法() {
+        for input in [
+            ".haze, .hzt",
+            "haze，hzt",
+            ".haze、.hzt",
+            ".haze;.hzt",
+            "HAZE　.Hzt",
+        ] {
+            let mut f = ready_form();
+            f.set_file_types(input);
+            assert_eq!(f.file_types_error(), None, "{input}");
+            let (cfg, _) = f.build_config().unwrap();
+            let exts: Vec<&str> = cfg.file_types.iter().map(|t| t.ext.as_str()).collect();
+            assert_eq!(exts, vec!["haze", "hzt"], "{input}");
+        }
+    }
+
+    #[test]
+    fn 檔案類型_空白和還沒輸入完的點不算錯() {
+        for input in ["", " , ", ".", ".haze, ."] {
+            let mut f = ready_form();
+            f.set_file_types(input);
+            assert_eq!(f.file_types_error(), None, "{input:?}");
+        }
+        for input in ["", " , ", "."] {
+            let mut f = ready_form();
+            f.set_file_types(input);
+            let (cfg, _) = f.build_config().unwrap();
+            assert!(cfg.file_types.is_empty(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn 檔案類型_錯誤依照輸入的順序() {
+        let err = |s: &str| {
+            let mut f = ready_form();
+            f.set_file_types(s);
+            f.file_types_error()
+        };
+        assert_eq!(
+            err(".haze, a*b, .exe"),
+            Some(FileTypesError::Bad("a*b".into()))
+        );
+        assert_eq!(
+            err(".exe, a*b"),
+            Some(FileTypesError::Blocked("exe".into()))
+        );
+        assert_eq!(
+            err(".haze, HAZE"),
+            Some(FileTypesError::Duplicate("haze".into()))
+        );
+        let long = format!(".{}", "a".repeat(33));
+        assert_eq!(err(&long), Some(FileTypesError::Bad(long.clone())));
+        let many: Vec<String> = (0..33).map(|i| format!(".e{i}")).collect();
+        assert_eq!(err(&many.join(", ")), Some(FileTypesError::TooMany));
+        let ok: Vec<String> = (0..32).map(|i| format!(".e{i}")).collect();
+        assert_eq!(err(&ok.join(", ")), None);
+    }
+
+    #[test]
+    fn 檔案類型_有錯誤時不能製作() {
+        let mut f = ready_form();
+        assert!(f.can_make());
+        f.set_file_types(".exe");
+        assert!(!f.can_make());
+        assert!(f.build_config().is_none());
+        f.set_file_types(".haze");
+        assert!(f.can_make());
+        assert_eq!(
+            f.build_config().unwrap().0.file_types,
+            vec![FileType {
+                ext: "haze".into(),
+                name: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn 檔案類型_錯誤訊息包含完整的副檔名() {
+        for lang in Lang::ALL {
+            assert!(
+                FileTypesError::Blocked("exe".into())
+                    .text(lang)
+                    .contains(".exe"),
+                "{lang:?}"
+            );
+            assert!(
+                FileTypesError::Duplicate("exe".into())
+                    .text(lang)
+                    .contains(".exe"),
+                "{lang:?}"
+            );
+            assert!(
+                FileTypesError::Bad("a*b".into()).text(lang).contains("a*b"),
+                "{lang:?}"
+            );
+            assert!(
+                FileTypesError::TooMany.text(lang).contains("32"),
+                "{lang:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn 檔案類型_名稱依照副檔名保留() {
+        let mut cfg = config("com.lai.haze");
+        cfg.file_types = vec![
+            FileType {
+                ext: "haze".into(),
+                name: Some("Haze 專案".into()),
+            },
+            FileType {
+                ext: "hzt".into(),
+                name: None,
+            },
+        ];
+        let mut f = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+        f.version = "1.0".into();
+        f.set_file_types(".new, .haze");
+        let (out, _) = f.build_config().unwrap();
+        assert_eq!(
+            out.file_types,
+            vec![
+                FileType {
+                    ext: "new".into(),
+                    name: None,
+                },
+                FileType {
+                    ext: "haze".into(),
+                    name: Some("Haze 專案".into()),
+                },
+            ]
+        );
+        f.set_file_types("");
+        f.set_file_types(".haze");
+        let (out, _) = f.build_config().unwrap();
+        assert_eq!(
+            out.file_types,
+            vec![FileType {
+                ext: "haze".into(),
+                name: Some("Haze 專案".into()),
+            }]
+        );
     }
 
     #[test]

@@ -33,7 +33,7 @@ use crate::welcome::{self, RecentItem, Welcome};
 pub const W: f32 = 560.0;
 pub const H: f32 = 460.0;
 /// 填資料頁展開「進階」時多出來的高度。
-pub const ADV_EXTRA: f32 = 308.0;
+pub const ADV_EXTRA: f32 = 406.0;
 
 /// Tab 會走過的東西：系統的輸入框（第幾個），或自己畫的按鈕、開關、下拉。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -299,19 +299,40 @@ pub fn path_hint_rect() -> D2D_RECT_F {
     rect(FIELD_X, 556.0, FIELD_R, 588.0)
 }
 
+/// 展開後「可開啟的檔案類型」標籤的 y。
+pub fn file_types_label_y() -> f32 {
+    600.0
+}
+
+/// 「可開啟的檔案類型」的框。
+pub fn file_types_box() -> D2D_RECT_F {
+    field_box(file_types_label_y())
+}
+
+/// 第六個（可開啟的檔案類型）系統輸入框的位置，在 `field_box(file_types_label_y())` 裡面。
+pub fn file_types_edit_rect() -> D2D_RECT_F {
+    let b = file_types_box();
+    rect(b.left + 10.0, b.top + 6.0, b.right - 10.0, b.top + 24.0)
+}
+
+/// 「可開啟的檔案類型」下面的提示或錯誤，最多兩行。
+pub fn file_types_hint_rect() -> D2D_RECT_F {
+    rect(FIELD_X, 654.0, FIELD_R, 686.0)
+}
+
 /// 「建立桌面捷徑」開關那一整列（點哪裡都算）。
 pub fn desktop_row() -> D2D_RECT_F {
-    rect(FIELD_X, 600.0, FIELD_R, 624.0)
+    rect(FIELD_X, 698.0, FIELD_R, 722.0)
 }
 
 /// 「供此電腦的所有使用者使用」開關那一整列（點哪裡都算）。
 pub fn scope_machine_row() -> D2D_RECT_F {
-    rect(FIELD_X, 636.0, FIELD_R, 660.0)
+    rect(FIELD_X, 734.0, FIELD_R, 758.0)
 }
 
 /// 「允許在安裝時變更安裝範圍」開關那一整列（點哪裡都算）。
 pub fn scope_changeable_row() -> D2D_RECT_F {
-    rect(FIELD_X, 672.0, FIELD_R, 696.0)
+    rect(FIELD_X, 770.0, FIELD_R, 794.0)
 }
 
 /// 從開關那一列的最左邊取出寬 40 的軌道。
@@ -319,7 +340,7 @@ fn switch_track_in(row: D2D_RECT_F) -> D2D_RECT_F {
     rect(row.left, row.top, row.left + 40.0, row.top + 24.0)
 }
 
-/// 填資料頁的內容高度：收起「進階」時 480，展開時 788。
+/// 填資料頁的內容高度：收起「進階」時 480，展開時 886。
 pub fn form_height(open: bool) -> f32 {
     H + form_dy(open)
 }
@@ -1039,8 +1060,9 @@ impl App {
                 }
                 v.extend(btns(&[Hit::MainExe, Hit::Advanced]));
                 if self.adv_open {
+                    v.extend(btns(&[Hit::PathExe]));
+                    v.push(Stop::Edit(FIELDS.len() + 1));
                     v.extend(btns(&[
-                        Hit::PathExe,
                         Hit::Desktop,
                         Hit::ScopeMachine,
                         Hit::ScopeChangeable,
@@ -1600,6 +1622,7 @@ impl App {
                         || c.scope_default == InstallScope::Machine
                         || c.scope_locked
                         || c.path_exe.is_some()
+                        || !c.file_types.is_empty()
                 });
                 let on = if form.round_icon { 1.0 } else { 0.0 };
                 self.knob = Spring::new(on, 0.25, 1.0);
@@ -1714,7 +1737,9 @@ impl App {
             1 => f.version.clone(),
             2 => f.publisher.clone(),
             3 => f.id.text.clone(),
-            _ => f.conflict_text().to_string(),
+            4 => f.conflict_text().to_string(),
+            5 => f.file_types_text().to_string(),
+            _ => String::new(),
         }
     }
 
@@ -1733,7 +1758,9 @@ impl App {
             1 => f.version = text.to_string(),
             2 => f.set_publisher(text),
             3 => f.id.user_edit(text),
-            _ => f.set_conflict(text),
+            4 => f.set_conflict(text),
+            5 => f.set_file_types(text),
+            _ => {}
         }
         f.id.text != before && i != 3
     }
@@ -2851,7 +2878,9 @@ impl App {
         let adv = self.adv_progress().clamp(0.0, 1.0);
         let conflict_error = form.conflict_error();
         let path_error = form.path_error();
-        let closed_error = !self.adv_open && (conflict_error.is_some() || path_error.is_some());
+        let file_types_error = form.file_types_error();
+        let closed_error = !self.adv_open
+            && (conflict_error.is_some() || path_error.is_some() || file_types_error.is_some());
         let toggle_arrow = if closed_error { t.danger } else { t.sub };
         let toggle_text = if closed_error { t.danger_text } else { t.sub };
         // 箭頭用兩條線畫，中心就是轉動的支點。用字「›」的話字形不在格子正中間，轉起來像繞著一邊。
@@ -2967,6 +2996,39 @@ impl App {
                 &fonts.fit(hint, &fonts.hint, hint_w, 2),
                 &fonts.hint,
                 path_hint_rect(),
+                alpha(hint_color, adv),
+            );
+
+            // 可開啟的檔案類型
+            let label_y = file_types_label_y();
+            draw_text(
+                texts::FIELD_FILE_TYPES.get(lang),
+                &fonts.label,
+                rect(FIELD_X, label_y, FIELD_R, label_y + 16.0),
+                alpha(t.sub, adv),
+            );
+            let bx = rounded(file_types_box(), 6.0);
+            let focus = self.focus_field == Some(5);
+            let (edge, width) = if file_types_error.is_some() {
+                (t.danger, 1.5)
+            } else if focus {
+                (t.accent, 2.0)
+            } else {
+                (t.box_border, 1.0)
+            };
+            // SAFETY: 一般 COM 呼叫
+            unsafe {
+                rt.FillRoundedRectangle(&bx, color(alpha(t.box_bg, adv)));
+                rt.DrawRoundedRectangle(&bx, color(alpha(edge, adv)), width, None);
+            }
+            let (hint, hint_color) = match &file_types_error {
+                Some(e) => (e.text(lang), t.danger_text),
+                None => (texts::FILE_TYPES_HINT.get(lang).to_string(), t.sub),
+            };
+            draw_text(
+                &fonts.fit(&hint, &fonts.hint, hint_w, 2),
+                &fonts.hint,
+                file_types_hint_rect(),
                 alpha(hint_color, adv),
             );
             // 開關，跟「備用資料夾名稱」一起淡入淡出
@@ -3859,6 +3921,7 @@ mod tests {
                 Stop::Btn(Hit::MainExe),
                 Stop::Btn(Hit::Advanced),
                 Stop::Btn(Hit::PathExe),
+                Stop::Edit(5),
                 Stop::Btn(Hit::Desktop),
                 Stop::Btn(Hit::ScopeMachine),
                 Stop::Btn(Hit::ScopeChangeable),
@@ -4093,7 +4156,7 @@ mod tests {
     #[test]
     fn 進階_收起和展開的版面() {
         assert_eq!(form_height(false), 480.0);
-        assert_eq!(form_height(true), 788.0);
+        assert_eq!(form_height(true), 886.0);
         // 收起時底下那排往下移 20
         let closed = layout_with(Page::Form, 0, 1, false, Lang::ZhTw);
         assert_rect(hit_rect(&closed, Hit::Reset), [32.0, 418.0, 96.0, 450.0]);
@@ -4150,6 +4213,17 @@ mod tests {
             ("提示", adv_hint_rect()),
             ("PATH 框", path_box()),
             ("PATH 提示", path_hint_rect()),
+            (
+                "檔案類型標籤",
+                rect(
+                    FIELD_X,
+                    file_types_label_y(),
+                    FIELD_R,
+                    file_types_label_y() + 16.0,
+                ),
+            ),
+            ("檔案類型框", file_types_box()),
+            ("檔案類型提示", file_types_hint_rect()),
             ("資訊", info_rect(form_dy(true), Lang::ZhTw)),
             ("紅字", form_error_rect(form_dy(true))),
             ("返回", hit_rect(&open, Hit::Reset)),
@@ -4166,6 +4240,11 @@ mod tests {
         }
         let e = adv_edit_rect();
         let b = field_box(adv_label_y());
+        assert!(e.left >= b.left && e.right <= b.right);
+        assert!(e.top >= b.top && e.bottom <= b.bottom);
+        assert_eq!(e.bottom - e.top, 18.0);
+        let e = file_types_edit_rect();
+        let b = file_types_box();
         assert!(e.left >= b.left && e.right <= b.right);
         assert!(e.top >= b.top && e.bottom <= b.bottom);
         assert_eq!(e.bottom - e.top, 18.0);
@@ -4226,6 +4305,76 @@ mod tests {
             let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
             assert_eq!(app.hit(cx, cy), None);
         }
+    }
+
+    #[test]
+    fn 檔案類型的輸入框可以讀寫() {
+        let mut app = app_with_form();
+        app.user_typed(4, "App 2");
+        assert_eq!(app.field_text(4), "App 2");
+        assert!(!app.user_typed(5, ".haze"));
+        assert_eq!(app.field_text(5), ".haze");
+        assert_eq!(app.field_text(4), "App 2");
+    }
+
+    #[test]
+    fn 收起進階時檔案類型錯誤仍然不能製作() {
+        let mut app = app_with_form();
+        {
+            let f = app.form.as_mut().unwrap();
+            f.version = "1.0".into();
+            f.id.user_edit("com.x.app");
+        }
+        assert!(app.enabled(Hit::Make));
+        app.user_typed(5, ".exe");
+        assert!(!app.adv_open);
+        assert!(!app.enabled(Hit::Make));
+    }
+
+    #[test]
+    fn 設定檔有檔案類型就一開始展開() {
+        use builder::ScanFile;
+        let scan = builder::Scan {
+            source: PathBuf::from("Nope").join("app"),
+            files: vec![ScanFile {
+                path: "App.exe".into(),
+                size: 1,
+            }],
+            total_bytes: 1,
+            exes: vec!["App.exe".into()],
+        };
+        let cfg = builder::BuildConfig {
+            readable_id: "com.x.app".into(),
+            name: "App".into(),
+            publisher: String::new(),
+            copyright: String::new(),
+            folder_name: "App".into(),
+            conflict_folder_name: None,
+            main_exe: "App.exe".into(),
+            path_exe: None,
+            desktop_shortcut: false,
+            file_types: vec![
+                payload::FileType {
+                    ext: "haze".into(),
+                    name: None,
+                },
+                payload::FileType {
+                    ext: "hzt".into(),
+                    name: None,
+                },
+            ],
+            icon: IconSource::None,
+            round_icon: false,
+            scope_default: payload::InstallScope::User,
+            scope_locked: false,
+            source: PathBuf::from("Nope").join("app"),
+        };
+        let mut app = new_app();
+        app.finish_loading(Loaded {
+            result: Ok((scan, Some((PathBuf::from("a.dew.json"), cfg)))),
+        });
+        assert!(app.adv_open);
+        assert_eq!(app.field_text(5), ".haze, .hzt");
     }
 
     #[test]
@@ -4362,12 +4511,13 @@ mod tests {
         let machine = hit_rect(&hits, Hit::ScopeMachine);
         let changeable = hit_rect(&hits, Hit::ScopeChangeable);
         assert_eq!(desktop, desktop_row());
-        assert_eq!(desktop, rect(FIELD_X, 600.0, FIELD_R, 624.0));
+        assert_eq!(desktop, rect(FIELD_X, 698.0, FIELD_R, 722.0));
         assert_eq!(machine, scope_machine_row());
-        assert_eq!(machine, rect(FIELD_X, 636.0, FIELD_R, 660.0));
+        assert_eq!(machine, rect(FIELD_X, 734.0, FIELD_R, 758.0));
         assert_eq!(changeable, scope_changeable_row());
-        assert_eq!(changeable, rect(FIELD_X, 672.0, FIELD_R, 696.0));
-        assert!(desktop.top > path_hint_rect().bottom);
+        assert_eq!(changeable, rect(FIELD_X, 770.0, FIELD_R, 794.0));
+        assert!(file_types_box().top > path_hint_rect().bottom);
+        assert!(desktop.top > file_types_hint_rect().bottom);
         assert!(machine.top > desktop.bottom);
         assert!(machine.top > adv_hint_rect().bottom);
         assert!(changeable.top > machine.bottom);
@@ -4388,10 +4538,11 @@ mod tests {
         };
         let advanced = pos(Hit::Advanced);
         assert_eq!(pos(Hit::PathExe), advanced + 1);
-        assert_eq!(pos(Hit::Desktop), advanced + 2);
-        assert_eq!(pos(Hit::ScopeMachine), advanced + 3);
-        assert_eq!(pos(Hit::ScopeChangeable), advanced + 4);
-        assert_eq!(pos(Hit::Round), advanced + 5);
+        assert_eq!(pos(Hit::Desktop), advanced + 3);
+        assert_eq!(pos(Hit::ScopeMachine), advanced + 4);
+        assert_eq!(pos(Hit::ScopeChangeable), advanced + 5);
+        assert_eq!(pos(Hit::Round), advanced + 6);
+        assert!(stops.contains(&Stop::Edit(5)));
     }
 
     #[test]
@@ -4766,8 +4917,14 @@ mod tests {
                 (texts::FIELD_MAIN, &fonts.label, FIELD_R - FIELD_X),
                 (texts::FIELD_CONFLICT, &fonts.label, FIELD_R - FIELD_X),
                 (texts::FIELD_PATH, &fonts.label, FIELD_R - FIELD_X),
+                (texts::FIELD_FILE_TYPES, &fonts.label, FIELD_R - FIELD_X),
                 // 框內左邊留 10，右邊扣掉箭頭的 32
                 (texts::PATH_NONE, &fonts.field, width(&path_box()) - 42.0),
+                (
+                    texts::FILE_TYPES_EXAMPLE,
+                    &fonts.field,
+                    width(&file_types_edit_rect()),
+                ),
             ];
             for (label, _) in FIELDS {
                 items.push((label, &fonts.label, FIELD_R - FIELD_X));
@@ -4785,7 +4942,7 @@ mod tests {
 
     #[test]
     fn 提示不超過兩行() {
-        use crate::form::PathError;
+        use crate::form::{FileTypesError, PathError};
         use builder::IdError;
         let dw = factory();
         let mut bad = Vec::new();
@@ -4794,12 +4951,18 @@ mod tests {
             let room = width(&hint_rect());
             assert_eq!(room, width(&adv_hint_rect()));
             assert_eq!(room, width(&path_hint_rect()));
+            assert_eq!(room, width(&file_types_hint_rect()));
             let (_, one) = text::measure(&dw, "Ag字", &fonts.hint, room);
             let mut shown = vec![
                 texts::ID_HINT_EMPTY.get(lang).to_string(),
                 texts::ID_HINT.get(lang).to_string(),
                 texts::CONFLICT_HINT.fill(lang, &[("p", "Haze 2")]),
                 texts::PATH_HINT.get(lang).to_string(),
+                texts::FILE_TYPES_HINT.get(lang).to_string(),
+                FileTypesError::Bad("settingcontent-ms".into()).text(lang),
+                FileTypesError::Blocked("settingcontent-ms".into()).text(lang),
+                FileTypesError::Duplicate("settingcontent-ms".into()).text(lang),
+                FileTypesError::TooMany.text(lang),
                 PathError::Missing.text(lang).to_string(),
                 PathError::Unsafe.text(lang).to_string(),
             ];
@@ -4839,6 +5002,8 @@ mod tests {
             ("提示", adv_hint_rect()),
             ("PATH 框", path_box()),
             ("PATH 提示", path_hint_rect()),
+            ("檔案類型框", file_types_box()),
+            ("檔案類型提示", file_types_hint_rect()),
             ("桌面捷徑", desktop_row()),
             ("所有使用者", scope_machine_row()),
             ("變更範圍", scope_changeable_row()),

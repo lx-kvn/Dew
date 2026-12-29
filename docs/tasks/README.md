@@ -308,6 +308,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [183](m8/183-file-types-install.md) | 安裝和升級時登錄檔案關聯 | 是 | Sonnet | Opus | 完成 |
 | [184](m8/184-recycle-core.md) | 把修改過的檔案移到資源回收筒的核心 | 是 | Sonnet | Opus | 完成 |
 | [185](m8/185-recycle-button.md) | 解除安裝完成畫面的「移到資源回收筒」按鈕 | 是 | Sonnet | Opus | 完成 |
+| [186](m8/186-file-types-field.md) | 打包工具的檔案類型欄位 | 否 | DeepSeek | Opus | 完成 |
 
 ## 全部單子共用的規定
 

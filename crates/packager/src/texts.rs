@@ -355,6 +355,48 @@ ui::texts! {
         en: "This program and others in the same folder can be run from a terminal.",
         ja: "このファイルと、同じフォルダー内の他の実行ファイルをターミナルから実行できます。",
     }
+    FIELD_FILE_TYPES {
+        tw: "可開啟的檔案類型",
+        cn: "可打开的文件类型",
+        en: "File types the app can open",
+        ja: "開くことができるファイルの種類",
+    }
+    FILE_TYPES_EXAMPLE {
+        tw: "例如 .haze, .hzt",
+        cn: "例如 .haze, .hzt",
+        en: "For example, .haze, .hzt",
+        ja: "例: .haze, .hzt",
+    }
+    FILE_TYPES_HINT {
+        tw: "其他 App 已開啟此類型的檔案時，不變更使用者的預設 App。",
+        cn: "其他应用已打开此类型的文件时，不更改用户的默认应用。",
+        en: "If another app already opens a file type, the user’s default app isn’t changed.",
+        ja: "別のアプリで開くように設定されている場合、既定のアプリは変更されません。",
+    }
+    FILE_TYPES_ERR_BAD {
+        tw: "「{e}」不是正確的副檔名。",
+        cn: "“{e}”不是正确的扩展名。",
+        en: "“{e}” isn’t a valid file extension.",
+        ja: "「{e}」は正しい拡張子ではありません。",
+    }
+    FILE_TYPES_ERR_BLOCKED {
+        tw: "無法使用「.{e}」，此類型的檔案由系統執行。",
+        cn: "无法使用“.{e}”，此类型的文件由系统运行。",
+        en: "“.{e}” can’t be used because Windows runs this type of file.",
+        ja: "「.{e}」は Windows が実行する種類のファイルのため、使用できません。",
+    }
+    FILE_TYPES_ERR_DUPLICATE {
+        tw: "「.{e}」重複。",
+        cn: "“.{e}”重复。",
+        en: "“.{e}” is listed more than once.",
+        ja: "「.{e}」が重複しています。",
+    }
+    FILE_TYPES_ERR_MANY {
+        tw: "檔案類型最多 {n} 項。",
+        cn: "文件类型最多 {n} 项。",
+        en: "You can add up to {n} file types.",
+        ja: "ファイルの種類は {n} 個まで追加できます。",
+    }
     PATH_ERR_MISSING {
         tw: "來源資料夾中沒有此檔案。",
         cn: "源文件夹中没有此文件。",
