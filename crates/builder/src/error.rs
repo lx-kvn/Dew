@@ -18,6 +18,14 @@ pub enum BuildError {
     ExtractIcon(String),
     /// 套圓角失敗（多半是圖示 PNG 讀不懂）。
     RoundIcon(String),
+    /// 讀圖片檔失敗。
+    ReadPicture { path: String, source: io::Error },
+    /// 圖片無法使用。`arrow` 是自訂箭頭；`detail` 是繁體中文的原因說明。
+    BadPicture {
+        path: String,
+        arrow: bool,
+        detail: String,
+    },
     /// 把圖示和版本資訊寫進安裝檔失敗。
     StampResources(String),
     /// 讀空殼 exe 失敗。
@@ -49,6 +57,18 @@ impl fmt::Display for BuildError {
             Self::ReadIcon { path, source } => write!(f, "讀圖示 {path} 失敗：{source}"),
             Self::ExtractIcon(e) => write!(f, "從主程式挖圖示失敗：{e}"),
             Self::RoundIcon(e) => write!(f, "套圓角失敗，圖示可能不是正常的 PNG：{e}"),
+            Self::ReadPicture { path, source } => write!(f, "讀圖片 {path} 失敗：{source}"),
+            Self::BadPicture {
+                path,
+                arrow,
+                detail,
+            } => {
+                if *arrow {
+                    write!(f, "無法使用箭頭圖片 {path}：{detail}")
+                } else {
+                    write!(f, "無法使用圖片 {path}：{detail}")
+                }
+            }
             Self::StampResources(e) => write!(f, "無法寫入安裝檔的圖示和版本資訊：{e}"),
             Self::ReadStub { path, source } => write!(f, "讀空殼 {path} 失敗：{source}"),
             Self::TooLarge => write!(f, "來源檔案加起來太大"),

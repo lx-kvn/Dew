@@ -27,7 +27,7 @@ pub(crate) struct Rgba {
     pub px: Vec<u8>,
 }
 
-fn wic() -> windows::core::Result<IWICImagingFactory> {
+pub(crate) fn wic() -> windows::core::Result<IWICImagingFactory> {
     // SAFETY: 初始化呼叫端這條執行緒的 COM；已經初始化過會回 S_FALSE，模式不同會回
     // RPC_E_CHANGED_MODE，兩種都不影響後面用 WIC，所以不看回傳值；真的不能用的話後面的
     // CoCreateInstance 會失敗並回報。
@@ -151,7 +151,10 @@ pub(crate) fn scale_png(png: &[u8], size: u32) -> windows::core::Result<Vec<u8>>
     }
 }
 
-fn encode(wic: &IWICImagingFactory, bitmap: &IWICBitmapSource) -> windows::core::Result<Vec<u8>> {
+pub(crate) fn encode(
+    wic: &IWICImagingFactory,
+    bitmap: &IWICBitmapSource,
+) -> windows::core::Result<Vec<u8>> {
     // SAFETY: 全部是 WIC／COM 介面呼叫，參數都是本函式擁有、活到呼叫結束的變數；
     // 讀回 stream 時 buf 的長度就是傳給 Read 的長度。
     unsafe {

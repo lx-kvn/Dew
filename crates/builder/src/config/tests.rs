@@ -38,6 +38,10 @@ fn sample(root: &Path) -> BuildConfig {
         file_types: Vec::new(),
         icon: IconSource::Png(root.join("assets").join("icon.png")),
         round_icon: true,
+        aspect: Aspect::Standard,
+        background: None,
+        background_dark: None,
+        arrow: ArrowSource::Builtin,
         scope_default: InstallScope::User,
         scope_locked: false,
         source: root.join("dist").join("haze-0.2.0"),
@@ -719,4 +723,109 @@ fn 沒有檔案類型時設定檔不含這個欄位() {
     sample(&root).save(&file).unwrap();
     let text = fs::read_to_string(&file).unwrap();
     assert!(!text.contains("file_types"), "{text}");
+}
+
+/// 有背景、深色背景、比例和自訂箭頭的設定。圖片檔案不存在也可以存取設定檔。
+fn with_pictures(root: &Path) -> BuildConfig {
+    let mut c = sample(root);
+    c.aspect = Aspect::Wide;
+    c.background = Some(root.join("assets").join("bg.jpg"));
+    c.background_dark = Some(root.join("assets").join("bg-dark.jpg"));
+    c.arrow = ArrowSource::Png(root.join("assets").join("arrow.png"));
+    c
+}
+
+#[test]
+fn 背景和箭頭存了再讀回來一樣而且是相對路徑() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    let c = with_pictures(&root);
+    c.save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains(
+            "  \"round_icon\": true,\n  \"aspect\": \"16:9\",\n  \"background\": \"assets/bg.jpg\",\n  \"background_dark\": \"assets/bg-dark.jpg\",\n  \"arrow\": {\n    \"kind\": \"png\",\n    \"path\": \"assets/arrow.png\"\n  },\n"
+        ),
+        "{text}"
+    );
+    assert_eq!(BuildConfig::load(&file).unwrap(), c);
+    let plan = c.to_plan("1.0").unwrap();
+    assert_eq!(plan.aspect, c.aspect);
+    assert_eq!(plan.background, c.background);
+    assert_eq!(plan.background_dark, c.background_dark);
+    assert_eq!(plan.arrow, c.arrow);
+
+    let mut hidden = sample(&root);
+    hidden.arrow = ArrowSource::Hidden;
+    hidden.save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"kind\": \"hidden\""), "{text}");
+    assert_eq!(BuildConfig::load(&file).unwrap(), hidden);
+}
+
+#[test]
+fn 沒有設定背景和箭頭時不寫入() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    sample(&root).save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    for key in ["aspect", "background", "arrow"] {
+        assert!(!text.contains(key), "{key}: {text}");
+    }
+}
+
+/// 在最小的舊版設定檔後面加上 `extra`。
+fn load_with(extra: &str) -> Result<BuildConfig, ConfigError> {
+    let t = TempDir::new();
+    let file = t.0.join("x.dew.json");
+    let body = format!(
+        "{{\"format\":1,\"readable_id\":\"a.b\",\"name\":\"N\",\"folder_name\":\"N\",\
+         \"main_exe\":\"n.exe\",\"icon\":{{\"kind\":\"none\"}},\"source\":\"src\"{extra}}}"
+    );
+    fs::write(&file, body).unwrap();
+    BuildConfig::load(&file)
+}
+
+#[test]
+fn 舊的設定檔和內建箭頭可以讀取() {
+    for extra in ["", ",\"arrow\":{\"kind\":\"builtin\"}"] {
+        let c = load_with(extra).unwrap();
+        assert_eq!(c.aspect, Aspect::Standard);
+        assert_eq!(c.background, None);
+        assert_eq!(c.background_dark, None);
+        assert_eq!(c.arrow, ArrowSource::Builtin);
+    }
+}
+
+#[test]
+fn 缺少背景和不認得的比例() {
+    for extra in [",\"background_dark\":\"d.jpg\"", ",\"aspect\":\"16:9\""] {
+        assert!(
+            matches!(load_with(extra), Err(ConfigError::NeedsBackground)),
+            "{extra}"
+        );
+    }
+    assert!(load_with(",\"aspect\":\"10:7\"").is_ok());
+    assert!(matches!(
+        load_with(",\"aspect\":\"2:1\",\"background\":\"b.jpg\""),
+        Err(ConfigError::Parse { .. })
+    ));
+
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    let mut dark = sample(&root);
+    dark.background_dark = Some(root.join("d.jpg"));
+    let mut wide = sample(&root);
+    wide.aspect = Aspect::Wide;
+    for c in [dark, wide] {
+        assert!(matches!(c.save(&file), Err(ConfigError::NeedsBackground)));
+        assert!(!file.exists());
+        assert!(matches!(
+            c.to_plan("1.0"),
+            Err(ConfigError::NeedsBackground)
+        ));
+    }
 }

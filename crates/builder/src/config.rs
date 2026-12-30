@@ -16,12 +16,15 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use payload::{
-    FileType, FileTypeError, InstallScope, check_file_types, normalize_ext, path_dir_is_safe,
+    Aspect, FileType, FileTypeError, InstallScope, check_file_types, normalize_ext,
+    path_dir_is_safe,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::name::check_folder_name;
-use crate::{IconSource, IdError, Plan, app_id_from, normalize_readable_id, temp_path};
+use crate::{
+    ArrowSource, IconSource, IdError, Plan, app_id_from, normalize_readable_id, temp_path,
+};
 
 /// 目前認得的設定檔格式版本。
 const FORMAT: u32 = 1;
@@ -51,6 +54,8 @@ pub enum ConfigError {
     BadFileType(FileTypeError),
     /// 路徑轉絕對路徑失敗。
     BadPath { path: String, source: io::Error },
+    /// 有視窗比例或深色模式的背景圖，卻沒有背景圖。
+    NeedsBackground,
 }
 
 impl fmt::Display for ConfigError {
@@ -73,6 +78,9 @@ impl fmt::Display for ConfigError {
             ),
             Self::BadFileType(e) => write!(f, "檔案類型不合格：{e}"),
             Self::BadPath { path, source } => write!(f, "路徑 {path} 無法使用：{source}"),
+            Self::NeedsBackground => {
+                write!(f, "設定檔有視窗比例或深色模式的背景圖，但是沒有背景圖")
+            }
         }
     }
 }
@@ -103,6 +111,14 @@ pub struct BuildConfig {
     pub icon: IconSource,
     /// 圖示要不要套 G3 圓角（任務單 035）。
     pub round_icon: bool,
+    /// 安裝畫面的視窗比例（ADR-0023）。
+    pub aspect: Aspect,
+    /// 安裝畫面的背景圖，PNG 或 JPEG。
+    pub background: Option<PathBuf>,
+    /// 深色模式使用的背景圖。
+    pub background_dark: Option<PathBuf>,
+    /// 圖示之間的箭頭從哪裡來。
+    pub arrow: ArrowSource,
     /// 預設的安裝範圍（ADR-0015）。
     pub scope_default: InstallScope,
     /// 是否鎖定範圍。
@@ -121,6 +137,17 @@ enum IconRepr {
     None,
     FromMainExe,
     Png { path: String },
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ArrowRepr {
+    #[default]
+    Builtin,
+    Hidden,
+    Png {
+        path: String,
+    },
 }
 
 /// 檔案裡的樣子；欄位順序就是存檔的順序。不認得的欄位讀的時候忽略（serde 預設）。
@@ -147,6 +174,14 @@ struct FileRepr {
     icon: IconRepr,
     #[serde(default)]
     round_icon: bool,
+    #[serde(default, skip_serializing_if = "is_standard_aspect")]
+    aspect: Aspect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    background_dark: Option<String>,
+    #[serde(default, skip_serializing_if = "is_builtin_arrow")]
+    arrow: ArrowRepr,
     #[serde(default, skip_serializing_if = "is_user")]
     scope_default: InstallScope,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -160,6 +195,14 @@ fn is_user(s: &InstallScope) -> bool {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_standard_aspect(a: &Aspect) -> bool {
+    *a == Aspect::Standard
+}
+
+fn is_builtin_arrow(a: &ArrowRepr) -> bool {
+    matches!(a, ArrowRepr::Builtin)
 }
 
 impl BuildConfig {
@@ -190,6 +233,19 @@ impl BuildConfig {
             IconRepr::FromMainExe => IconSource::FromMainExe,
             IconRepr::Png { path } => IconSource::Png(resolve(&dir, &path)?),
         };
+        let background = match repr.background {
+            Some(path) => Some(resolve(&dir, &path)?),
+            None => None,
+        };
+        let background_dark = match repr.background_dark {
+            Some(path) => Some(resolve(&dir, &path)?),
+            None => None,
+        };
+        let arrow = match repr.arrow {
+            ArrowRepr::Builtin => ArrowSource::Builtin,
+            ArrowRepr::Hidden => ArrowSource::Hidden,
+            ArrowRepr::Png { path } => ArrowSource::Png(resolve(&dir, &path)?),
+        };
         let mut file_types = Vec::with_capacity(repr.file_types.len());
         for ft in repr.file_types {
             let ext = normalize_ext(&ft.ext).map_err(ConfigError::BadFileType)?;
@@ -208,6 +264,10 @@ impl BuildConfig {
             file_types,
             icon,
             round_icon: repr.round_icon,
+            aspect: repr.aspect,
+            background,
+            background_dark,
+            arrow,
             scope_default: repr.scope_default,
             scope_locked: repr.scope_locked,
             source: resolve(&dir, &repr.source)?,
@@ -215,7 +275,18 @@ impl BuildConfig {
         config.check_folder_names()?;
         config.check_path_exe()?;
         check_file_types(&config.file_types).map_err(ConfigError::BadFileType)?;
+        config.check_background()?;
         Ok(config)
+    }
+
+    /// 有深色模式的背景圖或不是預設的視窗比例時，一定要有背景圖。不檢查圖片檔案是否存在。
+    fn check_background(&self) -> Result<(), ConfigError> {
+        if self.background.is_none()
+            && (self.background_dark.is_some() || self.aspect != Aspect::Standard)
+        {
+            return Err(ConfigError::NeedsBackground);
+        }
+        Ok(())
     }
 
     /// 檢查安裝資料夾名稱；撞名時的名稱有填的話也要檢查，而且不能跟安裝資料夾名稱一樣。
@@ -258,11 +329,25 @@ impl BuildConfig {
         self.check_folder_names()?;
         self.check_path_exe()?;
         check_file_types(&self.file_types).map_err(ConfigError::BadFileType)?;
+        self.check_background()?;
         let dir = config_dir(path)?;
         let icon = match &self.icon {
             IconSource::None => IconRepr::None,
             IconSource::FromMainExe => IconRepr::FromMainExe,
             IconSource::Png(p) => IconRepr::Png {
+                path: store_path(&dir, p)?,
+            },
+        };
+        let store_opt = |p: &Option<PathBuf>| -> Result<Option<String>, ConfigError> {
+            match p {
+                Some(p) => Ok(Some(store_path(&dir, p)?)),
+                None => Ok(None),
+            }
+        };
+        let arrow = match &self.arrow {
+            ArrowSource::Builtin => ArrowRepr::Builtin,
+            ArrowSource::Hidden => ArrowRepr::Hidden,
+            ArrowSource::Png(p) => ArrowRepr::Png {
                 path: store_path(&dir, p)?,
             },
         };
@@ -280,6 +365,10 @@ impl BuildConfig {
             file_types: self.file_types.clone(),
             icon,
             round_icon: self.round_icon,
+            aspect: self.aspect,
+            background: store_opt(&self.background)?,
+            background_dark: store_opt(&self.background_dark)?,
+            arrow,
             scope_default: self.scope_default,
             scope_locked: self.scope_locked,
             source: store_path(&dir, &self.source)?,
@@ -310,6 +399,7 @@ impl BuildConfig {
         self.check_folder_names()?;
         self.check_path_exe()?;
         check_file_types(&self.file_types).map_err(ConfigError::BadFileType)?;
+        self.check_background()?;
         let readable = normalize_readable_id(&self.readable_id).map_err(ConfigError::BadId)?;
         Ok(Plan {
             source: self.source.clone(),
@@ -326,6 +416,10 @@ impl BuildConfig {
             file_types: self.file_types.clone(),
             icon: self.icon.clone(),
             round_icon: self.round_icon,
+            aspect: self.aspect,
+            background: self.background.clone(),
+            background_dark: self.background_dark.clone(),
+            arrow: self.arrow.clone(),
             scope_default: self.scope_default,
             scope_locked: self.scope_locked,
         })

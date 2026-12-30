@@ -9,6 +9,7 @@ mod icon;
 mod id;
 mod messages;
 mod name;
+pub mod picture;
 mod res;
 mod round;
 mod scan;
@@ -33,6 +34,7 @@ pub use messages::{
 };
 pub use name::{NameError, check_folder_name};
 pub use name::{default_folder_name, folder_from_id, folder_from_name};
+pub use payload::Aspect;
 pub use scan::{Scan, ScanFile, default_output_name, exe_product_name, exe_version, scan};
 pub use stub::Stub;
 
@@ -73,10 +75,28 @@ pub struct Plan {
     pub icon: IconSource,
     /// 圖示要不要切成 Apple 範本的 G3 圓角（任務單 035）。沒有圖示時不管它。
     pub round_icon: bool,
+    /// 安裝畫面的視窗比例（ADR-0023）。
+    pub aspect: Aspect,
+    /// 安裝畫面的背景圖，PNG 或 JPEG。
+    pub background: Option<PathBuf>,
+    /// 深色模式使用的背景圖。
+    pub background_dark: Option<PathBuf>,
+    /// 圖示之間的箭頭從哪裡來。
+    pub arrow: ArrowSource,
     /// 預設的安裝範圍（ADR-0015）。
     pub scope_default: InstallScope,
     /// 是否鎖定範圍。
     pub scope_locked: bool,
+}
+
+/// 圖示之間的箭頭從哪裡來。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ArrowSource {
+    #[default]
+    Builtin,
+    /// 不顯示箭頭。
+    Hidden,
+    Png(PathBuf),
 }
 
 /// 程式圖示從哪來。
@@ -177,6 +197,20 @@ pub fn build(
     };
     let icon_png_len = icon_png.as_ref().map(Vec::len);
 
+    let background = match &plan.background {
+        Some(path) => Some(picture::background_image(path, plan.aspect)?),
+        None => None,
+    };
+    let background_dark = match (&plan.background_dark, &background) {
+        (Some(path), Some(_)) => Some(picture::background_image(path, plan.aspect)?),
+        _ => None,
+    };
+    let (arrow_png, arrow_hidden) = match &plan.arrow {
+        ArrowSource::Builtin => (None, false),
+        ArrowSource::Hidden => (None, true),
+        ArrowSource::Png(path) => (Some(picture::arrow_image(path)?), false),
+    };
+
     let manifest = Manifest {
         app_id: plan.app_id.clone(),
         app_name: plan.app_name.clone(),
@@ -190,11 +224,11 @@ pub fn build(
         file_types: plan.file_types.clone(),
         files: entries,
         icon_png,
-        aspect: payload::Aspect::Standard,
-        background: None,
-        background_dark: None,
-        arrow_png: None,
-        arrow_hidden: false,
+        aspect: plan.aspect,
+        background,
+        background_dark,
+        arrow_png,
+        arrow_hidden,
         scope_default: plan.scope_default,
         scope_locked: plan.scope_locked,
     };

@@ -577,7 +577,7 @@ fn 說明的選項對齊() {
     for (lang, _) in LANGS {
         let out = help_of(lang);
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("    -")).collect();
-        assert_eq!(rows.len(), 20, "{lang}：{out}");
+        assert_eq!(rows.len(), 25, "{lang}：{out}");
         for row in rows {
             // 前 36 個字元是縮排和選項，都是 ASCII，所以位元組數就是欄數。
             let (option, description) = row.split_at_checked(36).expect(row);
@@ -987,4 +987,241 @@ fn init_沒有給_file_type_設定檔不含這個欄位() {
     assert!(!text(&o.stdout).contains("檔案類型"), "{}", text(&o.stdout));
     let body = fs::read_to_string(&cfg).unwrap();
     assert!(!body.contains("file_types"), "{body}");
+}
+
+/// 建好來源資料夾、背景圖和箭頭圖，傳回這三者和設定檔的路徑。
+fn picture_fixture(t: &TempDir) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let src = make_source(&t.0);
+    let (bg, arrow) = (t.0.join("bg.png"), t.0.join("arrow.png"));
+    fs::write(&bg, TINY_PNG).unwrap();
+    fs::write(&arrow, TINY_PNG).unwrap();
+    (src, bg, arrow, t.0.join("app.dew.json"))
+}
+
+/// 以 `lang` 執行 `init`，在固定引數後面加上 `extra`。
+fn init_with(lang: &str, src: &Path, cfg: &Path, extra: &[&dyn AsRef<std::ffi::OsStr>]) -> Output {
+    let mut args: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![
+        &"--lang",
+        &lang,
+        &"init",
+        &src,
+        &"-o",
+        &cfg,
+        &"--id",
+        &"com.dewtest.myapp",
+    ];
+    args.extend_from_slice(extra);
+    cli_raw(&args)
+}
+
+#[test]
+fn init_背景和箭頭寫進設定檔和負載() {
+    let t = TempDir::new();
+    let (src, bg, arrow, cfg) = picture_fixture(&t);
+    let o = init_with(
+        "zh-TW",
+        &src,
+        &cfg,
+        &[
+            &"--background",
+            &bg,
+            &"--background-dark",
+            &bg,
+            &"--arrow",
+            &arrow,
+        ],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let out = text(&o.stdout);
+    for line in [
+        format!("背景圖：{}", bg.display()),
+        format!("深色模式的背景圖：{}", bg.display()),
+        "視窗比例：1:1".to_string(),
+        format!("箭頭：{}", arrow.display()),
+    ] {
+        assert!(out.contains(&line), "{line}: {out}");
+    }
+    let loaded = builder::BuildConfig::load(&cfg).unwrap();
+    assert_eq!(loaded.aspect, builder::Aspect::Square);
+    assert_eq!(loaded.background.as_deref(), Some(bg.as_path()));
+    assert_eq!(loaded.background_dark.as_deref(), Some(bg.as_path()));
+    assert_eq!(loaded.arrow, builder::ArrowSource::Png(arrow));
+
+    let exe = t.0.join("setup.exe");
+    let o = cli(&[
+        &"build",
+        &cfg,
+        &"--version",
+        &"1.0",
+        &"-o",
+        &exe,
+        &"--stub",
+        &stub(),
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let p = payload::open(&exe).unwrap().expect("要有負載");
+    let m = p.manifest();
+    assert_eq!(m.aspect, builder::Aspect::Square);
+    assert!(m.background.is_some() && m.background_dark.is_some() && m.arrow_png.is_some());
+}
+
+#[test]
+fn init_指定比例和不顯示箭頭() {
+    let t = TempDir::new();
+    let (src, bg, _, cfg) = picture_fixture(&t);
+    for (i, (ratio, want)) in [
+        ("10:7", builder::Aspect::Standard),
+        ("16:9", builder::Aspect::Wide),
+        ("4:3", builder::Aspect::Classic),
+        ("1:1", builder::Aspect::Square),
+        ("3:4", builder::Aspect::Portrait),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cfg = t.0.join(format!("{i}.dew.json"));
+        let o = init_with(
+            "zh-TW",
+            &src,
+            &cfg,
+            &[&"--background", &bg, &"--aspect", &ratio, &"--no-arrow"],
+        );
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+        let out = text(&o.stdout);
+        assert!(out.contains(&format!("視窗比例：{ratio}")), "{out}");
+        assert!(out.contains("箭頭：不顯示"), "{out}");
+        assert!(!out.contains("深色模式"), "{out}");
+        let loaded = builder::BuildConfig::load(&cfg).unwrap();
+        assert_eq!(loaded.aspect, want);
+        assert_eq!(loaded.arrow, builder::ArrowSource::Hidden);
+    }
+    // 沒有背景圖時可以只設定箭頭。沒有設定時不顯示任何相關欄位。
+    let o = init_with("zh-TW", &src, &cfg, &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let out = text(&o.stdout);
+    for word in ["背景", "視窗比例", "箭頭"] {
+        assert!(!out.contains(word), "{out}");
+    }
+}
+
+#[test]
+fn init_背景和箭頭的使用錯誤() {
+    let t = TempDir::new();
+    let (src, bg, arrow, cfg) = picture_fixture(&t);
+    let check = |extra: &[&dyn AsRef<std::ffi::OsStr>], message: &str| {
+        let o = init_with("zh-TW", &src, &cfg, extra);
+        assert_eq!(o.status.code(), Some(2), "{message}: {}", text(&o.stderr));
+        assert!(text(&o.stderr).contains(message), "{}", text(&o.stderr));
+        assert!(!cfg.exists());
+    };
+    check(
+        &[&"--background-dark", &bg],
+        "--background-dark 必須和 --background 一起使用。",
+    );
+    check(
+        &[&"--aspect", &"16:9"],
+        "--aspect 必須和 --background 一起使用。",
+    );
+    check(
+        &[&"--arrow", &arrow, &"--no-arrow"],
+        "--arrow 和 --no-arrow 不能同時使用。",
+    );
+    for bad in ["2:1", "16x9", ""] {
+        check(
+            &[&"--background", &bg, &"--aspect", &bad],
+            "--aspect 只能是 10:7、16:9、4:3、1:1 或 3:4。",
+        );
+    }
+    for option in ["--background", "--background-dark", "--aspect", "--arrow"] {
+        check(&[&option], option);
+    }
+}
+
+#[test]
+fn init_圖片無法使用就失敗而且不寫設定檔() {
+    let t = TempDir::new();
+    let (src, bg, _, cfg) = picture_fixture(&t);
+    let bad = t.0.join("bad.png");
+    fs::write(&bad, b"hello").unwrap();
+    let missing = t.0.join("missing.png");
+    let check = |extra: &[&dyn AsRef<std::ffi::OsStr>], message: &str| {
+        let o = init_with("zh-TW", &src, &cfg, extra);
+        assert_eq!(o.status.code(), Some(1), "{message}: {}", text(&o.stderr));
+        assert!(text(&o.stderr).contains(message), "{}", text(&o.stderr));
+        assert!(!cfg.exists());
+    };
+    check(&[&"--background", &bad], "無法使用圖片「bad.png」");
+    check(
+        &[&"--background", &bad, &"--aspect", &"4:3"],
+        "無法使用圖片「bad.png」",
+    );
+    check(&[&"--background", &missing], "無法讀取圖片「missing.png」");
+    check(
+        &[&"--background", &bg, &"--background-dark", &bad],
+        "無法使用圖片「bad.png」",
+    );
+    check(&[&"--arrow", &bad], "無法使用箭頭圖片「bad.png」");
+}
+
+#[test]
+fn 背景和箭頭的四種語言() {
+    let t = TempDir::new();
+    let (src, bg, _, _) = picture_fixture(&t);
+    for (lang, help, labels, hidden) in [
+        (
+            "zh-TW",
+            "安裝畫面的背景圖（PNG 或 JPEG）",
+            ["背景圖：", "深色模式的背景圖：", "視窗比例：", "箭頭："],
+            "不顯示",
+        ),
+        (
+            "zh-CN",
+            "安装界面的背景图片（PNG 或 JPEG）",
+            ["背景图片：", "深色模式的背景图片：", "窗口比例：", "箭头："],
+            "不显示",
+        ),
+        (
+            "en",
+            "Background image for the installer window (PNG or JPEG)",
+            [
+                "Background image: ",
+                "Background image for dark mode: ",
+                "Window aspect ratio: ",
+                "Arrow: ",
+            ],
+            "Hidden",
+        ),
+        (
+            "ja",
+            "インストール画面の背景画像（PNG または JPEG）",
+            [
+                "背景画像: ",
+                "ダークモードの背景画像: ",
+                "ウィンドウの縦横比: ",
+                "矢印: ",
+            ],
+            "非表示",
+        ),
+    ] {
+        assert!(help_of(lang).contains(help), "{lang}");
+        let cfg = t.0.join(format!("{lang}.dew.json"));
+        let o = init_with(
+            lang,
+            &src,
+            &cfg,
+            &[
+                &"--background",
+                &bg,
+                &"--background-dark",
+                &bg,
+                &"--no-arrow",
+            ],
+        );
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+        let out = text(&o.stdout);
+        for label in labels {
+            assert!(out.contains(label), "{lang} {label}: {out}");
+        }
+        assert!(out.contains(hidden), "{lang}: {out}");
+    }
 }

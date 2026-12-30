@@ -1,8 +1,8 @@
 # 197：打包時處理背景圖和箭頭
 
-- 狀態：進行中
+- 狀態：完成，commit 是「feat(builder): 打包時處理背景圖、視窗比例和箭頭」
 - 危險區：否
-- 建議模型：DeepSeek
+- 建議模型：DeepSeek。免費額度在製作途中用完，由 Sonnet 接手完成
 - 審查：Opus
 - 依賴：196
 - 相關：ADR-0023、ADR-0011（設定檔）、`ui-copy` skill、[Issue 7](https://github.com/lx-kvn/Dew/issues/7)
@@ -174,3 +174,16 @@ cargo test --locked --workspace --exclude stub
 - 輸出沒有來源圖片的中繼資料。
 - `unsafe` 的緩衝區長度和傳給 WIC 的長度相同。
 - 沒有設定背景的打包結果不改變。
+
+## 結果
+
+- 格式、Clippy 和全部測試都通過，其中空殼的測試有 1,111 個。
+- `Cargo.toml` 為 `windows` 開啟 `Win32_System_Ole` 和 `Win32_System_Variant` 兩個功能，因為設定 JPEG 品質的介面需要它們。沒有新增相依套件。
+- 圖片的處理以公開模組 `builder::picture` 提供，供打包工具的預覽使用。
+- 三張 2400×1500 的照片以 16:9 打包，安裝檔分別增加約 127 KB、174 KB 和 312 KB。開啟時多花約 8 到 10 毫秒讀取和解碼圖片。這是 release 版重複 41 次的中位數。
+
+## 已知限制
+
+- 不處理圖片中的色彩描述檔。廣色域照片的顏色可能比原圖淡。
+- 需要轉正的 JPEG 會把整張圖片放進記憶體。一億像素的圖片約需要 400 MB。
+- 沒有測試 CMYK 的 JPEG。

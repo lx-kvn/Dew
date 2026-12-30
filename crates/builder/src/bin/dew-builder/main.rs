@@ -5,6 +5,8 @@
 //! dew init  <SOURCE> -o <CONFIG> [--id <ID>] [--name <NAME>] [--publisher <NAME>]
 //!           [--main <PATH>] [--path-exe <PATH>] [--no-desktop-shortcut]
 //!           [--file-type <EXT[=NAME]>]... [--icon <PNG>] [--round-icon]
+//!           [--background <IMAGE>] [--background-dark <IMAGE>] [--aspect <RATIO>]
+//!           [--arrow <PNG>] [--no-arrow]
 //!           [--folder <NAME>] [--conflict-folder-name <NAME>] [--scope <user|machine>]
 //!           [--lock-scope]
 //! dew build <CONFIG> [--source <SOURCE>] [--version <VERSION>] [-o <EXE>] [--stub <EXE>]
@@ -23,8 +25,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use builder::{
-    BuildConfig, BuildError, ConfigError, IconSource, IdError, Progress, Stub, build_details,
-    build_message, config_details, config_message, id_message,
+    ArrowSource, Aspect, BuildConfig, BuildError, ConfigError, IconSource, IdError, Progress, Stub,
+    build_details, build_message, config_details, config_message, id_message,
 };
 use payload::{FileType, FileTypeError, InstallScope, MAX_FILE_TYPES};
 use ui::i18n::{Lang, Text};
@@ -176,6 +178,29 @@ fn parse_scope(v: &str, lang: Lang) -> Result<InstallScope, Fail> {
     }
 }
 
+/// `--aspect` 的值。
+fn parse_aspect(v: &str, lang: Lang) -> Result<Aspect, Fail> {
+    match v {
+        "10:7" => Ok(Aspect::Standard),
+        "16:9" => Ok(Aspect::Wide),
+        "4:3" => Ok(Aspect::Classic),
+        "1:1" => Ok(Aspect::Square),
+        "3:4" => Ok(Aspect::Portrait),
+        _ => usage(texts::USE_ASPECT, lang, &[]),
+    }
+}
+
+/// 視窗比例在設定檔和畫面上顯示的值。
+fn aspect_label(a: Aspect) -> &'static str {
+    match a {
+        Aspect::Standard => "10:7",
+        Aspect::Wide => "16:9",
+        Aspect::Classic => "4:3",
+        Aspect::Square => "1:1",
+        Aspect::Portrait => "3:4",
+    }
+}
+
 /// 把 `--file-type` 的值整理成檔案類型清單並檢查。
 fn parse_file_types(args: Vec<String>, lang: Lang) -> Result<Vec<FileType>, Fail> {
     let mut types = Vec::with_capacity(args.len());
@@ -227,6 +252,11 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
     let conflict_folder_arg = take_opt(&mut a, &["--conflict-folder-name"], lang)?;
     let scope_arg = take_opt(&mut a, &["--scope"], lang)?;
     let round_icon = take_flag(&mut a, "--round-icon");
+    let background_arg = take_opt(&mut a, &["--background"], lang)?;
+    let background_dark_arg = take_opt(&mut a, &["--background-dark"], lang)?;
+    let aspect_arg = take_opt(&mut a, &["--aspect"], lang)?;
+    let arrow_arg = take_opt(&mut a, &["--arrow"], lang)?;
+    let no_arrow = take_flag(&mut a, "--no-arrow");
     let lock_scope = take_flag(&mut a, "--lock-scope");
     let source = one_positional(a, texts::USE_ONE_SOURCE, lang)?;
     let Some(out) = out else {
@@ -234,6 +264,25 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
     };
     let source = absolute(&source, lang)?;
     let config_path = absolute(&out, lang)?;
+    if arrow_arg.is_some() && no_arrow {
+        return usage(texts::USE_ARROW_CONFLICT, lang, &[]);
+    }
+    if background_arg.is_none() {
+        if background_dark_arg.is_some() {
+            return usage(
+                texts::USE_NEEDS_BACKGROUND,
+                lang,
+                &[("o", "--background-dark")],
+            );
+        }
+        if aspect_arg.is_some() {
+            return usage(texts::USE_NEEDS_BACKGROUND, lang, &[("o", "--aspect")]);
+        }
+    }
+    let given_aspect = aspect_arg
+        .as_deref()
+        .map(|v| parse_aspect(v, lang))
+        .transpose()?;
     if config_path.exists() {
         let shown = config_path.display().to_string();
         return Err(failure(texts::CONFIG_EXISTS, lang, &[("p", &shown)]));
@@ -291,6 +340,39 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
         Some(v) => parse_scope(&v, lang)?,
         None => InstallScope::User,
     };
+    let background = match background_arg {
+        Some(p) => {
+            let p = absolute(&p, lang)?;
+            let aspect = match given_aspect {
+                Some(a) => a,
+                None => {
+                    builder::picture::nearest_aspect(&p).map_err(|e| build_failure(&e, lang))?
+                }
+            };
+            builder::picture::background_image(&p, aspect).map_err(|e| build_failure(&e, lang))?;
+            Some((p, aspect))
+        }
+        None => None,
+    };
+    let aspect = background.as_ref().map_or(Aspect::Standard, |(_, a)| *a);
+    let background_path = background.map(|(p, _)| p);
+    let background_dark = match background_dark_arg {
+        Some(d) if background_path.is_some() => {
+            let d = absolute(&d, lang)?;
+            builder::picture::background_image(&d, aspect).map_err(|e| build_failure(&e, lang))?;
+            Some(d)
+        }
+        _ => None,
+    };
+    let arrow = match (arrow_arg, no_arrow) {
+        (Some(a), _) => {
+            let a = absolute(&a, lang)?;
+            builder::picture::arrow_image(&a).map_err(|e| build_failure(&e, lang))?;
+            ArrowSource::Png(a)
+        }
+        (None, true) => ArrowSource::Hidden,
+        (None, false) => ArrowSource::Builtin,
+    };
     let config = BuildConfig {
         readable_id,
         name,
@@ -304,6 +386,10 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
         file_types,
         icon,
         round_icon,
+        aspect,
+        background: background_path,
+        background_dark,
+        arrow,
         scope_default,
         scope_locked: lock_scope,
         source,
@@ -364,6 +450,18 @@ fn print_saved(config: &BuildConfig, config_path: &Path, lang: Lang) {
     }
     if config.round_icon && config.icon != IconSource::None {
         field(texts::K_ROUND, texts::V_ON.get(lang));
+    }
+    if let Some(background) = &config.background {
+        field(texts::K_BACKGROUND, &background.display().to_string());
+        if let Some(dark) = &config.background_dark {
+            field(texts::K_BACKGROUND_DARK, &dark.display().to_string());
+        }
+        field(texts::K_ASPECT, aspect_label(config.aspect));
+    }
+    match &config.arrow {
+        ArrowSource::Builtin => {}
+        ArrowSource::Hidden => field(texts::K_ARROW, texts::V_HIDDEN.get(lang)),
+        ArrowSource::Png(p) => field(texts::K_ARROW, &p.display().to_string()),
     }
     field(texts::K_SOURCE, &config.source.display().to_string());
     println!("{}", texts::ID_NOTE.get(lang));

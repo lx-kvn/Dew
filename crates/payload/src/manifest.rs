@@ -215,13 +215,28 @@ pub(crate) mod b64 {
         out
     }
 
+    /// 以位元組為索引的對照表。不是標準字元的位元組是 `INVALID`。
+    const INVALID: u8 = 0xFF;
+    const DECODE: [u8; 256] = {
+        let mut table = [INVALID; 256];
+        let mut i = 0;
+        while i < ALPHABET.len() {
+            table[ALPHABET[i] as usize] = i as u8;
+            i += 1;
+        }
+        table
+    };
+
     /// 嚴格解碼：長度要是 4 的倍數、只能有標準字元、`=` 只能在最後、多出來的位元要是 0。
     pub fn decode(s: &str) -> Option<Vec<u8>> {
         let s = s.as_bytes();
         if !s.len().is_multiple_of(4) {
             return None;
         }
-        let value = |c: u8| ALPHABET.iter().position(|&a| a == c).map(|v| v as u32);
+        let value = |c: u8| {
+            let v = DECODE[c as usize];
+            (v != INVALID).then_some(u32::from(v))
+        };
         let mut out = Vec::with_capacity(s.len() / 4 * 3);
         for (ci, chunk) in s.chunks(4).enumerate() {
             let last = ci == s.len() / 4 - 1;

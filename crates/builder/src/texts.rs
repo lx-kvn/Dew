@@ -115,6 +115,24 @@ ui::texts! {
         en: "The icon couldn’t be read. The file might not be a valid PNG image.",
         ja: "アイコンを読み込めませんでした。有効な PNG 画像ではない可能性があります。",
     }
+    ERR_READ_PICTURE {
+        tw: "無法讀取圖片「{p}」。",
+        cn: "无法读取图片“{p}”。",
+        en: "The image “{p}” couldn’t be read.",
+        ja: "画像「{p}」を読み込めませんでした。",
+    }
+    ERR_BAD_PICTURE {
+        tw: "無法使用圖片「{p}」。請選擇其他 PNG 或 JPEG 圖片。",
+        cn: "无法使用图片“{p}”。请选择其他 PNG 或 JPEG 图片。",
+        en: "The image “{p}” can’t be used. Choose another PNG or JPEG image.",
+        ja: "画像「{p}」は使用できません。別の PNG または JPEG 画像を選択してください。",
+    }
+    ERR_BAD_ARROW {
+        tw: "無法使用箭頭圖片「{p}」。請選擇其他 PNG 圖片。",
+        cn: "无法使用箭头图片“{p}”。请选择其他 PNG 图片。",
+        en: "The arrow image “{p}” can’t be used. Choose another PNG image.",
+        ja: "矢印の画像「{p}」は使用できません。別の PNG 画像を選択してください。",
+    }
     ERR_STAMP {
         tw: "無法寫入安裝檔的圖示和版本資訊。",
         cn: "无法写入安装包的图标和版本信息。",
@@ -216,6 +234,12 @@ ui::texts! {
         cn: "无法使用路径“{p}”。",
         en: "The path “{p}” can’t be used.",
         ja: "パス「{p}」を使用できません。",
+    }
+    CFG_NEEDS_BACKGROUND {
+        tw: "設定檔有視窗比例或深色模式的背景圖，但是沒有背景圖。",
+        cn: "配置文件中有窗口比例或深色模式的背景图片，但没有背景图片。",
+        en: "The configuration file sets an aspect ratio or a dark mode background image, but no background image.",
+        ja: "設定ファイルに縦横比またはダークモードの背景画像がありますが、背景画像がありません。",
     }
 }
 

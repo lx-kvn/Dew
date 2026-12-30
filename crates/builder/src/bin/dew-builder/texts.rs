@@ -37,6 +37,24 @@ ui::texts! {
         en: "--scope must be user or machine.",
         ja: "--scope には user または machine を指定してください。",
     }
+    USE_NEEDS_BACKGROUND {
+        tw: "{o} 必須和 --background 一起使用。",
+        cn: "{o} 必须与 --background 一起使用。",
+        en: "{o} can only be used with --background.",
+        ja: "{o} は --background と一緒に指定してください。",
+    }
+    USE_ARROW_CONFLICT {
+        tw: "--arrow 和 --no-arrow 不能同時使用。",
+        cn: "--arrow 和 --no-arrow 不能同时使用。",
+        en: "--arrow and --no-arrow can't be used together.",
+        ja: "--arrow と --no-arrow は同時に指定できません。",
+    }
+    USE_ASPECT {
+        tw: "--aspect 只能是 10:7、16:9、4:3、1:1 或 3:4。",
+        cn: "--aspect 只能是 10:7、16:9、4:3、1:1 或 3:4。",
+        en: "--aspect must be 10:7, 16:9, 4:3, 1:1, or 3:4.",
+        ja: "--aspect には 10:7、16:9、4:3、1:1、3:4 のいずれかを指定してください。",
+    }
     USE_LANG {
         tw: "--lang 只能是 zh-TW、zh-CN、en 或 ja。",
         cn: "--lang 只能是 zh-TW、zh-CN、en 或 ja。",
@@ -228,6 +246,36 @@ ui::texts! {
         cn: "圆角",
         en: "Rounded corners",
         ja: "角丸",
+    }
+    K_BACKGROUND {
+        tw: "背景圖",
+        cn: "背景图片",
+        en: "Background image",
+        ja: "背景画像",
+    }
+    K_BACKGROUND_DARK {
+        tw: "深色模式的背景圖",
+        cn: "深色模式的背景图片",
+        en: "Background image for dark mode",
+        ja: "ダークモードの背景画像",
+    }
+    K_ASPECT {
+        tw: "視窗比例",
+        cn: "窗口比例",
+        en: "Window aspect ratio",
+        ja: "ウィンドウの縦横比",
+    }
+    K_ARROW {
+        tw: "箭頭",
+        cn: "箭头",
+        en: "Arrow",
+        ja: "矢印",
+    }
+    V_HIDDEN {
+        tw: "不顯示",
+        cn: "不显示",
+        en: "Hidden",
+        ja: "非表示",
     }
     K_SOURCE {
         tw: "來源資料夾",
@@ -426,6 +474,36 @@ ui::texts! {
         cn: "为图标应用圆角",
         en: "Round the corners of the icon",
         ja: "アイコンを角丸にする",
+    }
+    H_BACKGROUND {
+        tw: "安裝畫面的背景圖（PNG 或 JPEG）",
+        cn: "安装界面的背景图片（PNG 或 JPEG）",
+        en: "Background image for the installer window (PNG or JPEG)",
+        ja: "インストール画面の背景画像（PNG または JPEG）",
+    }
+    H_BACKGROUND_DARK {
+        tw: "深色模式使用的背景圖",
+        cn: "深色模式使用的背景图片",
+        en: "Background image for dark mode",
+        ja: "ダークモードで使用する背景画像",
+    }
+    H_ASPECT {
+        tw: "視窗比例：10:7、16:9、4:3、1:1 或 3:4。未指定時選擇最接近背景圖的比例",
+        cn: "窗口比例：10:7、16:9、4:3、1:1 或 3:4。未指定时选择最接近背景图片的比例",
+        en: "Window aspect ratio: 10:7, 16:9, 4:3, 1:1, or 3:4. Defaults to the closest match for the background image",
+        ja: "ウィンドウの縦横比: 10:7、16:9、4:3、1:1、3:4。省略すると背景画像に最も近い比率を使用",
+    }
+    H_ARROW {
+        tw: "自訂的箭頭圖片",
+        cn: "自定义的箭头图片",
+        en: "Custom arrow image",
+        ja: "独自の矢印の画像",
+    }
+    H_NO_ARROW {
+        tw: "不顯示箭頭",
+        cn: "不显示箭头",
+        en: "Hide the arrow",
+        ja: "矢印を表示しない",
     }
     H_FOLDER {
         tw: "安裝資料夾名稱",

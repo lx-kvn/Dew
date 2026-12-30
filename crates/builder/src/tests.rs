@@ -57,6 +57,10 @@ fn plan(src: &Path) -> Plan {
         file_types: Vec::new(),
         icon: IconSource::None,
         round_icon: false,
+        aspect: Aspect::Standard,
+        background: None,
+        background_dark: None,
+        arrow: ArrowSource::Builtin,
         scope_default: InstallScope::User,
         scope_locked: false,
     }
@@ -823,4 +827,117 @@ fn 寫入圖示和版本時保留其他資源() {
         Some("DewTest")
     );
     assert_eq!(rcdata(&exe), Some(text));
+}
+
+/// 寫一張 `w`×`h` 的單色 PNG。
+fn write_png(path: &Path, w: u32, h: u32, color: [u8; 4]) {
+    let px = color.repeat((w * h) as usize);
+    fs::write(path, icon::encode_png(&icon::Rgba { w, h, px }).unwrap()).unwrap();
+}
+
+#[test]
+fn 背景和箭頭寫進負載() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let (light, dark, arrow) = (
+        t.0.join("bg.png"),
+        t.0.join("dark.png"),
+        t.0.join("arrow.png"),
+    );
+    write_png(&light, 1600, 900, [200, 0, 0, 255]);
+    write_png(&dark, 900, 900, [0, 0, 200, 255]);
+    write_png(&arrow, 48, 24, [0, 200, 0, 255]);
+    let mut p = plan(&src);
+    p.aspect = Aspect::Wide;
+    p.background = Some(light.clone());
+    p.background_dark = Some(dark.clone());
+    p.arrow = ArrowSource::Png(arrow.clone());
+    let out = t.0.join("setup.exe");
+    build(&p, &stub(), &out, &mut no_progress()).unwrap();
+    let opened = payload::open(&out).unwrap().expect("要有負載");
+    let m = opened.manifest();
+    assert_eq!(m.aspect, Aspect::Wide);
+    assert_eq!(
+        m.background,
+        Some(picture::background_image(&light, Aspect::Wide).unwrap())
+    );
+    assert_eq!(
+        m.background_dark,
+        Some(picture::background_image(&dark, Aspect::Wide).unwrap())
+    );
+    assert_ne!(m.background, m.background_dark);
+    assert_eq!(m.arrow_png, Some(picture::arrow_image(&arrow).unwrap()));
+    assert!(!m.arrow_hidden);
+
+    p.arrow = ArrowSource::Hidden;
+    build(&p, &stub(), &out, &mut no_progress()).unwrap();
+    let opened = payload::open(&out).unwrap().expect("要有負載");
+    assert_eq!(opened.manifest().arrow_png, None);
+    assert!(opened.manifest().arrow_hidden);
+}
+
+#[test]
+fn 沒有設定背景時沒有新欄位() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let out = t.0.join("setup.exe");
+    let mut p = plan(&src);
+    // 沒有淺色背景時不處理深色背景，所以不存在的檔案不會造成失敗。
+    p.background_dark = Some(t.0.join("missing.png"));
+    build(&p, &stub(), &out, &mut no_progress()).unwrap();
+    let opened = payload::open(&out).unwrap().expect("要有負載");
+    let m = opened.manifest();
+    assert_eq!(m.aspect, Aspect::Standard);
+    assert_eq!(m.background, None);
+    assert_eq!(m.background_dark, None);
+    assert_eq!(m.arrow_png, None);
+    assert!(!m.arrow_hidden);
+}
+
+#[test]
+fn 圖片無法使用時不建立也不改變輸出檔() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let good = t.0.join("good.png");
+    write_png(&good, 60, 42, [1, 2, 3, 255]);
+    let text = t.0.join("text.png");
+    fs::write(&text, b"hello").unwrap();
+    // 只有檔頭的 PNG，以及宣告 20000×20000 的 PNG。
+    let header = t.0.join("header.png");
+    let huge = t.0.join("huge.png");
+    for (path, side) in [(&header, 10u32), (&huge, 20_000)] {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        bytes.extend_from_slice(&side.to_be_bytes());
+        bytes.extend_from_slice(&side.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        fs::write(path, bytes).unwrap();
+    }
+    let missing = t.0.join("missing.png");
+    let old_out = t.0.join("old.exe");
+    fs::write(&old_out, b"keep").unwrap();
+    let new_out = t.0.join("new.exe");
+
+    for bad in [&text, &header, &huge, &missing] {
+        for slot in 0..3 {
+            let mut p = plan(&src);
+            p.background = Some(good.clone());
+            match slot {
+                0 => p.background = Some(bad.clone()),
+                1 => p.background_dark = Some(bad.clone()),
+                _ => p.arrow = ArrowSource::Png(bad.clone()),
+            }
+            for out in [&old_out, &new_out] {
+                let err = build(&p, &stub(), out, &mut no_progress()).unwrap_err();
+                let ok = if bad == &missing {
+                    matches!(err, BuildError::ReadPicture { .. })
+                } else {
+                    matches!(err, BuildError::BadPicture { arrow, .. } if arrow == (slot == 2))
+                };
+                assert!(ok, "{} {slot}：{err}", bad.display());
+            }
+            assert_eq!(fs::read(&old_out).unwrap(), b"keep");
+            assert!(!new_out.exists());
+            assert!(!new_out.with_file_name("new.exe.dew-tmp").exists());
+        }
+    }
 }

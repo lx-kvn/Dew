@@ -35,6 +35,19 @@ pub fn build_message(e: &BuildError, lang: Lang) -> String {
         ),
         E::ExtractIcon(_) => plain(texts::ERR_EXTRACT_ICON),
         E::RoundIcon(_) => plain(texts::ERR_BAD_PNG),
+        E::ReadPicture { path, source } => with_reason(
+            with_path(texts::ERR_READ_PICTURE, last_part(path)),
+            source,
+            lang,
+        ),
+        E::BadPicture { path, arrow, .. } => {
+            let text = if *arrow {
+                texts::ERR_BAD_ARROW
+            } else {
+                texts::ERR_BAD_PICTURE
+            };
+            with_path(text, last_part(path))
+        }
         E::StampResources(_) => plain(texts::ERR_STAMP),
         E::ReadStub { .. } => with_path(texts::ERR_STUB, &format!("{PRODUCT_NAME}.exe")),
         E::TooLarge => plain(texts::ERR_TOO_LARGE),
@@ -67,6 +80,7 @@ pub fn config_message(e: &ConfigError, lang: Lang) -> String {
         C::BadPathExe(p) => texts::CFG_PATH_EXE.fill(lang, &[("p", p)]),
         C::BadFileType(_) => plain(texts::CFG_FILE_TYPE),
         C::BadPath { path, source } => with_reason(with_path(texts::CFG_PATH, path), source, lang),
+        C::NeedsBackground => plain(texts::CFG_NEEDS_BACKGROUND),
     }
 }
 
@@ -93,11 +107,17 @@ pub fn build_details(e: &BuildError, lang: Lang) -> Option<String> {
     match e {
         E::ReadSource { path, source }
         | E::ReadIcon { path, source }
+        | E::ReadPicture { path, source }
         | E::ReadStub { path, source }
         | E::WriteOutput { path, source } => Some(format!("{path}: {source}")),
         E::OutputInsideSource { out, .. } => Some(out.clone()),
         E::Payload(payload::PayloadError::Io(e)) => Some(e.to_string()),
         E::Link { .. } | E::PathExeNotFound { .. } | E::TooLarge => None,
+        E::BadPicture { path, detail, .. } => Some(if lang == Lang::ZhTw {
+            format!("{path}: {detail}")
+        } else {
+            path.clone()
+        }),
         E::ExtractIcon(why) | E::RoundIcon(why) | E::StampResources(why) => chinese(why.clone()),
         E::Manifest(e) | E::Payload(e) => chinese(e.to_string()),
     }
@@ -115,7 +135,7 @@ pub fn config_details(e: &ConfigError, lang: Lang) -> Option<String> {
             let path = Path::new(path).display();
             format!("{path}: {why}")
         }),
-        C::NewerFormat(_) | C::BadFormat(_) | C::BadPathExe(_) => None,
+        C::NewerFormat(_) | C::BadFormat(_) | C::BadPathExe(_) | C::NeedsBackground => None,
         C::BadId(e) => chinese(e.to_string()),
         C::BadFolderName(why) | C::BadConflictFolderName(why) => chinese(why.clone()),
         C::BadFileType(e) => chinese(e.to_string()),
@@ -230,6 +250,29 @@ mod tests {
                 "無法讀取圖示。檔案可能不是有效的 PNG 圖片。".to_string(),
             ),
             (
+                E::ReadPicture {
+                    path: "C:\\a\\b\\bg.jpg".into(),
+                    source: denied(),
+                },
+                "無法讀取圖片「bg.jpg」。沒有存取權限。".to_string(),
+            ),
+            (
+                E::BadPicture {
+                    path: "C:\\a\\b\\bg.jpg".into(),
+                    arrow: false,
+                    detail: "格式不對".into(),
+                },
+                "無法使用圖片「bg.jpg」。請選擇其他 PNG 或 JPEG 圖片。".to_string(),
+            ),
+            (
+                E::BadPicture {
+                    path: "C:\\a\\b\\arrow.png".into(),
+                    arrow: true,
+                    detail: "格式不對".into(),
+                },
+                "無法使用箭頭圖片「arrow.png」。請選擇其他 PNG 圖片。".to_string(),
+            ),
+            (
                 E::StampResources("寫不進去".into()),
                 "無法寫入安裝檔的圖示和版本資訊。".to_string(),
             ),
@@ -319,6 +362,10 @@ mod tests {
                 },
                 "無法使用路徑「x」。沒有存取權限。".to_string(),
             ),
+            (
+                C::NeedsBackground,
+                "設定檔有視窗比例或深色模式的背景圖，但是沒有背景圖。".to_string(),
+            ),
         ]
     }
 
@@ -390,6 +437,13 @@ mod tests {
                 with_path("C:\\a\\icon.png"),
             ),
             same(
+                E::ReadPicture {
+                    path: "C:\\a\\bg.jpg".into(),
+                    source: denied(),
+                },
+                with_path("C:\\a\\bg.jpg"),
+            ),
+            same(
                 E::ReadStub {
                     path: "C:\\a\\stub.exe".into(),
                     source: denied(),
@@ -421,6 +475,15 @@ mod tests {
             ),
             chinese(E::ExtractIcon("甲".into()), "甲"),
             chinese(E::RoundIcon("乙".into()), "乙"),
+            (
+                E::BadPicture {
+                    path: "C:\\a\\bg.jpg".into(),
+                    arrow: false,
+                    detail: "丁".into(),
+                },
+                Some("C:\\a\\bg.jpg: 丁".to_string()),
+                Some("C:\\a\\bg.jpg".to_string()),
+            ),
             chinese(E::StampResources("丙".into()), "丙"),
             chinese(E::Manifest(P::NotExe), "不是 exe 檔"),
             chinese(E::Payload(P::NotExe), "不是 exe 檔"),
@@ -480,6 +543,7 @@ mod tests {
             same(C::NewerFormat(2), None),
             same(C::BadFormat(0), None),
             same(C::BadPathExe("tools/cli.exe".into()), None),
+            same(C::NeedsBackground, None),
             chinese(C::BadId(IdError::Empty), IdError::Empty.to_string()),
             chinese(C::BadFolderName("太長".into()), "太長".into()),
             chinese(C::BadConflictFolderName("重複".into()), "重複".into()),

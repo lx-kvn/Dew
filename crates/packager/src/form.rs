@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use builder::{
-    BuildConfig, IconSource, IdError, NameError, Scan, default_folder_name, normalize_readable_id,
-    suggest_readable_id,
+    ArrowSource, Aspect, BuildConfig, IconSource, IdError, NameError, Scan, default_folder_name,
+    normalize_readable_id, suggest_readable_id,
 };
 use payload::{
     FileType, FileTypeError, InstallScope, MAX_FILE_TYPES, check_file_types, normalize_ext,
@@ -135,6 +135,14 @@ pub struct Form {
     file_type_names: Vec<FileType>,
     pub icon: IconSource,
     pub round_icon: bool,
+    /// 安裝畫面的視窗比例（ADR-0023）。畫面上的欄位由後續任務單製作，這裡只用來保留設定檔的值。
+    aspect: Aspect,
+    /// 安裝畫面的背景圖。
+    background: Option<PathBuf>,
+    /// 深色模式使用的背景圖。
+    background_dark: Option<PathBuf>,
+    /// 圖示之間的箭頭從哪裡來。
+    arrow: ArrowSource,
     /// 預設的安裝範圍（ADR-0015）。
     scope_default: InstallScope,
     /// 是否鎖定範圍。
@@ -195,6 +203,10 @@ impl Form {
             file_type_names,
             icon: config.map_or(IconSource::FromMainExe, |c| c.icon.clone()),
             round_icon: config.is_some_and(|c| c.round_icon),
+            aspect: config.map_or(Aspect::Standard, |c| c.aspect),
+            background: config.and_then(|c| c.background.clone()),
+            background_dark: config.and_then(|c| c.background_dark.clone()),
+            arrow: config.map_or(ArrowSource::Builtin, |c| c.arrow.clone()),
             scope_default: config.map_or(InstallScope::User, |c| c.scope_default),
             scope_locked: config.is_some_and(|c| c.scope_locked),
             source: scan.source.clone(),
@@ -412,6 +424,10 @@ impl Form {
             file_types: self.parse_file_types().ok()?,
             icon: self.icon.clone(),
             round_icon: self.round_icon,
+            aspect: self.aspect,
+            background: self.background.clone(),
+            background_dark: self.background_dark.clone(),
+            arrow: self.arrow.clone(),
             scope_default: self.scope_default,
             scope_locked: self.scope_locked,
             source: self.source.clone(),
@@ -498,6 +514,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn 開啟有背景和箭頭的設定檔再產生設定時值不改變() {
+        let mut cfg = config("com.lai.haze");
+        cfg.aspect = Aspect::Wide;
+        cfg.background = Some(PathBuf::from("bg.jpg"));
+        cfg.background_dark = Some(PathBuf::from("dark.jpg"));
+        cfg.arrow = ArrowSource::Png(PathBuf::from("arrow.png"));
+        for arrow in [cfg.arrow.clone(), ArrowSource::Hidden] {
+            cfg.arrow = arrow;
+            let mut form = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+            form.version = "1.0".into();
+            let (saved, _) = form.build_config().expect("欄位都合格");
+            assert_eq!(saved.aspect, cfg.aspect);
+            assert_eq!(saved.background, cfg.background);
+            assert_eq!(saved.background_dark, cfg.background_dark);
+            assert_eq!(saved.arrow, cfg.arrow);
+        }
+    }
+
     fn config(id: &str) -> BuildConfig {
         BuildConfig {
             readable_id: id.to_string(),
@@ -512,6 +547,10 @@ mod tests {
             file_types: Vec::new(),
             icon: IconSource::None,
             round_icon: true,
+            aspect: Aspect::Standard,
+            background: None,
+            background_dark: None,
+            arrow: ArrowSource::Builtin,
             scope_default: InstallScope::User,
             scope_locked: false,
             source: PathBuf::from("Nope"),
