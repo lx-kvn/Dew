@@ -87,6 +87,16 @@ pub struct Manifest {
     /// 不顯示箭頭。
     #[serde(default, skip_serializing_if = "is_false")]
     pub arrow_hidden: bool,
+    /// 解除安裝畫面另外使用的背景圖。省略時和安裝畫面相同（ADR-0023）。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "uninstall_background_b64"
+    )]
+    pub uninstall_background: Option<Vec<u8>>,
+    /// 解除安裝畫面不使用背景圖。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub uninstall_plain: bool,
     /// 預設的安裝範圍。省略時是目前使用者，舊的安裝檔沒有這個欄位（ADR-0015）。
     #[serde(default, skip_serializing_if = "is_user")]
     pub scope_default: InstallScope,
@@ -99,11 +109,11 @@ fn is_user(s: &InstallScope) -> bool {
     *s == InstallScope::User
 }
 
-fn is_false(b: &bool) -> bool {
+pub(crate) fn is_false(b: &bool) -> bool {
     !*b
 }
 
-fn is_standard_aspect(a: &Aspect) -> bool {
+pub(crate) fn is_standard_aspect(a: &Aspect) -> bool {
     *a == Aspect::Standard
 }
 
@@ -147,7 +157,7 @@ mod icon_b64 {
 }
 
 /// `background` 的 base64。規則跟圖示相同。
-mod background_b64 {
+pub(crate) mod background_b64 {
     use serde::{Deserializer, Serializer};
 
     use super::{MAX_BACKGROUND_LEN, b64_deserialize, b64_serialize};
@@ -162,7 +172,7 @@ mod background_b64 {
 }
 
 /// `background_dark` 的 base64。規則跟圖示相同。
-mod background_dark_b64 {
+pub(crate) mod background_dark_b64 {
     use serde::{Deserializer, Serializer};
 
     use super::{MAX_BACKGROUND_LEN, b64_deserialize, b64_serialize};
@@ -176,8 +186,23 @@ mod background_dark_b64 {
     }
 }
 
+/// `uninstall_background` 的 base64。規則跟圖示相同。
+mod uninstall_background_b64 {
+    use serde::{Deserializer, Serializer};
+
+    use super::{MAX_BACKGROUND_LEN, b64_deserialize, b64_serialize};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        b64_serialize(v, s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        b64_deserialize(d, MAX_BACKGROUND_LEN, "uninstall_background")
+    }
+}
+
 /// `arrow_png` 的 base64。規則跟圖示相同。
-mod arrow_b64 {
+pub(crate) mod arrow_b64 {
     use serde::{Deserializer, Serializer};
 
     use super::{MAX_ARROW_LEN, b64_deserialize, b64_serialize};
@@ -389,47 +414,84 @@ impl Manifest {
                 return invalid("icon_png 不是 PNG");
             }
         }
-        if self.background_dark.is_some() && self.background.is_none() {
-            return invalid("background_dark 沒有 background");
+        if self.uninstall_background.is_some() && self.background.is_none() {
+            return invalid("uninstall_background 沒有 background");
         }
-        if self.aspect != Aspect::Standard && self.background.is_none() {
-            return invalid("沒有 background 時 aspect 要是 10:7");
+        if self.uninstall_plain && self.background.is_none() {
+            return invalid("uninstall_plain 沒有 background");
         }
-        if self.arrow_png.is_some() && self.arrow_hidden {
-            return invalid("arrow_png 和 arrow_hidden 不能同時設定");
+        if self.uninstall_background.is_some() && self.uninstall_plain {
+            return invalid("uninstall_background 和 uninstall_plain 不能同時設定");
         }
-        if let Some(background) = &self.background {
+        check_screen(
+            self.aspect,
+            self.background.as_deref(),
+            self.background_dark.as_deref(),
+            self.arrow_png.as_deref(),
+            self.arrow_hidden,
+        )?;
+        if let Some(background) = &self.uninstall_background {
             check_photo(
                 background,
-                "background",
+                "uninstall_background",
                 MAX_BACKGROUND_LEN,
                 MAX_BACKGROUND_SIDE,
             )?;
-        }
-        if let Some(background) = &self.background_dark {
-            check_photo(
-                background,
-                "background_dark",
-                MAX_BACKGROUND_LEN,
-                MAX_BACKGROUND_SIDE,
-            )?;
-        }
-        if let Some(arrow) = &self.arrow_png {
-            if arrow.len() > MAX_ARROW_LEN {
-                return invalid("arrow_png 太大（上限 256 KB）");
-            }
-            let Some((format, width, height)) = image_info(arrow) else {
-                return invalid("arrow_png 不是 PNG");
-            };
-            if format != ImageFormat::Png {
-                return invalid("arrow_png 不是 PNG");
-            }
-            if width > MAX_ARROW_SIDE || height > MAX_ARROW_SIDE {
-                return invalid("arrow_png 寬高不能超過 512");
-            }
         }
         Ok(())
     }
+}
+
+/// 檢查畫面外觀的五個欄位。清單和畫面設定檔（`screen.json`）使用同一份規則。
+pub(crate) fn check_screen(
+    aspect: Aspect,
+    background: Option<&[u8]>,
+    background_dark: Option<&[u8]>,
+    arrow_png: Option<&[u8]>,
+    arrow_hidden: bool,
+) -> Result<(), PayloadError> {
+    let invalid = |why: &str| Err(PayloadError::ManifestInvalid(why.to_string()));
+
+    if background_dark.is_some() && background.is_none() {
+        return invalid("background_dark 沒有 background");
+    }
+    if aspect != Aspect::Standard && background.is_none() {
+        return invalid("沒有 background 時 aspect 要是 10:7");
+    }
+    if arrow_png.is_some() && arrow_hidden {
+        return invalid("arrow_png 和 arrow_hidden 不能同時設定");
+    }
+    if let Some(background) = background {
+        check_photo(
+            background,
+            "background",
+            MAX_BACKGROUND_LEN,
+            MAX_BACKGROUND_SIDE,
+        )?;
+    }
+    if let Some(background) = background_dark {
+        check_photo(
+            background,
+            "background_dark",
+            MAX_BACKGROUND_LEN,
+            MAX_BACKGROUND_SIDE,
+        )?;
+    }
+    if let Some(arrow) = arrow_png {
+        if arrow.len() > MAX_ARROW_LEN {
+            return invalid("arrow_png 太大（上限 256 KB）");
+        }
+        let Some((format, width, height)) = image_info(arrow) else {
+            return invalid("arrow_png 不是 PNG");
+        };
+        if format != ImageFormat::Png {
+            return invalid("arrow_png 不是 PNG");
+        }
+        if width > MAX_ARROW_SIDE || height > MAX_ARROW_SIDE {
+            return invalid("arrow_png 寬高不能超過 512");
+        }
+    }
+    Ok(())
 }
 
 fn check_photo(

@@ -356,6 +356,8 @@ pub mod testing {
             background_dark: None,
             arrow_png: None,
             arrow_hidden: false,
+            uninstall_background: None,
+            uninstall_plain: false,
             scope_default: payload::InstallScope::User,
             scope_locked: false,
         }

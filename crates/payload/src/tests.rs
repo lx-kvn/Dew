@@ -59,6 +59,8 @@ fn manifest_for(files: &[(&str, &[u8])]) -> Manifest {
         background_dark: None,
         arrow_png: None,
         arrow_hidden: false,
+        uninstall_background: None,
+        uninstall_plain: false,
         scope_default: InstallScope::User,
         scope_locked: false,
     }
@@ -1709,6 +1711,8 @@ fn 背景欄位_預設不寫進_json_而且舊清單讀得懂() {
     assert_eq!(m.background_dark, None);
     assert_eq!(m.arrow_png, None);
     assert!(!m.arrow_hidden);
+    assert_eq!(m.uninstall_background, None);
+    assert!(!m.uninstall_plain);
     let json = serde_json::to_string(&m).unwrap();
     for key in [
         "aspect",
@@ -1716,6 +1720,8 @@ fn 背景欄位_預設不寫進_json_而且舊清單讀得懂() {
         "background_dark",
         "arrow_png",
         "arrow_hidden",
+        "uninstall_background",
+        "uninstall_plain",
     ] {
         assert!(!json.contains(key), "{key}：{json}");
     }
@@ -1732,6 +1738,8 @@ fn 背景欄位_null_是錯誤() {
         "background_dark",
         "arrow_png",
         "arrow_hidden",
+        "uninstall_background",
+        "uninstall_plain",
     ] {
         let mut v = base.clone();
         v[key] = serde_json::Value::Null;
@@ -1747,6 +1755,10 @@ fn 背景欄位_太長的_base64_解碼前就拒絕() {
         ("background", MAX_BACKGROUND_LEN.div_ceil(3) * 4 + 4),
         ("background_dark", MAX_BACKGROUND_LEN.div_ceil(3) * 4 + 4),
         ("arrow_png", MAX_ARROW_LEN.div_ceil(3) * 4 + 4),
+        (
+            "uninstall_background",
+            MAX_BACKGROUND_LEN.div_ceil(3) * 4 + 4,
+        ),
     ];
     for (field, len) in cases {
         let mut v = base.clone();
@@ -1782,6 +1794,16 @@ fn 背景和箭頭_大小剛好上限可以_超過就拒絕() {
     ));
 
     let mut m = manifest_for(&[("app.exe", b"")]);
+    m.background = Some(png_with_size(100, 100, 64));
+    m.uninstall_background = Some(png_with_size(100, 100, MAX_BACKGROUND_LEN));
+    m.validate().unwrap();
+    m.uninstall_background = Some(png_with_size(100, 100, MAX_BACKGROUND_LEN + 1));
+    assert!(matches!(
+        m.validate(),
+        Err(PayloadError::ManifestInvalid(_))
+    ));
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
     m.arrow_png = Some(png_with_size(100, 100, MAX_ARROW_LEN));
     m.validate().unwrap();
     m.arrow_png = Some(png_with_size(100, 100, MAX_ARROW_LEN + 1));
@@ -1808,6 +1830,12 @@ fn 背景和箭頭_寬高上限() {
         m.background_dark = Some(png_with_size(width, height, 64));
         let r = m.validate();
         assert_eq!(r.is_ok(), ok, "深色背景 {width}x{height}：{r:?}");
+
+        let mut m = manifest_for(&[("app.exe", b"")]);
+        m.background = Some(png_with_size(10, 10, 64));
+        m.uninstall_background = Some(png_with_size(width, height, 64));
+        let r = m.validate();
+        assert_eq!(r.is_ok(), ok, "解除安裝背景 {width}x{height}：{r:?}");
     }
 
     let mut m = manifest_for(&[("app.exe", b"")]);
@@ -1921,7 +1949,7 @@ fn 比例背景和箭頭_寫得出也讀得回() {
 }
 
 #[test]
-fn 兩張上限背景和_1mb_圖示的清單小於上限() {
+fn 三張上限背景_箭頭和_1mb_圖示的清單小於上限() {
     let mut m = manifest_for(&[("app.exe", b"")]);
     m.icon_png = Some(fake_png(MAX_ICON_LEN));
     m.background = Some(png_with_size(
@@ -1934,7 +1962,246 @@ fn 兩張上限背景和_1mb_圖示的清單小於上限() {
         MAX_BACKGROUND_SIDE,
         MAX_BACKGROUND_LEN,
     ));
+    m.uninstall_background = Some(png_with_size(
+        MAX_BACKGROUND_SIDE,
+        MAX_BACKGROUND_SIDE,
+        MAX_BACKGROUND_LEN,
+    ));
+    m.arrow_png = Some(png_with_size(MAX_ARROW_SIDE, MAX_ARROW_SIDE, MAX_ARROW_LEN));
     m.validate().unwrap();
     let len = serde_json::to_vec(&m).unwrap().len();
     assert!(len < MAX_MANIFEST_LEN as usize, "{len}");
+}
+
+// ---- 任務單 200：解除安裝畫面的背景圖和畫面設定檔 ----
+
+#[test]
+fn 解除安裝背景_矛盾的設定是錯誤() {
+    let message = |m: &Manifest| match m.validate() {
+        Err(PayloadError::ManifestInvalid(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    let image = png_with_size(10, 10, 64);
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.uninstall_background = Some(image.clone());
+    assert_eq!(message(&m), "uninstall_background 沒有 background");
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.uninstall_plain = true;
+    assert_eq!(message(&m), "uninstall_plain 沒有 background");
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.background = Some(image.clone());
+    m.uninstall_background = Some(image.clone());
+    m.uninstall_plain = true;
+    assert_eq!(
+        message(&m),
+        "uninstall_background 和 uninstall_plain 不能同時設定"
+    );
+
+    m.uninstall_plain = false;
+    m.validate().unwrap();
+    m.uninstall_background = None;
+    m.uninstall_plain = true;
+    m.validate().unwrap();
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.background = Some(image);
+    m.uninstall_background = Some(b"GIF89a".to_vec());
+    assert_eq!(message(&m), "uninstall_background 不是 PNG 或 JPEG");
+}
+
+#[test]
+fn 解除安裝背景_寫得出也讀得回() {
+    let files = [("app.exe", b"MZ".as_slice())];
+    let mut other = manifest_for(&files);
+    other.background = Some(png_with_size(800, 500, 128));
+    other.uninstall_background = Some(jpeg_with_size(0xC0, 400, 300));
+    let mut plain_screen = manifest_for(&files);
+    plain_screen.background = Some(png_with_size(800, 500, 128));
+    plain_screen.uninstall_plain = true;
+    for m in [other, plain_screen] {
+        let bytes = build_manifest(&m, &files, &plain());
+        let (got, _) = read_all(&bytes).unwrap().unwrap();
+        assert_eq!(got, m);
+    }
+}
+
+#[test]
+fn 畫面設定檔_依照清單的設定() {
+    let light = png_with_size(800, 500, 128);
+    let dark = png_with_size(400, 300, 96);
+    let other = jpeg_with_size(0xC0, 400, 300);
+    let arrow = png_with_size(64, 64, 96);
+
+    let mut none = manifest_for(&[("app.exe", b"")]);
+    none.validate().unwrap();
+    let mut with_background = none.clone();
+    with_background.aspect = Aspect::Wide;
+    with_background.background = Some(light.clone());
+    with_background.background_dark = Some(dark.clone());
+    let mut plain_screen = with_background.clone();
+    plain_screen.uninstall_plain = true;
+    let mut replaced = with_background.clone();
+    replaced.uninstall_background = Some(other.clone());
+    none.aspect = Aspect::Standard;
+
+    let cases = [
+        ("沒有 background", none, Aspect::Standard, None, None),
+        (
+            "uninstall_plain",
+            plain_screen,
+            Aspect::Standard,
+            None,
+            None,
+        ),
+        (
+            "有 uninstall_background",
+            replaced,
+            Aspect::Wide,
+            Some(other),
+            None,
+        ),
+        (
+            "其他",
+            with_background,
+            Aspect::Wide,
+            Some(light),
+            Some(dark),
+        ),
+    ];
+    let arrows = [(Some(arrow), false), (None, true), (None, false)];
+    for (name, manifest, aspect, background, background_dark) in cases {
+        for (arrow_png, arrow_hidden) in &arrows {
+            let mut m = manifest.clone();
+            m.arrow_png = arrow_png.clone();
+            m.arrow_hidden = *arrow_hidden;
+            m.validate().unwrap();
+            let want = UninstallScreen {
+                aspect,
+                background: background.clone(),
+                background_dark: background_dark.clone(),
+                arrow_png: arrow_png.clone(),
+                arrow_hidden: *arrow_hidden,
+            };
+            let got = UninstallScreen::from_manifest(&m);
+            assert_eq!(got, want, "{name}");
+            assert_eq!(
+                got.is_default(),
+                want == UninstallScreen::default(),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn 畫面設定檔_預設值的_json_是空的() {
+    let screen = UninstallScreen::default();
+    assert!(screen.is_default());
+    let json = screen.to_json().unwrap();
+    assert_eq!(json, b"{}");
+    assert_eq!(UninstallScreen::from_json(&json).unwrap(), screen);
+    // 不認識的欄位忽略。
+    assert_eq!(
+        UninstallScreen::from_json(br#"{"later":1}"#).unwrap(),
+        screen
+    );
+}
+
+#[test]
+fn 畫面設定檔_寫得出也讀得回() {
+    for aspect in Aspect::ALL {
+        let screen = UninstallScreen {
+            aspect,
+            background: Some(png_with_size(800, 500, 128)),
+            background_dark: Some(jpeg_with_size(0xC2, 400, 300)),
+            arrow_png: Some(png_with_size(64, 64, 96)),
+            arrow_hidden: false,
+        };
+        assert!(!screen.is_default());
+        let json = screen.to_json().unwrap();
+        assert_eq!(
+            UninstallScreen::from_json(&json).unwrap(),
+            screen,
+            "{aspect:?}"
+        );
+    }
+    let hidden = UninstallScreen {
+        arrow_hidden: true,
+        ..UninstallScreen::default()
+    };
+    let json = hidden.to_json().unwrap();
+    assert_eq!(UninstallScreen::from_json(&json).unwrap(), hidden);
+}
+
+#[test]
+fn 畫面設定檔_不合格就拒絕() {
+    let rejected = |name: &str, bytes: &[u8]| {
+        let r = UninstallScreen::from_json(bytes);
+        assert!(
+            matches!(r, Err(PayloadError::ManifestInvalid(_))),
+            "{name}：{r:?}"
+        );
+    };
+    let mut long = b"{}".to_vec();
+    long.resize(MAX_SCREEN_LEN + 1, b' ');
+    rejected("超過上限", &long);
+    long.truncate(MAX_SCREEN_LEN);
+    UninstallScreen::from_json(&long).unwrap();
+
+    rejected("不是 JSON", b"{not json");
+    rejected("空的", b"");
+    for text in ["[]", "null", "1", "\"text\""] {
+        rejected(text, text.as_bytes());
+    }
+    rejected("null 欄位", br#"{"background":null}"#);
+
+    let json = |screen: UninstallScreen| screen.to_json().unwrap();
+    let image = png_with_size(10, 10, 64);
+    rejected(
+        "background 不是圖片",
+        &json(UninstallScreen {
+            background: Some(b"GIF89a".to_vec()),
+            ..UninstallScreen::default()
+        }),
+    );
+    rejected(
+        "只有 background_dark",
+        &json(UninstallScreen {
+            background_dark: Some(image.clone()),
+            ..UninstallScreen::default()
+        }),
+    );
+    rejected(
+        "沒有背景而比例不是 10:7",
+        &json(UninstallScreen {
+            aspect: Aspect::Wide,
+            ..UninstallScreen::default()
+        }),
+    );
+    rejected(
+        "箭頭的兩個欄位同時設定",
+        &json(UninstallScreen {
+            arrow_png: Some(image),
+            arrow_hidden: true,
+            ..UninstallScreen::default()
+        }),
+    );
+}
+
+#[test]
+fn 畫面設定檔_上限的圖片放得下() {
+    let background = png_with_size(MAX_BACKGROUND_SIDE, MAX_BACKGROUND_SIDE, MAX_BACKGROUND_LEN);
+    let screen = UninstallScreen {
+        aspect: Aspect::Portrait,
+        background: Some(background.clone()),
+        background_dark: Some(background),
+        arrow_png: Some(png_with_size(MAX_ARROW_SIDE, MAX_ARROW_SIDE, MAX_ARROW_LEN)),
+        arrow_hidden: false,
+    };
+    let json = screen.to_json().unwrap();
+    assert!(json.len() <= MAX_SCREEN_LEN, "{}", json.len());
+    assert_eq!(UninstallScreen::from_json(&json).unwrap(), screen);
 }

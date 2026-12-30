@@ -11,6 +11,7 @@ mod image;
 mod manifest;
 mod pe;
 mod read;
+mod screen;
 pub mod version;
 mod write;
 
@@ -29,6 +30,7 @@ pub use manifest::{
     PNG_SIGNATURE, check_folder_name, is_reserved_name, path_dir_is_safe,
 };
 pub use read::{EntryReader, FileReader, NextFile, Payload, open};
+pub use screen::{MAX_SCREEN_LEN, UninstallScreen};
 pub use write::{WriteOptions, write_payload, write_payload_with};
 
 pub type Result<T> = std::result::Result<T, PayloadError>;

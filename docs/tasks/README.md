@@ -322,7 +322,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [197](m8/197-background-build.md) | 打包時處理背景圖和箭頭 | 否 | DeepSeek、Sonnet | Opus | 完成 |
 | [198](m8/198-stage-preview.md) | 打包工具在背景畫出安裝畫面的預覽 | 否 | Sonnet | Opus | 完成 |
 | [199](m8/199-stage-page.md) | 在打包工具選擇安裝畫面的背景圖、比例和箭頭 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
-| [200](m8/200-uninstall-screen-file.md) | 安裝時保存解除安裝畫面的背景圖 | 是 | Sonnet | Opus | 進行中 |
+| [200](m8/200-uninstall-screen-file.md) | 安裝時保存解除安裝畫面的背景圖 | 是 | Sonnet | Opus | 完成 |
 
 ## 全部單子共用的規定
 

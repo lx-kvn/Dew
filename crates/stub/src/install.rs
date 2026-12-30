@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use payload::{Manifest, Payload, PayloadError};
+use payload::{Manifest, Payload, PayloadError, UninstallScreen};
 use windows::Win32::Storage::FileSystem::GetVolumePathNameW;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, RegCloseKey, RegCreateKeyExW,
@@ -90,6 +90,9 @@ pub const UNINSTALL_EXE: &str = "uninstall.exe";
 
 /// 打包時放的圖示存在解除安裝資料夾的檔名，解除安裝畫面優先用它（任務單 026）。
 pub const ICON_PNG: &str = "icon.png";
+
+/// 解除安裝畫面的外觀存在解除安裝資料夾的檔名（ADR-0023）。
+pub const SCREEN_JSON: &str = "screen.json";
 
 /// 裝好了。
 #[derive(Debug)]
@@ -855,6 +858,11 @@ fn in_use_targets(
             files.push(icon);
         }
     }
+    // 原本有畫面設定檔時，不論新版有沒有設定都會取代它。
+    let screen = udir.join(SCREEN_JSON);
+    if fs::symlink_metadata(&screen).is_ok() {
+        files.push(screen);
+    }
     files
 }
 
@@ -1256,7 +1264,7 @@ struct UpgradeRun<'p> {
 }
 
 impl UpgradeRun<'_> {
-    /// 安裝目錄以外的檔案（uninstall.exe、icon.png、開始功能表捷徑）要使用的備份位置。
+    /// 安裝目錄以外的檔案（uninstall.exe、icon.png、screen.json、開始功能表捷徑）要使用的備份位置。
     /// 這些檔案在系統磁碟機，而改名不能跨磁碟區。
     fn outside_backups(&mut self) -> &mut Backups {
         self.side.as_mut().unwrap_or(&mut self.backups)
@@ -1291,14 +1299,16 @@ fn same_volume(a: &Path, b: &Path) -> io::Result<bool> {
 /// - 升級才有備份暫存資料夾 `<安裝目錄>\.dew-<run>\`，開頭先記 `create_dir`。
 /// - 升級的檔案不存在就新建，內容一樣就跳過，其他的先記 `replace_file`、舊檔改名搬進備份、再寫新檔。
 ///   舊版有、新版沒有、而且使用者沒改過的檔案，記 `remove_file` 並搬進備份。
-/// - 升級時 `uninstall.exe`、`icon.png` 一律換成新的。
-/// - 安裝資料夾和解除安裝資料夾在不同的磁碟區時，`uninstall.exe`、`icon.png` 和舊捷徑
-///   改備份在解除安裝資料夾（ADR-0019 第 6 節）。
+/// - 升級時 `uninstall.exe`、`icon.png` 一律換成新的。原本有 `screen.json` 時也一律換成新的，
+///   新版沒有任何畫面設定時寫入 `{}`。
+/// - 安裝資料夾和解除安裝資料夾在不同的磁碟區時，`uninstall.exe`、`icon.png`、`screen.json`
+///   和舊捷徑改備份在解除安裝資料夾（ADR-0019 第 6 節）。
 /// - 升級時舊版建立的開始功能表捷徑先記 `remove_file` 並搬進備份，再建立新的。
 ///   新的位置已經有別的檔案時不動它。全新安裝遇到同名檔案則失敗。
 ///
 /// 測試停靠點，兩條路都有的：`after_pending`、`after_begin`、`after_files`、`after_uninstall_exe`、
-/// `after_icon`、`after_registry`、`after_desktop`、`after_file_types`、`after_path`、`before_commit`
+/// `after_icon`、`after_screen`、`after_registry`、`after_desktop`、`after_file_types`、`after_path`、
+/// `before_commit`
 /// （commit 之後還有 `after_commit`）。
 ///
 /// 只有全新安裝有的：`after_dir`、`after_uninstall_dir`。
@@ -1306,7 +1316,8 @@ fn same_volume(a: &Path, b: &Path) -> io::Result<bool> {
 /// 只有升級有的：`after_backup_dir`、`before_replace`、`after_backup`、`after_replace`
 /// （後三個每個取代的檔案各一次）、`before_remove_file`、`after_remove_file`、`after_remove`、
 /// `before_replace_uninstall_exe`、`after_backup_uninstall_exe`、`before_replace_icon`、
-/// `after_backup_icon`、`before_remove_shortcut`、`after_remove_shortcut`（每個舊捷徑各一次）。
+/// `after_backup_icon`、`before_replace_screen`、`after_backup_screen`、`before_remove_shortcut`、
+/// `after_remove_shortcut`（每個舊捷徑各一次）。
 ///
 /// 升級這段不收尾：備份暫存資料夾和裡面的舊檔留著，commit 之後由 [`finish::finish`] 處理。
 fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
@@ -1338,10 +1349,11 @@ fn run_steps(ctx: &mut Ctx, prog: &mut Made) -> Result<Done, InstallError> {
         None => None,
     };
 
-    // 5～7. 檔案、uninstall.exe、圖示。
+    // 5～7. 檔案、uninstall.exe、圖示和畫面設定檔。
     write_files(ctx, &mut rec, &manifest, up.as_mut())?;
     let uninstall_exe = write_uninstall_exe_for(ctx, &mut rec, up.as_mut())?;
     write_icon(ctx, &mut rec, &manifest, up.as_mut())?;
+    write_screen(ctx, &mut rec, &manifest, up.as_mut())?;
 
     // 8. 登錄表。
     let main_exe = relative_path(ctx.install_dir, &manifest.main_exe);
@@ -1653,6 +1665,7 @@ fn write_uninstall_exe_for(
 /// 打包時放的圖示，給解除安裝畫面用（任務單 026）。清單沒有就不寫、不記。
 /// 它在解除安裝資料夾裡，拆的時候算「入口」，跟 uninstall.exe 一起最後拆（024）。
 /// 新版沒有圖示、舊版有的話，舊的 `icon.png` 留著（`remove_file` 只能搬安裝目錄底下的檔案）。
+/// 同一個資料夾裡的 `screen.json` 由 [`write_screen`] 寫。它的舊內容不會留到沒有設定的新版。
 fn write_icon(
     ctx: &mut Ctx,
     rec: &mut Recorder,
@@ -1678,6 +1691,52 @@ fn write_icon(
         ctx.say("已寫入圖示");
     }
     ctx.stop_point("after_icon")?;
+    Ok(())
+}
+
+/// 解除安裝畫面的外觀，寫成解除安裝資料夾裡的 `screen.json`（ADR-0023）。
+/// 它和 `icon.png` 一樣屬於解除安裝資料夾的檔案，解除安裝時由原本的流程刪除。
+///
+/// 沒有任何設定時不寫、不記。升級時原本有這個檔案的話是例外：寫入 `{}` 取代它，
+/// 避免解除安裝畫面繼續使用舊版的圖片。
+fn write_screen(
+    ctx: &mut Ctx,
+    rec: &mut Recorder,
+    manifest: &Manifest,
+    up: Option<&mut UpgradeRun>,
+) -> Result<(), InstallError> {
+    const WHAT: &str = "寫畫面設定檔";
+    let screen = UninstallScreen::from_manifest(manifest);
+    let dest = ctx.uninstall_dir().join(SCREEN_JSON);
+    let wanted = !screen.is_default()
+        || match &up {
+            None => false,
+            // 不跟隨連結：目標是連結或資料夾時交給 `put_file` 擋下來。
+            Some(_) => match fs::symlink_metadata(&dest) {
+                Ok(_) => true,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                Err(e) => return Err(step(WHAT)(e)),
+            },
+        };
+    if wanted {
+        let json = screen.to_json().map_err(step(WHAT))?;
+        match up {
+            None => write_new_file(rec, &dest, &json, WHAT)?,
+            Some(up) => put_file(
+                rec,
+                &PutFile {
+                    dest: &dest,
+                    content: Content::Bytes(&json),
+                    what: WHAT,
+                    points: ("before_replace_screen", "after_backup_screen"),
+                },
+                up.outside_backups(),
+                &mut |name| ctx.stop_point(name),
+            )?,
+        }
+        ctx.say("已寫入畫面設定檔");
+    }
+    ctx.stop_point("after_screen")?;
     Ok(())
 }
 

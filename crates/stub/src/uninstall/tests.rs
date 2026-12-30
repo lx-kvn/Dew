@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::install::InstallError;
-use crate::install::tests::{Look, Setup, assert_installed, look};
+use crate::install::tests::{Look, Setup, assert_installed, look, test_picture};
 use crate::journal::{JournalWriter, RegRoot, RunBegin, RunScope};
 use crate::ops::recorder::Recorder;
 use crate::ops::{desktop, registry};
@@ -1101,4 +1101,30 @@ fn checked_files_不含允許的根以外的檔案() {
     let files = checked_files(&s.t.env, &journal_of(&s), &exe_of(&s)).unwrap();
     assert!(!files.is_empty());
     assert!(!files.contains(&outside), "{files:?}");
+}
+
+/// 任務單 200：`screen.json` 寫進日誌，解除安裝時和其他檔案一起刪除。
+#[test]
+fn 有畫面設定檔_解除安裝後全部刪除() {
+    for upgrades in [0, 2] {
+        let mut s = Setup::new();
+        s.background = Some(test_picture(1));
+        s.rebuild();
+        s.plain().unwrap();
+        for n in 0..upgrades {
+            s.version = format!("2.{n}");
+            s.background = Some(test_picture(2 + n));
+            s.rebuild();
+            s.plain().unwrap();
+        }
+        assert!(s.udir().join(crate::install::SCREEN_JSON).is_file());
+        let r = go(&s).unwrap();
+        assert!(r.report.is_clean(), "升級 {upgrades} 次");
+        assert!(r.kept_files.is_empty() && r.kept_dirs.is_empty(), "{r:?}");
+        // 升級會重寫安裝檔，所以不能用 `assert_gone` 比對安裝前的整個環境。
+        assert!(!s.dir.exists());
+        assert!(!s.udir().exists());
+        assert!(!registry::key_exists(RegRoot::Hkcu, &s.key()).unwrap());
+        assert!(!s.marker());
+    }
 }

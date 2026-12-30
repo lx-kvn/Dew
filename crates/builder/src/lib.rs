@@ -229,6 +229,8 @@ pub fn build(
         background_dark,
         arrow_png,
         arrow_hidden,
+        uninstall_background: None,
+        uninstall_plain: false,
         scope_default: plan.scope_default,
         scope_locked: plan.scope_locked,
     };

@@ -1,6 +1,6 @@
 # 200：安裝時保存解除安裝畫面的背景圖
 
-- 狀態：進行中
+- 狀態：完成，commit 是「feat(stub): 安裝時保存解除安裝畫面的外觀」
 - 危險區：是。修改 `install.rs`。不修改 `journal/`、`roots.rs`、`undo.rs`、`uninstall.rs`、`ops/`、`pe.rs` 和 `read.rs`
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查

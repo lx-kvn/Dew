@@ -21,7 +21,7 @@ use crate::ops::registry::{open, read_value_in};
 pub(crate) const APP_ID: &str = "0123456789abcdef0123456789abcdef";
 const STUB_LEN: usize = 0x400;
 /// 全部的停靠點（`after_commit` 另外測，因為那時安裝已經完成）。
-const POINTS: [&str; 12] = [
+const POINTS: [&str; 13] = [
     "after_pending",
     "after_dir",
     "after_uninstall_dir",
@@ -29,6 +29,7 @@ const POINTS: [&str; 12] = [
     "after_files",
     "after_uninstall_exe",
     "after_icon",
+    "after_screen",
     "after_registry",
     "after_desktop",
     "after_file_types",
@@ -49,6 +50,10 @@ pub(crate) struct Setup {
     pub(crate) app_name: Option<String>,
     /// 清單裡的 `desktop_shortcut`（預設關閉）。
     pub(crate) desktop_shortcut: bool,
+    /// 清單裡的背景圖（預設沒有）。
+    pub(crate) background: Option<Vec<u8>>,
+    /// 清單裡的自訂箭頭（預設沒有）。
+    pub(crate) arrow_png: Option<Vec<u8>>,
     /// `true` 時 `Setup` 改用 `t.env_all_users`（整台電腦範圍的測試環境）。
     pub(crate) all_users: bool,
 }
@@ -112,6 +117,8 @@ impl Setup {
             version: "1.2.3".into(),
             app_name: None,
             desktop_shortcut: false,
+            background: None,
+            arrow_png: None,
             all_users,
         };
         s.rebuild();
@@ -138,6 +145,8 @@ impl Setup {
         manifest.icon_png = self.icon.clone();
         manifest.app_version = self.version.clone();
         manifest.desktop_shortcut = self.desktop_shortcut;
+        manifest.background = self.background.clone();
+        manifest.arrow_png = self.arrow_png.clone();
         if let Some(name) = &self.app_name {
             manifest.app_name = name.clone();
         }
@@ -1689,6 +1698,245 @@ fn 停在寫完圖示之後_回滾連圖示一起收掉() {
     assert!(!s.dir.exists());
 }
 
+// ---- 任務單 200：解除安裝畫面的外觀存成 screen.json ----
+
+/// 測試用的背景圖和箭頭：只有 PNG 的檔頭。安裝只讀檔頭，不解碼。`tag` 讓內容彼此不同。
+pub(crate) fn test_picture(tag: u8) -> Vec<u8> {
+    let mut v = payload::PNG_SIGNATURE.to_vec();
+    v.extend_from_slice(&13u32.to_be_bytes());
+    v.extend_from_slice(b"IHDR");
+    v.extend_from_slice(&10u32.to_be_bytes());
+    v.extend_from_slice(&10u32.to_be_bytes());
+    v.extend_from_slice(&[8, 6, 0, 0, 0, tag]);
+    v
+}
+
+fn screen_path(s: &Setup) -> PathBuf {
+    s.udir().join(SCREEN_JSON)
+}
+
+/// 依照目前安裝檔的清單，`screen.json` 應有的內容。
+fn screen_json(s: &Setup) -> Vec<u8> {
+    let payload = payload::open(&s.exe).unwrap().unwrap();
+    UninstallScreen::from_manifest(payload.manifest())
+        .to_json()
+        .unwrap()
+}
+
+/// 日誌第 `run` 段裡動到 `screen.json` 的項目。
+fn screen_ops(s: &Setup, run: usize) -> Vec<Op> {
+    let path = screen_path(s);
+    journal::read(&journal_path(s)).unwrap()[run]
+        .ops
+        .iter()
+        .filter(|o| {
+            matches!(o,
+                Op::CreateFile { path: p, .. }
+                | Op::ReplaceFile { path: p, .. }
+                | Op::RemoveFile { path: p, .. }
+                    if *p == path)
+        })
+        .cloned()
+        .collect()
+}
+
+/// 裝好 1.0，再把安裝檔換成 2.0。`old`、`new` 是兩版有沒有背景圖。
+fn screen_upgrade(old: bool, new: bool) -> Setup {
+    let mut s = Setup::new();
+    s.version = "1.0".into();
+    s.background = old.then(|| test_picture(1));
+    s.rebuild();
+    s.plain().unwrap();
+    s.files = v2_files();
+    s.version = "2.0".into();
+    s.background = new.then(|| test_picture(2));
+    s.rebuild();
+    s
+}
+
+fn assert_no_backups(s: &Setup, what: &str) {
+    assert!(backup_dirs(s).is_empty(), "{what}：備份資料夾還在");
+    assert!(side_backups(s).is_empty(), "{what}：備份檔案還在");
+}
+
+#[test]
+fn 有背景_存成_screen_json_日誌有記() {
+    let mut s = Setup::new();
+    s.background = Some(test_picture(1));
+    s.rebuild();
+    let report = s.plain().unwrap();
+    assert_installed(&s, &report);
+    let want = screen_json(&s);
+    assert_ne!(want, b"{}");
+    assert_eq!(fs::read(screen_path(&s)).unwrap(), want);
+    let ops = screen_ops(&s, 0);
+    assert!(
+        matches!(ops.as_slice(), [Op::CreateFile { size, crc32, .. }]
+            if *size == want.len() as u64 && *crc32 == crc32fast::hash(&want)),
+        "{ops:?}"
+    );
+}
+
+#[test]
+fn 沒有背景和箭頭_不寫也不記畫面設定檔() {
+    let s = Setup::new();
+    s.plain().unwrap();
+    assert!(!screen_path(&s).exists());
+    assert!(screen_ops(&s, 0).is_empty());
+}
+
+#[test]
+fn 只有自訂箭頭_也寫畫面設定檔() {
+    let mut s = Setup::new();
+    s.arrow_png = Some(test_picture(3));
+    s.rebuild();
+    s.plain().unwrap();
+    assert_eq!(fs::read(screen_path(&s)).unwrap(), screen_json(&s));
+    assert_eq!(screen_ops(&s, 0).len(), 1);
+}
+
+#[test]
+fn 停在寫完畫面設定檔之後_回滾全部收掉() {
+    let mut s = Setup::new();
+    s.background = Some(test_picture(1));
+    s.rebuild();
+    let hooks = Hooks {
+        fail_point: Some("after_screen"),
+        ..Hooks::default()
+    };
+    match s.go(&hooks) {
+        Err(InstallError::RolledBack { report, .. }) => assert!(report.is_clean()),
+        other => panic!("{other:?}"),
+    }
+    assert!(!s.udir().exists(), "解除安裝資料夾還在");
+    assert!(!s.dir.exists());
+}
+
+#[test]
+fn 升級_畫面設定檔() {
+    for (old, new) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("舊版 {old}、新版 {new}");
+        let s = screen_upgrade(old, new);
+        let old_bytes = fs::read(screen_path(&s)).ok();
+        assert_eq!(old_bytes.is_some(), old, "{what}");
+        let report = s.plain().unwrap();
+        assert_current(&s, 2);
+        let ops = screen_ops(&s, 1);
+        match (old, new) {
+            (false, false) => {
+                assert!(!screen_path(&s).exists(), "{what}");
+                assert!(ops.is_empty(), "{what}：{ops:?}");
+            }
+            (false, true) => {
+                assert_eq!(fs::read(screen_path(&s)).unwrap(), screen_json(&s));
+                assert!(
+                    matches!(ops.as_slice(), [Op::CreateFile { .. }]),
+                    "{what}：{ops:?}"
+                );
+            }
+            (true, _) => {
+                let got = fs::read(screen_path(&s)).unwrap();
+                assert_eq!(got, screen_json(&s), "{what}");
+                assert_eq!(got == b"{}", !new, "{what}");
+                assert_ne!(Some(got), old_bytes, "{what}");
+                assert!(
+                    matches!(ops.as_slice(), [Op::ReplaceFile { .. }]),
+                    "{what}：{ops:?}"
+                );
+            }
+        }
+        assert_no_backups(&s, &what);
+        assert!(report.left_behind.is_empty(), "{what}");
+        assert!(report.kept_beside.is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn 升級停在畫面設定檔的停靠點_還原成舊版() {
+    for new in [true, false] {
+        for name in [
+            "before_replace_screen",
+            "after_backup_screen",
+            "after_screen",
+        ] {
+            let what = format!("新版 {new}、{name}");
+            let s = screen_upgrade(true, new);
+            let before = fs::read(screen_path(&s)).unwrap();
+            let old_journal = journal_bytes(&s);
+            match s.go(&hooks_at(name, 0, false, false)) {
+                Err(InstallError::RolledBack { report, .. }) => {
+                    assert!(report.is_clean(), "{what}")
+                }
+                other => panic!("{what}：{other:?}"),
+            }
+            assert_eq!(fs::read(screen_path(&s)).unwrap(), before, "{what}");
+            assert_no_backups(&s, &what);
+            assert_aborted(&s, &old_journal, name);
+        }
+    }
+}
+
+#[test]
+fn 畫面設定檔的位置是資料夾_升級失敗而且不動它() {
+    for new in [true, false] {
+        let s = screen_upgrade(false, new);
+        fs::create_dir(screen_path(&s)).unwrap();
+        let inside = screen_path(&s).join("mine.txt");
+        fs::write(&inside, "使用者的檔案").unwrap();
+        match s.plain() {
+            Err(InstallError::RolledBack { report, .. }) => assert!(report.is_clean(), "{new}"),
+            other => panic!("{new}：{other:?}"),
+        }
+        assert!(screen_path(&s).is_dir(), "{new}");
+        assert_eq!(fs::read(&inside).unwrap(), "使用者的檔案".as_bytes());
+        assert_eq!(reg_string(&s.key(), "DisplayVersion").unwrap(), "1.0");
+    }
+}
+
+#[test]
+fn 跨磁碟區_畫面設定檔也備份在解除安裝資料夾() {
+    let s = screen_upgrade(true, true);
+    s.go(&side_hooks(None, false)).unwrap();
+    assert_current(&s, 2);
+    assert_eq!(fs::read(screen_path(&s)).unwrap(), screen_json(&s));
+    let ops = screen_ops(&s, 1);
+    match ops.as_slice() {
+        [Op::ReplaceFile { backup, .. }] => assert_eq!(backup.parent().unwrap(), s.udir()),
+        other => panic!("{other:?}"),
+    }
+    assert_no_backups(&s, "更新成功");
+
+    for crash in [false, true] {
+        let s = screen_upgrade(true, true);
+        let before = fs::read(screen_path(&s)).unwrap();
+        assert!(
+            s.go(&side_hooks(Some("after_backup_screen"), crash))
+                .is_err()
+        );
+        if crash {
+            assert!(!screen_path(&s).exists(), "舊檔應該在備份位置");
+            cleanup_previous(s.env(), APP_ID, &mut |_| {}).unwrap();
+            assert!(!s.marker());
+        }
+        assert_eq!(fs::read(screen_path(&s)).unwrap(), before, "{crash}");
+        assert_no_backups(&s, "還原");
+    }
+}
+
+#[test]
+fn 使用中的檔案_包括原本就有的畫面設定檔() {
+    for (old, new) in [(true, false), (true, true), (false, true)] {
+        let s = screen_upgrade(old, new);
+        let files = files_in_use_check(s.env(), &s.exe, &s.dir);
+        assert!(files.contains(&s.dir.join("app.exe")), "{files:?}");
+        assert_eq!(
+            files.contains(&screen_path(&s)),
+            old,
+            "舊版 {old}、新版 {new}：{files:?}"
+        );
+    }
+}
+
 // ---- 任務單 058：升級、重新安裝、降版時只寫有變的檔案 ----
 // 實驗 12 的情境：舊版 1.0 裝好之後，使用者改了一個檔案、放了一個自己的檔案，再裝新版 2.0。
 
@@ -2047,7 +2295,7 @@ const GATES: [&str; 5] = [
 ];
 
 /// 升級流程所有的停靠點（名稱、第幾個）。取代的檔案有 app.exe 和 sub/b.txt 兩個，搬走的只有 d/e.txt。
-const UPGRADE_POINTS: [(&str, usize); 29] = [
+const UPGRADE_POINTS: [(&str, usize); 30] = [
     ("after_pending", 0),
     ("after_begin", 0),
     ("after_backup_dir", 0),
@@ -2067,6 +2315,7 @@ const UPGRADE_POINTS: [(&str, usize); 29] = [
     ("before_replace_icon", 0),
     ("after_backup_icon", 0),
     ("after_icon", 0),
+    ("after_screen", 0),
     ("after_registry", 0),
     ("before_remove_shortcut", 0),
     ("after_remove_shortcut", 0),
@@ -2115,7 +2364,7 @@ fn 停靠點清單與全新安裝走過的一致() {
 #[test]
 fn 停靠點清單與升級走過的一致() {
     /// `UPGRADE_POINTS` 依走到的順序排的項數。後面三項是不存在的第幾個和 `after_commit`，不比對。
-    const WALKED: usize = 26;
+    const WALKED: usize = 27;
     let s = ready_to_upgrade();
     user_edits(&s);
     let hooks = Hooks::default();
