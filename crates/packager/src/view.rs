@@ -148,10 +148,16 @@ pub enum Hit {
     StageBackground,
     /// 子頁的「深色模式的背景圖」
     StageDark,
+    /// 子頁的「解除安裝畫面的背景圖」
+    StageUninstall,
     /// 子頁的「視窗比例」
     StageAspect,
     /// 子頁的「箭頭」
     StageArrow,
+    /// 子頁預覽的「安裝」
+    StageInstallView,
+    /// 子頁預覽的「解除安裝」
+    StageUninstallView,
     /// 子頁預覽的「淺色」
     StageLightView,
     /// 子頁預覽的「深色」
@@ -1049,7 +1055,7 @@ impl App {
             Hit::Make => {
                 self.form.as_ref().is_some_and(Form::can_make) && self.stage.pick.is_none()
             }
-            Hit::StageDark | Hit::StageAspect => self.stage_has_background(),
+            Hit::StageDark | Hit::StageUninstall | Hit::StageAspect => self.stage_has_background(),
             Hit::IconExe => self
                 .form
                 .as_ref()
@@ -1441,8 +1447,11 @@ impl App {
             Page::Stage => btns(&[
                 Hit::StageBackground,
                 Hit::StageDark,
+                Hit::StageUninstall,
                 Hit::StageAspect,
                 Hit::StageArrow,
+                Hit::StageInstallView,
+                Hit::StageUninstallView,
                 Hit::StageLightView,
                 Hit::StageDarkView,
                 Hit::StageDone,
@@ -1998,6 +2007,7 @@ impl App {
         self.page = Page::Stage;
         self.focus_field = None;
         self.stage.dark_view = self.dark;
+        self.stage.uninstall_view = false;
         self.stage.error = None;
         self.kfocus = by_keyboard.then_some(Hit::StageBackground);
     }

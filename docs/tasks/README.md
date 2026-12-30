@@ -325,7 +325,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [200](m8/200-uninstall-screen-file.md) | 安裝時保存解除安裝畫面的背景圖 | 是 | Sonnet | Opus | 完成 |
 | [201](m8/201-uninstall-stage.md) | 解除安裝畫面顯示背景圖 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
 | [202](m8/202-uninstall-background-build.md) | 打包時指定解除安裝畫面的背景圖 | 否 | Sonnet | Opus | 完成 |
-| [203](m8/203-uninstall-background-packager.md) | 在打包工具選擇解除安裝畫面的背景圖 | 否 | Sonnet | Opus，畫面由使用者確認 | 進行中 |
+| [203](m8/203-uninstall-background-packager.md) | 在打包工具選擇解除安裝畫面的背景圖 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成，畫面待確認 |
 
 ## 全部單子共用的規定
 

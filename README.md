@@ -48,6 +48,7 @@ Dew packages a Windows app into a single setup file. To install the app, people 
 - Create a desktop shortcut. People can clear the check box after the installation to remove it.
 - Install and uninstall silently from a script or a deployment tool.
 - Use the icon in your app or your own PNG, with optional rounded corners.
+- Add a background image, choose the shape of the window, and replace the arrow. The uninstaller can use the same background, a different one, or none.
 - Check for new versions of Dew, manually or automatically.
 - Dew adds about 1.5 MB to your app. The installer has no runtime to download.
 
@@ -210,6 +211,14 @@ This creates `My App-1.0.0-setup.exe` next to the configuration file.
 Keep the configuration file with your source code, and use the same app ID for every version. If the ID changes, Dew treats the new version as a different app.
 
 To set the file types your app can open, add `--file-type` to `dew init`, for example `--file-type ".myapp=My App Document"`. The name after the equals sign is optional. Repeat the option for each type.
+
+To use a background image, add `--background` with a PNG or JPEG file:
+
+```powershell
+dew init .\MyApp -o myapp.dew.json --id com.example.myapp --background background.jpg
+```
+
+Dew picks the window shape that is closest to the image: 10:7, 16:9, 4:3, 1:1, or 3:4. To choose it yourself, add `--aspect`. The bottom of the window always has a plain area for the folder and progress, so keep the important part of the image near the top. To make the image sharp on displays with scaling, use one that is at least 1440 pixels wide, or 960 pixels wide for 3:4.
 
 Run `dew --help` to see all options.
 

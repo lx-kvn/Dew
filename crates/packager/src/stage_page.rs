@@ -1,9 +1,9 @@
 //! 安裝畫面的設定：填資料頁的縮圖、選圖子頁的版面和畫畫，以及使用者的選擇和預覽的要求
-//! （任務單 199）。換頁和鍵盤焦點的規則在 `view.rs`，系統選單和對話方塊在 `window.rs`。
+//! （任務單 199、203）。換頁和鍵盤焦點的規則在 `view.rs`，系統選單和對話方塊在 `window.rs`。
 
 use std::path::{Path, PathBuf};
 
-use builder::ArrowSource;
+use builder::{ArrowSource, UninstallBackground};
 use payload::Aspect;
 use stub::ui::Shot;
 use ui::color::hex;
@@ -28,6 +28,7 @@ pub struct Pick {
     pub aspect: Option<Aspect>,
     pub background: Option<PathBuf>,
     pub background_dark: Option<PathBuf>,
+    pub uninstall_background: UninstallBackground,
     pub arrow: ArrowSource,
 }
 
@@ -37,6 +38,7 @@ impl From<StageSettings> for Pick {
             aspect: Some(s.aspect),
             background: s.background,
             background_dark: s.background_dark,
+            uninstall_background: s.uninstall_background,
             arrow: s.arrow,
         }
     }
@@ -54,6 +56,7 @@ pub struct StageKey {
     machine: bool,
     changeable: bool,
     settings: Pick,
+    uninstall: bool,
     scale: f32,
     fit: (u32, u32),
 }
@@ -62,7 +65,7 @@ pub struct StageKey {
 pub struct StageState {
     /// 目前顯示的預覽圖。
     pub shot: Option<Shot>,
-    /// 目前顯示的預覽圖的比例。
+    /// 最近一次成功的要求中，安裝畫面的比例。預覽解除安裝畫面時，預覽圖的比例可能不同。
     pub aspect: Aspect,
     /// 預覽圖更換時加一，畫圖時依此重新建立點陣圖。
     pub version: u64,
@@ -77,6 +80,8 @@ pub struct StageState {
     pub broken: Option<String>,
     /// 子頁的預覽是不是深色。
     pub dark_view: bool,
+    /// 子頁的預覽是不是解除安裝畫面。
+    pub uninstall_view: bool,
 }
 
 impl StageState {
@@ -95,6 +100,7 @@ impl StageState {
 pub enum Choice {
     Background(Option<PathBuf>),
     Dark(Option<PathBuf>),
+    Uninstall(UninstallBackground),
     Aspect(Aspect),
     Arrow(ArrowSource),
 }
@@ -103,7 +109,8 @@ pub enum Choice {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuAction {
     Set(Choice),
-    /// 開啟檔案對話方塊。`Dark` 代表選的是深色模式的背景圖。
+    /// 開啟檔案對話方塊。`Dark` 代表選的是深色模式的背景圖，`Uninstall` 代表選的是解除安裝
+    /// 畫面的背景圖。
     Pick(PickTarget),
 }
 
@@ -111,6 +118,7 @@ pub enum MenuAction {
 pub enum PickTarget {
     Background,
     Dark,
+    Uninstall,
     Arrow,
 }
 
@@ -125,6 +133,7 @@ impl PickTarget {
         match self {
             Self::Background => Choice::Background(Some(path)),
             Self::Dark => Choice::Dark(Some(path)),
+            Self::Uninstall => Choice::Uninstall(UninstallBackground::Image(path)),
             Self::Arrow => Choice::Arrow(ArrowSource::Png(path)),
         }
     }
@@ -165,7 +174,8 @@ impl App {
         )
     }
 
-    /// 畫面上有沒有背景圖。沒有時，深色模式的背景圖和視窗比例不能選擇。
+    /// 畫面上有沒有背景圖。沒有時，深色模式的背景圖、解除安裝畫面的背景圖和視窗比例不能
+    /// 選擇。
     pub fn stage_has_background(&self) -> bool {
         self.stage_shown().is_some_and(|p| p.background.is_some())
     }
@@ -188,6 +198,8 @@ impl App {
             return;
         };
         let mut pick = base.clone();
+        // 選擇之後讓預覽顯示看得到變化的畫面。`None` 代表維持目前的畫面。
+        let mut view = None;
         match choice {
             Choice::Background(path) => {
                 if !from_file && path == base.background {
@@ -198,20 +210,35 @@ impl App {
                 } else {
                     pick.aspect = Some(Aspect::Standard);
                     pick.background_dark = None;
+                    pick.uninstall_background = UninstallBackground::Same;
                 }
                 pick.background = path;
+                view = Some(false);
             }
             Choice::Dark(path) => {
                 if base.background.is_none() || (!from_file && path == base.background_dark) {
                     return;
                 }
                 pick.background_dark = path;
+                view = Some(false);
+            }
+            Choice::Uninstall(setting) => {
+                if base.background.is_none() || (!from_file && setting == base.uninstall_background)
+                {
+                    return;
+                }
+                pick.uninstall_background = setting;
+                view = Some(true);
             }
             Choice::Aspect(aspect) => {
                 if base.background.is_none() || base.aspect == Some(aspect) {
                     return;
                 }
                 pick.aspect = Some(aspect);
+                // 解除安裝畫面不使用背景圖時固定是 10:7，看不到比例的變化
+                if pick.uninstall_background == UninstallBackground::Plain {
+                    view = Some(false);
+                }
             }
             Choice::Arrow(arrow) => {
                 if !from_file && arrow == base.arrow {
@@ -221,9 +248,23 @@ impl App {
             }
         }
         self.stage.pick = Some(pick);
+        if let Some(uninstall) = view {
+            self.stage.uninstall_view = uninstall;
+        }
         self.stage.error = None;
         // 不清除的話，重新選擇相同的檔案時不會有新的要求，`pick` 永遠不會結束
         self.stage.last = None;
+    }
+
+    /// 把拖到子頁的圖片當作背景圖。預覽解除安裝畫面而且有背景圖時，當作解除安裝畫面的
+    /// 背景圖。
+    pub fn drop_on_stage(&mut self, path: PathBuf) {
+        let target = if self.stage.uninstall_view && self.stage_has_background() {
+            PickTarget::Uninstall
+        } else {
+            PickTarget::Background
+        };
+        self.choose_stage(target.choice(path), true);
     }
 
     /// 這個框的下拉選單。框不能按時是 `None`。
@@ -264,6 +305,28 @@ impl App {
                 }
                 let checked = items.len() - 1;
                 items.push((text(texts::STAGE_PICK), MenuAction::Pick(PickTarget::Dark)));
+                checked
+            }
+            Hit::StageUninstall => {
+                let set = |u: UninstallBackground| MenuAction::Set(Choice::Uninstall(u));
+                let current = &shown.uninstall_background;
+                items.push((
+                    text(texts::STAGE_UNINSTALL_SAME),
+                    set(UninstallBackground::Same),
+                ));
+                if let UninstallBackground::Image(path) = current {
+                    items.push((file_name(path), set(current.clone())));
+                }
+                items.push((text(texts::STAGE_NONE), set(UninstallBackground::Plain)));
+                let checked = match current {
+                    UninstallBackground::Same => 0,
+                    UninstallBackground::Image(_) => 1,
+                    UninstallBackground::Plain => items.len() - 1,
+                };
+                items.push((
+                    text(texts::STAGE_PICK),
+                    MenuAction::Pick(PickTarget::Uninstall),
+                ));
                 checked
             }
             Hit::StageAspect => {
@@ -329,6 +392,8 @@ impl App {
             machine: form.scope_default() == payload::InstallScope::Machine,
             changeable: !form.scope_locked(),
             settings: self.stage_shown()?,
+            // 填資料頁的縮圖一律是安裝畫面
+            uninstall: self.page == Page::Stage && self.stage.uninstall_view,
             scale: self.dpi / 96.0,
             fit: self.stage_fit(),
         };
@@ -349,6 +414,8 @@ impl App {
             aspect: key.settings.aspect,
             background: key.settings.background.clone(),
             background_dark: key.settings.background_dark.clone(),
+            uninstall_background: key.settings.uninstall_background.clone(),
+            uninstall: key.uninstall,
             arrow: key.settings.arrow.clone(),
             scale: key.scale,
             fit: key.fit,
@@ -377,6 +444,7 @@ impl App {
                         aspect: done.aspect,
                         background: pick.background,
                         background_dark: pick.background_dark,
+                        uninstall_background: pick.uninstall_background,
                         arrow: pick.arrow,
                     });
                     // 這張圖就是用寫進表單的設定畫的，不需要為了比例確定下來而再要求一次
@@ -415,7 +483,7 @@ pub fn thumb_area() -> D2D_RECT_F {
 
 /// 子頁的預覽放置的範圍。
 pub fn preview_area() -> D2D_RECT_F {
-    rect(32.0, 32.0, 336.0, 368.0)
+    rect(32.0, 28.0, 336.0, 274.0)
 }
 
 /// 填資料頁的標籤「安裝畫面」。
@@ -440,10 +508,10 @@ pub fn entry_layout(lang: Lang) -> [(Hit, D2D_RECT_F); 2] {
 /// 子頁右欄各項的標籤和標籤的 y。
 const LABELS: [(Text, f32); 5] = [
     (texts::STAGE_BACKGROUND, 28.0),
-    (texts::STAGE_DARK, 90.0),
-    (texts::STAGE_ASPECT, 152.0),
-    (texts::STAGE_ARROW, 214.0),
-    (texts::STAGE_PREVIEW, 290.0),
+    (texts::STAGE_DARK, 98.0),
+    (texts::STAGE_UNINSTALL, 168.0),
+    (texts::STAGE_ASPECT, 238.0),
+    (texts::STAGE_ARROW, 308.0),
 ];
 const SIDE_X: f32 = 360.0;
 const SIDE_R: f32 = W - 32.0;
@@ -456,9 +524,23 @@ fn box_rect(label_y: f32) -> D2D_RECT_F {
     rect(SIDE_X, label_y + 20.0, SIDE_R, label_y + 50.0)
 }
 
-/// 淺色和深色的切換鈕整體。
-fn toggle_rect() -> D2D_RECT_F {
-    rect(SIDE_X, 310.0, SIDE_R, 338.0)
+/// 「安裝」和「解除安裝」的切換鈕整體。寬度和預覽的範圍相同。
+fn view_toggle_rect() -> D2D_RECT_F {
+    rect(32.0, 290.0, 336.0, 320.0)
+}
+
+/// 「淺色」和「深色」的切換鈕整體。
+fn theme_toggle_rect() -> D2D_RECT_F {
+    rect(32.0, 328.0, 336.0, 358.0)
+}
+
+/// 切換鈕的左右兩半。
+fn halves(r: D2D_RECT_F) -> [D2D_RECT_F; 2] {
+    let middle = (r.left + r.right) / 2.0;
+    [
+        rect(r.left, r.top, middle, r.bottom),
+        rect(middle, r.top, r.right, r.bottom),
+    ]
 }
 
 /// 「完成」。`dy` 和填資料頁底部那一排的位移相同。
@@ -476,21 +558,18 @@ pub fn hint_rect(lang: Lang, dy: f32) -> D2D_RECT_F {
 
 /// 子頁上可以點的東西，順序就是 Tab 的順序。
 pub fn layout(lang: Lang, dy: f32) -> Vec<(Hit, D2D_RECT_F)> {
-    let toggle = toggle_rect();
-    let middle = (toggle.left + toggle.right) / 2.0;
+    let [install_view, uninstall_view] = halves(view_toggle_rect());
+    let [light_view, dark_view] = halves(theme_toggle_rect());
     vec![
         (Hit::StageBackground, box_rect(LABELS[0].1)),
         (Hit::StageDark, box_rect(LABELS[1].1)),
-        (Hit::StageAspect, box_rect(LABELS[2].1)),
-        (Hit::StageArrow, box_rect(LABELS[3].1)),
-        (
-            Hit::StageLightView,
-            rect(toggle.left, toggle.top, middle, toggle.bottom),
-        ),
-        (
-            Hit::StageDarkView,
-            rect(middle, toggle.top, toggle.right, toggle.bottom),
-        ),
+        (Hit::StageUninstall, box_rect(LABELS[2].1)),
+        (Hit::StageAspect, box_rect(LABELS[3].1)),
+        (Hit::StageArrow, box_rect(LABELS[4].1)),
+        (Hit::StageInstallView, install_view),
+        (Hit::StageUninstallView, uninstall_view),
+        (Hit::StageLightView, light_view),
+        (Hit::StageDarkView, dark_view),
         (Hit::StageDone, done_rect(lang, dy)),
     ]
 }
@@ -668,19 +747,46 @@ pub fn draw_entry(app: &App, g: &Gfx, fonts: &Fonts) {
     }
 }
 
+/// 兩個選項的切換鈕。`options` 是左右兩半的作用、文字和是否選取。
+fn draw_toggle(
+    app: &App,
+    g: &Gfx,
+    fonts: &Fonts,
+    all: D2D_RECT_F,
+    options: [(Hit, Text, bool); 2],
+) {
+    let t = app.theme();
+    fill_rounded(g, all, 8.0, t.btn2);
+    let selected = if app.dark {
+        hex(0x636366, 1.0)
+    } else {
+        hex(0xffffff, 1.0)
+    };
+    for ((hit, label, on), r) in options.into_iter().zip(halves(all)) {
+        if on {
+            let inner = rect(r.left + 2.0, r.top + 2.0, r.right - 2.0, r.bottom - 2.0);
+            fill_rounded(g, inner, 6.0, selected);
+        }
+        draw_text(g, label.get(app.lang), &fonts.button, r, t.text);
+        if app.kfocus == Some(hit) {
+            ring(g, r, 8.0, t.accent);
+        }
+    }
+}
+
 /// 子頁。
 pub fn draw(app: &App, g: &Gfx, fonts: &Fonts, button: &dyn Fn(Hit, &str, bool)) {
     let t = app.theme();
     let lang = app.lang;
     if let Some(shot) = &app.stage.shot {
-        draw_shot(app, g, shot, preview_area(), false);
+        draw_shot(app, g, shot, preview_area(), true);
     }
     let Some(shown) = app.stage_shown() else {
         return;
     };
     let has_background = shown.background.is_some();
     for (i, (label, y)) in LABELS.iter().enumerate() {
-        let dimmed = !has_background && (i == 1 || i == 2);
+        let dimmed = !has_background && (1..=3).contains(&i);
         let c = D2D1_COLOR_F {
             a: if dimmed { 0.4 } else { 1.0 },
             ..t.sub
@@ -703,6 +809,14 @@ pub fn draw(app: &App, g: &Gfx, fonts: &Fonts, button: &dyn Fn(Hit, &str, bool))
                 .background_dark
                 .as_deref()
                 .map_or_else(|| text(texts::STAGE_SAME), file_name),
+        ),
+        (
+            Hit::StageUninstall,
+            match &shown.uninstall_background {
+                UninstallBackground::Same => text(texts::STAGE_UNINSTALL_SAME),
+                UninstallBackground::Plain => text(texts::STAGE_NONE),
+                UninstallBackground::Image(path) => file_name(path),
+            },
         ),
         (
             Hit::StageAspect,
@@ -736,28 +850,32 @@ pub fn draw(app: &App, g: &Gfx, fonts: &Fonts, button: &dyn Fn(Hit, &str, bool))
         );
     }
 
-    // 淺色和深色的切換鈕
-    fill_rounded(g, toggle_rect(), 8.0, t.btn2);
-    let selected = if app.dark {
-        hex(0x636366, 1.0)
-    } else {
-        hex(0xffffff, 1.0)
-    };
-    for (hit, r) in layout(lang, 0.0) {
-        let (label, on) = match hit {
-            Hit::StageLightView => (texts::STAGE_LIGHT, !app.stage.dark_view),
-            Hit::StageDarkView => (texts::STAGE_NIGHT, app.stage.dark_view),
-            _ => continue,
-        };
-        if on {
-            let inner = rect(r.left + 2.0, r.top + 2.0, r.right - 2.0, r.bottom - 2.0);
-            fill_rounded(g, inner, 6.0, selected);
-        }
-        draw_text(g, label.get(lang), &fonts.button, r, t.text);
-        if app.kfocus == Some(hit) {
-            ring(g, r, 8.0, t.accent);
-        }
-    }
+    let uninstall = app.stage.uninstall_view;
+    draw_toggle(
+        app,
+        g,
+        fonts,
+        view_toggle_rect(),
+        [
+            (Hit::StageInstallView, texts::STAGE_VIEW_INSTALL, !uninstall),
+            (
+                Hit::StageUninstallView,
+                texts::STAGE_VIEW_UNINSTALL,
+                uninstall,
+            ),
+        ],
+    );
+    let dark = app.stage.dark_view;
+    draw_toggle(
+        app,
+        g,
+        fonts,
+        theme_toggle_rect(),
+        [
+            (Hit::StageLightView, texts::STAGE_LIGHT, !dark),
+            (Hit::StageDarkView, texts::STAGE_NIGHT, dark),
+        ],
+    );
 
     button(Hit::StageDone, texts::DONE.get(lang), true);
 
@@ -1059,7 +1177,7 @@ mod tests {
         assert!(app.stage_request().is_none(), "只差頭尾空白");
         app.open_stage(false);
         let req = app.stage_request().unwrap();
-        assert_eq!(req.fit, (456, 504));
+        assert_eq!(req.fit, (456, 369));
         assert_eq!(req.scale, 1.5);
         assert_eq!(req.name, "New Name");
         assert_eq!(req.icon, Some(vec![2]));
@@ -1099,7 +1217,7 @@ mod tests {
     }
 
     #[test]
-    fn 沒有背景圖時兩個選單不能按() {
+    fn 沒有背景圖時三個選單不能按() {
         let mut app = app();
         app.open_stage(false);
         let stops = |hits: &[Hit]| -> Vec<Stop> { hits.iter().map(|h| Stop::Btn(*h)).collect() };
@@ -1108,21 +1226,31 @@ mod tests {
             stops(&[
                 Hit::StageBackground,
                 Hit::StageArrow,
+                Hit::StageInstallView,
+                Hit::StageUninstallView,
                 Hit::StageLightView,
                 Hit::StageDarkView,
                 Hit::StageDone,
             ])
         );
         assert!(app.stage_menu(Hit::StageDark).is_none());
+        assert!(app.stage_menu(Hit::StageUninstall).is_none());
         assert!(app.stage_menu(Hit::StageAspect).is_none());
+        app.choose_stage(uninstall_image("u.jpg"), true);
+        app.choose_stage(Choice::Uninstall(UninstallBackground::Plain), false);
+        assert_eq!(app.stage.pick, None);
+        assert!(!app.stage.uninstall_view);
         app.choose_stage(background("a.jpg"), false);
         assert_eq!(
             app.tab_stops(),
             stops(&[
                 Hit::StageBackground,
                 Hit::StageDark,
+                Hit::StageUninstall,
                 Hit::StageAspect,
                 Hit::StageArrow,
+                Hit::StageInstallView,
+                Hit::StageUninstallView,
                 Hit::StageLightView,
                 Hit::StageDarkView,
                 Hit::StageDone,
@@ -1131,7 +1259,7 @@ mod tests {
     }
 
     #[test]
-    fn 四個選單的項目和打勾的項目() {
+    fn 安裝畫面的四個選單的項目和打勾的項目() {
         let mut app = app();
         app.open_stage(false);
         let labels = |app: &App, hit| {
@@ -1170,6 +1298,160 @@ mod tests {
         assert_eq!(
             labels(&app, Hit::StageArrow),
             want(&["預設樣式", "不顯示", "arrow.png", "選擇圖片…"], 2)
+        );
+    }
+
+    fn uninstall_image(name: &str) -> Choice {
+        Choice::Uninstall(UninstallBackground::Image(name.into()))
+    }
+
+    /// 停在子頁、已經選好背景圖的 App。
+    fn app_with_background() -> App {
+        let mut app = app();
+        app.open_stage(false);
+        app.choose_stage(background("a.jpg"), true);
+        answer(&mut app, Aspect::Wide);
+        app
+    }
+
+    #[test]
+    fn 解除安裝畫面的選單在三種設定的項目和打勾的項目() {
+        let mut app = app_with_background();
+        let check_menu = |app: &App, items: &[&str], checked: usize| {
+            let menu = app.stage_menu(Hit::StageUninstall).unwrap();
+            let labels: Vec<&str> = menu.items.iter().map(|(l, _)| l.as_str()).collect();
+            assert_eq!((labels.as_slice(), menu.checked), (items, checked));
+        };
+        check_menu(&app, &["與安裝畫面相同", "無", "選擇圖片…"], 0);
+        app.choose_stage(uninstall_image("folder/u.jpg"), true);
+        check_menu(&app, &["與安裝畫面相同", "u.jpg", "無", "選擇圖片…"], 1);
+        app.choose_stage(Choice::Uninstall(UninstallBackground::Plain), false);
+        check_menu(&app, &["與安裝畫面相同", "無", "選擇圖片…"], 1);
+        let menu = app.stage_menu(Hit::StageUninstall).unwrap();
+        assert_eq!(menu.items[2].1, MenuAction::Pick(PickTarget::Uninstall));
+        assert!(!PickTarget::Uninstall.png_only());
+    }
+
+    #[test]
+    fn 每一種選擇之後預覽顯示看得到變化的畫面() {
+        let mut app = app_with_background();
+        let plain = Choice::Uninstall(UninstallBackground::Plain);
+        let arrow = Choice::Arrow(ArrowSource::Hidden);
+        // 依序是選擇、選擇前是否預覽解除安裝畫面、選擇後是否預覽解除安裝畫面
+        let steps = [
+            (uninstall_image("u.jpg"), false, true),
+            (arrow, true, true),
+            (Choice::Arrow(ArrowSource::Builtin), false, false),
+            (Choice::Aspect(Aspect::Square), true, true),
+            (Choice::Dark(Some("d.jpg".into())), true, false),
+            (plain, false, true),
+            (Choice::Aspect(Aspect::Classic), true, false),
+            (background("b.jpg"), true, false),
+            (Choice::Background(None), true, false),
+        ];
+        for (choice, before, after) in steps {
+            app.stage.uninstall_view = before;
+            app.choose_stage(choice.clone(), false);
+            assert_eq!(app.stage.uninstall_view, after, "{choice:?}");
+            answer(&mut app, Aspect::Wide);
+        }
+        assert_eq!(
+            form_stage(&app).uninstall_background,
+            UninstallBackground::Same
+        );
+    }
+
+    #[test]
+    fn 選擇和目前相同時不切換預覽的畫面() {
+        let mut app = app_with_background();
+        for before in [false, true] {
+            for choice in [
+                background("a.jpg"),
+                Choice::Dark(None),
+                Choice::Uninstall(UninstallBackground::Same),
+                Choice::Aspect(Aspect::Wide),
+            ] {
+                app.stage.uninstall_view = before;
+                app.choose_stage(choice, false);
+                assert_eq!(app.stage.pick, None);
+                assert_eq!(app.stage.uninstall_view, before);
+            }
+        }
+    }
+
+    #[test]
+    fn 切換預覽的畫面時各要求一次_回到填資料頁的縮圖是安裝畫面() {
+        let mut app = app_with_background();
+        for uninstall in [true, false, true] {
+            app.stage.uninstall_view = uninstall;
+            assert_eq!(answer(&mut app, Aspect::Wide).uninstall, uninstall);
+            assert!(app.stage_request().is_none());
+        }
+        app.close_stage(false);
+        assert!(!app.stage_request().unwrap().uninstall);
+        app.open_stage(false);
+        assert!(!app.stage.uninstall_view);
+    }
+
+    #[test]
+    fn 解除安裝畫面的圖片無法使用時表單不變並顯示檔名() {
+        let mut app = app_with_background();
+        let before = form_stage(&app);
+        app.choose_stage(uninstall_image("壞圖.png"), true);
+        let req = app.stage_request().unwrap();
+        assert!(req.uninstall);
+        assert_eq!(
+            req.uninstall_background,
+            UninstallBackground::Image("壞圖.png".into())
+        );
+        app.finish_stage(req.gen_id, Err(bad_picture("壞圖.png", false)));
+        assert_eq!(form_stage(&app), before);
+        assert!(app.stage.error.as_ref().unwrap().contains("壞圖.png"));
+    }
+
+    #[test]
+    fn 拖到子頁的圖片依照預覽的畫面和有無背景圖決定用途() {
+        for (has_background, uninstall) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let mut app = if has_background {
+                app_with_background()
+            } else {
+                let mut app = app();
+                app.open_stage(false);
+                app
+            };
+            app.stage.uninstall_view = uninstall;
+            app.drop_on_stage("drop.png".into());
+            let pick = app.stage.pick.clone().unwrap();
+            let what = format!("{has_background} {uninstall}");
+            if has_background && uninstall {
+                assert_eq!(pick.background, Some("a.jpg".into()), "{what}");
+                assert_eq!(
+                    pick.uninstall_background,
+                    UninstallBackground::Image("drop.png".into()),
+                    "{what}"
+                );
+                assert!(app.stage.uninstall_view, "{what}");
+            } else {
+                assert_eq!(pick.background, Some("drop.png".into()), "{what}");
+                assert_eq!(pick.uninstall_background, UninstallBackground::Same);
+                assert!(!app.stage.uninstall_view, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn 解除安裝畫面不使用背景圖時選擇的比例寫進表單() {
+        let mut app = app_with_background();
+        app.choose_stage(Choice::Uninstall(UninstallBackground::Plain), false);
+        answer(&mut app, Aspect::Wide);
+        app.choose_stage(Choice::Aspect(Aspect::Portrait), false);
+        answer(&mut app, Aspect::Portrait);
+        assert_eq!(form_stage(&app).aspect, Aspect::Portrait);
+        assert_eq!(
+            form_stage(&app).uninstall_background,
+            UninstallBackground::Plain
         );
     }
 
@@ -1342,13 +1624,14 @@ mod tests {
             let mut items = vec![
                 ("預覽", preview_area()),
                 ("提示", hint_rect(lang, dy)),
-                ("切換", toggle_rect()),
+                ("畫面切換", view_toggle_rect()),
+                ("深淺色切換", theme_toggle_rect()),
                 ("完成", done_rect(lang, dy)),
             ];
             for (_, y) in LABELS {
                 items.push(("標籤", label_rect(y)));
             }
-            for (_, y) in &LABELS[..4] {
+            for (_, y) in &LABELS {
                 items.push(("框", box_rect(*y)));
             }
             check(&format!("{lang:?} 子頁"), &items, form_height(false));
@@ -1389,13 +1672,20 @@ mod tests {
             for value in [
                 texts::STAGE_NONE,
                 texts::STAGE_SAME,
+                texts::STAGE_UNINSTALL_SAME,
                 texts::STAGE_ARROW_DEFAULT,
                 texts::STAGE_ARROW_HIDDEN,
             ] {
                 one(value.get(lang), &fonts.field, SIDE_R - SIDE_X - 42.0);
             }
-            for half in [texts::STAGE_LIGHT, texts::STAGE_NIGHT] {
-                one(half.get(lang), &fonts.button, (SIDE_R - SIDE_X) / 2.0 - 4.0);
+            for (half, all) in [
+                (texts::STAGE_VIEW_INSTALL, view_toggle_rect()),
+                (texts::STAGE_VIEW_UNINSTALL, view_toggle_rect()),
+                (texts::STAGE_LIGHT, theme_toggle_rect()),
+                (texts::STAGE_NIGHT, theme_toggle_rect()),
+            ] {
+                let [left, _] = halves(all);
+                one(half.get(lang), &fonts.button, left.right - left.left - 4.0);
             }
             let done = done_rect(lang, 0.0);
             one(
@@ -1440,7 +1730,10 @@ mod tests {
         assert_eq!(r.left, 32.0);
         assert_eq!((r.top * 1.5).fract(), 0.0);
         // 還在使用另一頁大小的圖片時，等比例放進目前的範圍
-        let r = place(preview_area(), (128, 90), (304, 336), 96.0, false);
-        assert_eq!((r.left, r.top, r.right), (32.0, 32.0, 336.0));
+        let r = place(preview_area(), (128, 90), (304, 246), 96.0, true);
+        assert_eq!((r.left, r.top, r.right), (32.0, 28.0, 336.0));
+        // 直式的預覽圖在範圍中左右置中，上緣對齊
+        let r = place(preview_area(), (185, 246), (304, 246), 96.0, true);
+        assert_eq!((r.left, r.top, r.bottom), (92.0, 28.0, 274.0));
     }
 }

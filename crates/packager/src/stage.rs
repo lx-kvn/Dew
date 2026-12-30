@@ -1,4 +1,4 @@
-//! 安裝畫面的預覽圖（任務單 198）。預覽和安裝檔使用 `stub::ui` 的同一份畫法，圖片使用打包時的
+//! 安裝畫面和解除安裝畫面的預覽圖（任務單 198、203）。預覽和安裝檔使用 `stub::ui` 的同一份畫法，圖片使用打包時的
 //! 同一組處理函式。這個模組只讀取圖片和畫畫，不寫任何東西。
 
 use std::fs;
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::time::SystemTime;
 
-use builder::{ArrowSource, BuildError, picture};
+use builder::{ArrowSource, BuildError, UninstallBackground, picture};
 use payload::Aspect;
 use stub::ui::{
     AppIcon, Arrow, Background, InstallKind, Mode, Scene, ScopeOption, ScopeTarget, Screen,
@@ -27,7 +27,7 @@ use windows::Win32::UI::Shell::{
 };
 
 /// 每一種快取保留的份數。
-const CACHE_LEN: usize = 4;
+const CACHE_LEN: usize = 8;
 
 /// 預覽需要的資料。圖片以路徑表示，由背景執行緒讀取。
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +49,10 @@ pub struct StageReq {
     pub aspect: Option<Aspect>,
     pub background: Option<PathBuf>,
     pub background_dark: Option<PathBuf>,
+    /// 解除安裝畫面的背景圖。沒有背景圖時忽略。
+    pub uninstall_background: UninstallBackground,
+    /// 繪製解除安裝畫面。
+    pub uninstall: bool,
     pub arrow: ArrowSource,
     /// 安裝檔在這個螢幕上的倍率（dpi / 96）。畫面先以這個倍率繪製，文字顏色才和安裝檔相同。
     pub scale: f32,
@@ -60,7 +64,8 @@ pub struct StageReq {
 #[derive(Debug)]
 pub struct StageDone {
     pub gen_id: u64,
-    /// 實際使用的比例。
+    /// 安裝畫面實際使用的比例。解除安裝畫面不使用背景圖時，預覽圖是 10:7，和這個值
+    /// 可能不同。
     pub aspect: Aspect,
     pub shot: Shot,
 }
@@ -170,20 +175,21 @@ impl Painter {
     }
 
     pub fn paint(&mut self, req: &StageReq) -> Result<StageDone, StageError> {
-        let screen = self.screen(req)?;
+        let (screen, aspect) = self.screen(req)?;
         let shot = self.render(&screen, req).map_err(StageError::Draw)?;
         Ok(StageDone {
             gen_id: req.gen_id,
-            aspect: screen.aspect,
+            aspect,
             shot,
         })
     }
 
-    /// 組出要畫的畫面，圖片在這裡讀取和處理。
-    fn screen(&mut self, req: &StageReq) -> Result<Screen, StageError> {
-        // 沒有背景圖時不使用深色背景圖和指定的比例，因為設定檔不接受這種組合。
-        let (aspect, background) = match &req.background {
-            None => (Aspect::Standard, None),
+    /// 組出要畫的畫面，圖片在這裡讀取和處理。第二個值是安裝畫面的比例。
+    fn screen(&mut self, req: &StageReq) -> Result<(Screen, Aspect), StageError> {
+        // 沒有背景圖時不使用深色背景圖、解除安裝畫面的設定和指定的比例，因為設定檔不接受
+        // 這種組合。
+        let (aspect, background, other) = match &req.background {
+            None => (Aspect::Standard, None, None),
             Some(light) => {
                 let aspect = match req.aspect {
                     Some(aspect) => aspect,
@@ -192,12 +198,16 @@ impl Painter {
                         .get(light, Purpose::Nearest, || picture::nearest_aspect(light))?,
                 };
                 let image = self.background(light, aspect)?;
-                // 預覽淺色時也要處理深色背景圖，錯誤才會立刻顯示。
+                // 預覽淺色或安裝畫面時也要處理其他的圖片，錯誤才會立刻顯示。
                 let dark = match &req.background_dark {
                     Some(path) => Some(self.background(path, aspect)?),
                     None => None,
                 };
-                (aspect, Some(Background { image, dark }))
+                let other = match &req.uninstall_background {
+                    UninstallBackground::Image(path) => Some(self.background(path, aspect)?),
+                    UninstallBackground::Same | UninstallBackground::Plain => None,
+                };
+                (aspect, Some(Background { image, dark }), other)
             }
         };
         let arrow = match &req.arrow {
@@ -209,8 +219,36 @@ impl Painter {
                 || picture::arrow_image(path),
             )?),
         };
-        Ok(Screen {
-            mode: Mode::Install,
+        let install_aspect = aspect;
+        let (mode, aspect, background, scope) = if req.uninstall {
+            let (aspect, background) = match &req.uninstall_background {
+                UninstallBackground::Same => (aspect, background),
+                UninstallBackground::Plain => (Aspect::Standard, None),
+                // 另外選擇的圖片在淺色和深色模式共用
+                UninstallBackground::Image(_) => {
+                    (aspect, other.map(|image| Background { image, dark: None }))
+                }
+            };
+            // 和空殼的解除安裝畫面相同，只有整台電腦範圍填入。畫面依此決定要不要顯示盾牌。
+            let scope = req.machine.then_some(ScopeOption {
+                machine: true,
+                enabled: false,
+                other: None,
+            });
+            (Mode::Uninstall, aspect, background, scope)
+        } else {
+            let scope = Some(ScopeOption {
+                machine: req.machine,
+                enabled: req.scope_changeable,
+                other: req.scope_changeable.then(|| ScopeTarget {
+                    install_path: req.install_path.clone(),
+                    conflict: None,
+                }),
+            });
+            (Mode::Install, aspect, background, scope)
+        };
+        let screen = Screen {
+            mode,
             lang: req.lang,
             name: req.name.clone(),
             version: req.version.clone(),
@@ -220,20 +258,14 @@ impl Painter {
             kind: InstallKind::Fresh,
             new_version: req.version.clone(),
             conflict: None,
-            scope: Some(ScopeOption {
-                machine: req.machine,
-                enabled: req.scope_changeable,
-                other: req.scope_changeable.then(|| ScopeTarget {
-                    install_path: req.install_path.clone(),
-                    conflict: None,
-                }),
-            }),
+            scope,
             blocked: None,
             elevated: false,
             aspect,
             background,
             arrow,
-        })
+        };
+        Ok((screen, install_aspect))
     }
 
     fn background(&mut self, path: &Path, aspect: Aspect) -> Result<Vec<u8>, StageError> {
@@ -475,6 +507,8 @@ mod tests {
             aspect: None,
             background: None,
             background_dark: None,
+            uninstall_background: UninstallBackground::Same,
+            uninstall: false,
             arrow: ArrowSource::Builtin,
             scale: 1.0,
             fit: (600, 420),
@@ -525,7 +559,7 @@ mod tests {
 
     /// 以 `scale` 直接用 `Shooter` 繪製 `req` 的畫面。
     fn actual(req: &StageReq) -> (Screen, Shot) {
-        let screen = Painter::new().screen(req).unwrap();
+        let (screen, _) = Painter::new().screen(req).unwrap();
         let shot = Shooter::new(req.lang, req.scale)
             .unwrap()
             .render(&screen, &Scene::Initial, req.dark)
@@ -615,6 +649,147 @@ mod tests {
             let got = corner(&painter.paint(&req).unwrap().shot);
             assert!(close(got, want), "{dark} {got:?}");
         }
+    }
+
+    const GREEN: [u8; 4] = [20, 200, 20, 255];
+
+    #[test]
+    fn 解除安裝畫面依照設定使用背景圖和比例() {
+        let t = TempDir::new();
+        let mut painter = Painter::new();
+        let mut req = request();
+        req.uninstall = true;
+        req.aspect = Some(Aspect::Wide);
+        // 範圍大於每一種比例的實際大小，預覽圖不縮放
+        req.fit = (2000, 2000);
+        let light = t.png("light.png", 600, 420, RED);
+        let dark = t.png("dark.png", 600, 420, BLUE);
+        let other = t.png("other.png", 600, 420, GREEN);
+        let image = UninstallBackground::Image(other);
+        // 沒有背景圖、與安裝畫面相同、另外選擇圖片、不使用背景圖。顏色是 `None` 時，
+        // 預覽要和沒有任何圖片的畫面相同。
+        let cases = [
+            (false, image.clone(), Aspect::Standard, [None, None]),
+            (
+                true,
+                UninstallBackground::Same,
+                Aspect::Wide,
+                [Some(RED), Some(BLUE)],
+            ),
+            (true, image, Aspect::Wide, [Some(GREEN), Some(GREEN)]),
+            (
+                true,
+                UninstallBackground::Plain,
+                Aspect::Standard,
+                [None, None],
+            ),
+        ];
+        for (with_background, setting, aspect, colors) in cases {
+            req.background = with_background.then(|| light.clone());
+            req.background_dark = with_background.then(|| dark.clone());
+            req.uninstall_background = setting.clone();
+            for (is_dark, color) in [false, true].into_iter().zip(colors) {
+                req.dark = is_dark;
+                let what = format!("{with_background} {setting:?} 深色 {is_dark}");
+                let (screen, install) = painter.screen(&req).unwrap();
+                assert_eq!(
+                    (screen.mode, screen.aspect),
+                    (Mode::Uninstall, aspect),
+                    "{what}"
+                );
+                let shot = painter.paint(&req).unwrap().shot;
+                assert_eq!((shot.width, shot.height), aspect.size(), "{what}");
+                match color {
+                    Some(color) => {
+                        assert!(close(corner(&shot), color), "{what} {:?}", corner(&shot));
+                    }
+                    None => {
+                        let mut bare = req.clone();
+                        bare.background = None;
+                        bare.background_dark = None;
+                        assert_eq!(shot, painter.paint(&bare).unwrap().shot, "{what}");
+                    }
+                }
+                let want = if with_background {
+                    Aspect::Wide
+                } else {
+                    Aspect::Standard
+                };
+                assert_eq!(install, want, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn 解除安裝畫面不使用背景圖時回報的仍是安裝畫面的比例() {
+        let t = TempDir::new();
+        let mut req = request();
+        req.background = Some(t.png("a.png", 600, 420, RED));
+        req.aspect = Some(Aspect::Portrait);
+        req.uninstall_background = UninstallBackground::Plain;
+        req.uninstall = true;
+        let done = Painter::new().paint(&req).unwrap();
+        assert_eq!(done.aspect, Aspect::Portrait);
+        assert_eq!(
+            (done.shot.width, done.shot.height),
+            preview_size(Aspect::Standard, req.fit)
+        );
+    }
+
+    #[test]
+    fn 解除安裝畫面只在整台電腦範圍填入範圍() {
+        let mut req = request();
+        req.uninstall = true;
+        for machine in [false, true] {
+            req.machine = machine;
+            let (screen, _) = Painter::new().screen(&req).unwrap();
+            assert_eq!(
+                screen
+                    .scope
+                    .map(|s| (s.machine, s.enabled, s.other.is_some())),
+                machine.then_some((true, false, false))
+            );
+        }
+    }
+
+    #[test]
+    fn 解除安裝畫面的圖片損壞時安裝畫面的預覽也傳回錯誤() {
+        let t = TempDir::new();
+        let mut req = request();
+        req.background = Some(t.png("light.png", 600, 420, RED));
+        req.uninstall_background = UninstallBackground::Image(t.broken("other.png"));
+        assert_bad_picture(Painter::new().paint(&req), false);
+    }
+
+    #[test]
+    fn 沒有背景圖時不讀取解除安裝畫面的圖片() {
+        let t = TempDir::new();
+        let mut painter = Painter::new();
+        let mut req = request();
+        req.uninstall_background = UninstallBackground::Image(t.broken("other.png"));
+        for uninstall in [false, true] {
+            req.uninstall = uninstall;
+            painter.paint(&req).unwrap();
+        }
+        assert_eq!(painter.pictures.runs, 0);
+    }
+
+    #[test]
+    fn 切換預覽的畫面時不重新處理圖片() {
+        let t = TempDir::new();
+        let mut painter = Painter::new();
+        let mut req = request();
+        req.background = Some(t.png("light.png", 600, 420, RED));
+        req.background_dark = Some(t.png("dark.png", 600, 420, BLUE));
+        req.uninstall_background = UninstallBackground::Image(t.png("other.png", 600, 420, GREEN));
+        req.arrow = ArrowSource::Png(t.png("arrow.png", 40, 40, RED));
+        painter.paint(&req).unwrap();
+        assert_eq!(painter.pictures.runs, 4);
+        for uninstall in [true, false, true] {
+            req.uninstall = uninstall;
+            painter.paint(&req).unwrap();
+        }
+        assert_eq!(painter.pictures.runs, 4);
     }
 
     #[test]

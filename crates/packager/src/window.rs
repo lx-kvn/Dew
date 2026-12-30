@@ -34,7 +34,7 @@ use crate::dialog;
 use crate::make;
 use crate::settings::{LangChoice, Store};
 use crate::stage::{Stage, StageDone, StageError};
-use crate::stage_page::{self, Choice, MenuAction};
+use crate::stage_page::{self, MenuAction};
 use crate::texts;
 use crate::update::{self, CheckError, Checked};
 use crate::update_panel::{self, Start};
@@ -1543,8 +1543,13 @@ fn do_action(hwnd: HWND, hit: Hit) {
         }
         Hit::StageEdit => turn_stage_page(hwnd, true, false),
         Hit::StageDone => turn_stage_page(hwnd, false, false),
-        Hit::StageBackground | Hit::StageDark | Hit::StageAspect | Hit::StageArrow => {
-            pick_stage(hwnd, hit, lang)
+        Hit::StageBackground
+        | Hit::StageDark
+        | Hit::StageUninstall
+        | Hit::StageAspect
+        | Hit::StageArrow => pick_stage(hwnd, hit, lang),
+        Hit::StageInstallView | Hit::StageUninstallView => {
+            with_app(|a| a.stage.uninstall_view = hit == Hit::StageUninstallView);
         }
         Hit::StageLightView | Hit::StageDarkView => {
             with_app(|a| a.stage.dark_view = hit == Hit::StageDarkView);
@@ -1573,7 +1578,7 @@ fn turn_stage_page(hwnd: HWND, open: bool, by_keyboard: bool) {
     invalidate(hwnd);
 }
 
-/// 子頁的四個下拉選單。選單和對話方塊開著時會處理訊息，所以呼叫時不能借著狀態，
+/// 子頁的五個下拉選單。選單和對話方塊開著時會處理訊息，所以呼叫時不能借著狀態，
 /// 關閉之後要重新確認仍然在子頁。
 fn pick_stage(hwnd: HWND, hit: Hit, lang: Lang) {
     let Some(Some((menu, anchor, dpi))) = with_app(|a| {
@@ -1722,6 +1727,7 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
                     | Hit::Language
                     | Hit::StageBackground
                     | Hit::StageDark
+                    | Hit::StageUninstall
                     | Hit::StageAspect
                     | Hit::StageArrow),
                 ) if alt && key == VK_DOWN && !in_edit => {
@@ -2049,10 +2055,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         WM_DROPFILES => {
             let first = first_dropped(HDROP(wp.0 as _));
-            // 子頁把拖進來的第一個項目當作背景圖。不能使用時由預覽的結果顯示錯誤
+            // 子頁把拖進來的第一個項目當作背景圖或解除安裝畫面的背景圖。不能使用時由預覽的
+            // 結果顯示錯誤
             if with_app(|a| a.page == Page::Stage).unwrap_or(false) {
                 if let Some(path) = first {
-                    with_app(|a| a.choose_stage(Choice::Background(Some(path)), true));
+                    with_app(|a| a.drop_on_stage(path));
                     invalidate(hwnd);
                 }
             }

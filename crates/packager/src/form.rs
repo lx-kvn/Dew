@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use builder::{
-    ArrowSource, Aspect, BuildConfig, IconSource, IdError, NameError, Scan, default_folder_name,
-    normalize_readable_id, suggest_readable_id,
+    ArrowSource, Aspect, BuildConfig, IconSource, IdError, NameError, Scan, UninstallBackground,
+    default_folder_name, normalize_readable_id, suggest_readable_id,
 };
 use payload::{
     FileType, FileTypeError, InstallScope, MAX_FILE_TYPES, check_file_types, normalize_ext,
@@ -141,6 +141,8 @@ pub struct Form {
     background: Option<PathBuf>,
     /// 深色模式使用的背景圖。
     background_dark: Option<PathBuf>,
+    /// 解除安裝畫面的背景圖從哪裡來。
+    uninstall_background: UninstallBackground,
     /// 圖示之間的箭頭從哪裡來。
     arrow: ArrowSource,
     /// 預設的安裝範圍（ADR-0015）。
@@ -164,6 +166,7 @@ pub struct StageSettings {
     pub aspect: Aspect,
     pub background: Option<PathBuf>,
     pub background_dark: Option<PathBuf>,
+    pub uninstall_background: UninstallBackground,
     pub arrow: ArrowSource,
 }
 
@@ -215,6 +218,8 @@ impl Form {
             aspect: config.map_or(Aspect::Standard, |c| c.aspect),
             background: config.and_then(|c| c.background.clone()),
             background_dark: config.and_then(|c| c.background_dark.clone()),
+            uninstall_background: config
+                .map_or_else(Default::default, |c| c.uninstall_background.clone()),
             arrow: config.map_or(ArrowSource::Builtin, |c| c.arrow.clone()),
             scope_default: config.map_or(InstallScope::User, |c| c.scope_default),
             scope_locked: config.is_some_and(|c| c.scope_locked),
@@ -241,11 +246,13 @@ impl Form {
             aspect: self.aspect,
             background: self.background.clone(),
             background_dark: self.background_dark.clone(),
+            uninstall_background: self.uninstall_background.clone(),
             arrow: self.arrow.clone(),
         }
     }
 
-    /// 寫入安裝畫面的設定。沒有背景圖時不保留深色背景圖和比例，因為設定檔不接受這種組合。
+    /// 寫入安裝畫面的設定。沒有背景圖時不保留深色背景圖、解除安裝畫面的設定和比例，因為
+    /// 設定檔不接受這種組合。
     pub fn set_stage(&mut self, s: StageSettings) {
         let has_background = s.background.is_some();
         self.aspect = if has_background {
@@ -254,6 +261,11 @@ impl Form {
             Aspect::Standard
         };
         self.background_dark = s.background_dark.filter(|_| has_background);
+        self.uninstall_background = if has_background {
+            s.uninstall_background
+        } else {
+            UninstallBackground::Same
+        };
         self.background = s.background;
         self.arrow = s.arrow;
     }
@@ -459,7 +471,7 @@ impl Form {
             aspect: self.aspect,
             background: self.background.clone(),
             background_dark: self.background_dark.clone(),
-            uninstall_background: Default::default(),
+            uninstall_background: self.uninstall_background.clone(),
             arrow: self.arrow.clone(),
             scope_default: self.scope_default,
             scope_locked: self.scope_locked,
@@ -564,6 +576,36 @@ mod tests {
             assert_eq!(saved.background_dark, cfg.background_dark);
             assert_eq!(saved.arrow, cfg.arrow);
         }
+    }
+
+    #[test]
+    fn 解除安裝畫面的三種設定從設定檔讀出再寫回時不改變() {
+        for want in [
+            UninstallBackground::Same,
+            UninstallBackground::Plain,
+            UninstallBackground::Image(PathBuf::from("uninstall.jpg")),
+        ] {
+            let mut cfg = config("com.lai.haze");
+            cfg.background = Some(PathBuf::from("bg.jpg"));
+            cfg.uninstall_background = want.clone();
+            let mut form = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+            form.version = "1.0".into();
+            assert_eq!(form.stage().uninstall_background, want);
+            let (saved, _) = form.build_config().expect("欄位都合格");
+            assert_eq!(saved.uninstall_background, want);
+        }
+    }
+
+    #[test]
+    fn 移除背景圖時解除安裝畫面恢復為與安裝畫面相同() {
+        let mut cfg = config("com.lai.haze");
+        cfg.background = Some(PathBuf::from("bg.jpg"));
+        cfg.uninstall_background = UninstallBackground::Plain;
+        let mut form = Form::new(&scan(&["Haze.exe"]), Some(&cfg));
+        let mut settings = form.stage();
+        settings.background = None;
+        form.set_stage(settings);
+        assert_eq!(form.stage().uninstall_background, UninstallBackground::Same);
     }
 
     fn config(id: &str) -> BuildConfig {

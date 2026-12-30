@@ -667,11 +667,29 @@ ui::texts! {
         en: "Arrow",
         ja: "矢印",
     }
-    STAGE_PREVIEW {
-        tw: "預覽",
-        cn: "预览",
-        en: "Preview",
-        ja: "プレビュー",
+    STAGE_UNINSTALL {
+        tw: "解除安裝畫面的背景圖",
+        cn: "卸载界面的背景图",
+        en: "Uninstaller background",
+        ja: "アンインストールの背景画像",
+    }
+    STAGE_UNINSTALL_SAME {
+        tw: "與安裝畫面相同",
+        cn: "与安装界面相同",
+        en: "Same as installer",
+        ja: "インストールと同じ",
+    }
+    STAGE_VIEW_INSTALL {
+        tw: "安裝",
+        cn: "安装",
+        en: "Installer",
+        ja: "インストール",
+    }
+    STAGE_VIEW_UNINSTALL {
+        tw: "解除安裝",
+        cn: "卸载",
+        en: "Uninstaller",
+        ja: "アンインストール",
     }
     STAGE_LIGHT {
         tw: "淺色",
