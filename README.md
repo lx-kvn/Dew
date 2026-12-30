@@ -33,6 +33,7 @@ Dew packages a Windows app into a single setup file. To install the app, people 
 
 - Drag to install, drag to the Recycle Bin to uninstall. Both also work from the keyboard.
 - By default, the app is installed for the current user only, so no administrator permission is needed.
+- The first time people install your app, they can choose a different folder.
 - If an installation fails or is canceled, the changes made so far are rolled back.
 - Updating replaces only the files that changed. Files that the person edited are kept.
 - If the app is running during an update or uninstall, Dew offers to close it.

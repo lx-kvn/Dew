@@ -318,6 +318,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [193](m8/193-fixed-bar.md) | 下方的資訊區使用固定的高度 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
 | [194](m8/194-choose-location.md) | 在安裝畫面更換安裝位置 | 是 | Sonnet | Opus，畫面由使用者確認 | 完成 |
 | [195](m8/195-suggested-location-height.md) | 建議其他安裝位置的頁面使用一般的高度 | 否 | DeepSeek | Opus，畫面由使用者確認 | 完成 |
+| [196](m8/196-background-payload.md) | 安裝檔可以包含背景、比例和箭頭 | 否 | DeepSeek | Opus | 進行中 |
 
 ## 全部單子共用的規定
 
