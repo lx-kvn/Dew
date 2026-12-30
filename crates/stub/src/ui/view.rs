@@ -1051,8 +1051,28 @@ impl App {
         } else {
             (&self.fonts.msg, BOX_W)
         };
+        let buttons = if suggested.is_some() {
+            vec![
+                btn(self.tr(texts::CANCEL), Act::Back, false),
+                btn(self.tr(texts::USE_SUGGESTED), Act::UseSuggested, true),
+            ]
+        } else {
+            vec![
+                btn(self.tr(texts::CANCEL), Act::Back, false),
+                btn(self.tr(texts::CHOOSE_OTHER), Act::PickAgain, true),
+            ]
+        };
+        let title = if suggested.is_some() {
+            match reason {
+                LocationReason::DriveRoot => self.tr(texts::TITLE_LOC_ROOT),
+                LocationReason::Shared => self.tr(texts::TITLE_LOC_SHARED),
+                _ => self.tr(texts::TITLE_BAD_LOCATION),
+            }
+        } else {
+            self.tr(texts::TITLE_BAD_LOCATION)
+        }
+        .to_string();
         let why = match reason {
-            LocationReason::DriveRoot if suggested.is_some() => self.tr(texts::LOC_ROOT).into(),
             LocationReason::DriveRoot => self.tr(texts::LOC_NO_ROOT).into(),
             LocationReason::Drive => self.tr(texts::LOC_DRIVE).into(),
             LocationReason::FileSystem => self.tr(texts::LOC_FILESYSTEM).into(),
@@ -1067,26 +1087,37 @@ impl App {
             LocationReason::Shared => self.tr(texts::LOC_SHARED).into(),
             LocationReason::Other => self.tr(texts::LOC_OTHER).into(),
         };
-        let mut paragraphs: Vec<String> = vec![why];
+        let mut paragraphs: Vec<String> = Vec::new();
+        let suggested_only = matches!(reason, LocationReason::DriveRoot | LocationReason::Shared);
+        if suggested.is_none() || !suggested_only {
+            paragraphs.push(why);
+        }
         if let Some(path) = suggested {
             // 扣掉句子其他部分的寬度，剩下的給路徑
             let empty = self.trf(texts::LOC_SUGGEST, &[("path", "")]);
-            let rest = max - measure(&self.dw, &empty, font, 100_000.0).0 - 2.0;
+            let empty_w = measure(&self.dw, &empty, font, 100_000.0).0;
+            let rest = if staged {
+                let row: f32 = buttons
+                    .iter()
+                    .map(|b| self.button_width(&b.label))
+                    .sum::<f32>()
+                    + bar::BUTTON_GAP * buttons.len().saturating_sub(1) as f32;
+                let beside = self.layout.w - bar::PAD * 2.0 - bar::PATH_GAP - row;
+                let title_w = measure(&self.dw, &title, &self.fonts.bar_title, 100_000.0)
+                    .0
+                    .ceil();
+                let beside_rest = beside - empty_w - 2.0;
+                if title_w <= beside && beside_rest >= 100.0 {
+                    beside_rest
+                } else {
+                    max - empty_w - 2.0
+                }
+            } else {
+                max - empty_w - 2.0
+            };
             let shown = self.fit_path(path, font, rest);
             paragraphs.push(self.trf(texts::LOC_SUGGEST, &[("path", &shown)]));
         }
-        let buttons = if suggested.is_some() {
-            vec![
-                btn(self.tr(texts::CANCEL), Act::Back, false),
-                btn(self.tr(texts::USE_SUGGESTED), Act::UseSuggested, true),
-            ]
-        } else {
-            vec![
-                btn(self.tr(texts::CANCEL), Act::Back, false),
-                btn(self.tr(texts::CHOOSE_OTHER), Act::PickAgain, true),
-            ]
-        };
-        let title = self.tr(texts::TITLE_BAD_LOCATION).to_string();
         let mut info = self.info(Glyph::Info, title, paragraphs.join("\n"), vec![], buttons);
         // 原因和建議各自成段，各段分別在標點後面換行
         info.msg_draw = paragraphs
@@ -9204,7 +9235,16 @@ mod background_tests {
                             panic!("結果頁");
                         };
                         assert!(i.glyph == Glyph::Info);
-                        assert_eq!(i.title, a.tr(texts::TITLE_BAD_LOCATION));
+                        let expected_title = if suggested.is_some() {
+                            match reason {
+                                LocationReason::DriveRoot => texts::TITLE_LOC_ROOT,
+                                LocationReason::Shared => texts::TITLE_LOC_SHARED,
+                                _ => texts::TITLE_BAD_LOCATION,
+                            }
+                        } else {
+                            texts::TITLE_BAD_LOCATION
+                        };
+                        assert_eq!(i.title, a.tr(expected_title), "{context}");
                         if backdrop.is_some() {
                             a.prev = None;
                             a.fade.settle();
@@ -9219,6 +9259,48 @@ mod background_tests {
                             }
                         }
                         assert_eq!(a.s.install_path, DEFAULT_PATH);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 建議位置的頁面高度和其他頁面相同() {
+        const SHORT_SUGGEST: &str = "D:\\Program Files\\Haze";
+        for lang in [Lang::ZhTw, Lang::ZhCn] {
+            for aspect in Aspect::ALL {
+                for reason in [LocationReason::DriveRoot, LocationReason::Shared] {
+                    for path in [SHORT_SUGGEST, LONG_PATH] {
+                        let context = format!("{lang:?} {aspect:?} {reason:?} {path}");
+                        let mut a = make(fresh(lang, aspect, true), Some(0.8));
+                        a.location_result(refused(reason.clone(), Some(path)));
+                        a.prev = None;
+                        a.fade.settle();
+                        a.settle_bar();
+                        check_info(&a, &context);
+                        let Page::Info(i) = &a.page else {
+                            panic!("{context}：應該是結果頁");
+                        };
+                        assert_eq!(a.info_bar(i).height, 60.0, "{context}");
+                        if path == SHORT_SUGGEST {
+                            assert!(i.msg.contains(SHORT_SUGGEST), "{context}：{}", i.msg);
+                        }
+                    }
+                }
+            }
+        }
+        for lang in [Lang::En, Lang::Ja] {
+            for aspect in Aspect::ALL {
+                for reason in [LocationReason::DriveRoot, LocationReason::Shared] {
+                    for path in [SHORT_SUGGEST, LONG_PATH] {
+                        let context = format!("{lang:?} {aspect:?} {reason:?} {path}");
+                        let mut a = make(fresh(lang, aspect, true), Some(0.8));
+                        a.location_result(refused(reason.clone(), Some(path)));
+                        a.prev = None;
+                        a.fade.settle();
+                        a.settle_bar();
+                        check_info(&a, &context);
                     }
                 }
             }

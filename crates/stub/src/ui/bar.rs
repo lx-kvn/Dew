@@ -18,7 +18,7 @@ pub const LINE: f32 = 18.0;
 /// 降版警告的三角形和後面的間距。
 pub const NOTE_ICON: f32 = 20.0;
 /// 路徑和勾選框之間最少的間距。
-const PATH_GAP: f32 = 16.0;
+pub const PATH_GAP: f32 = 16.0;
 /// 路徑文字和「變更…」之間的間距。
 pub const CHANGE_GAP: f32 = 10.0;
 /// 和勾選框放在同一列時，放不下的路徑至少要有這麼寬。
