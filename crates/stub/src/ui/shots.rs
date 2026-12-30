@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use windows::Win32::Foundation::{E_FAIL, GENERIC_WRITE};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, GENERIC_WRITE};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -59,6 +59,14 @@ pub enum Scene {
     Recycle(Outcome, Option<Option<Recycled>>),
 }
 
+/// 畫好的一格。像素是預乘透明度的 BGRA，每一列的長度是 `width * 4`，沒有補齊的位元組。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shot {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
 /// 畫截圖用的工具組。建好之後可以拍很多張。
 pub struct Shooter {
     d2d: ID2D1Factory,
@@ -95,6 +103,9 @@ impl Shooter {
             (width as f32 * self.scale) as u32,
             (height as f32 * self.scale) as u32,
         );
+        if pw == 0 || ph == 0 {
+            return Err(E_INVALIDARG.into());
+        }
         // SAFETY: 一般 COM 呼叫
         unsafe {
             let bmp = self.wic.CreateBitmap(
@@ -116,8 +127,36 @@ impl Shooter {
         }
     }
 
+    /// 改變放大倍率。
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = scale;
+    }
+
     /// 畫一格存成 `path`（PNG）。`dark` 是系統的深淺色。
     pub fn shoot(&self, screen: &Screen, scene: &Scene, dark: bool, path: &Path) -> Result<()> {
+        let bmp = self.paint(screen, scene, dark)?;
+        save_png(&self.wic, &bmp, path)
+    }
+
+    /// 畫一格並傳回像素。`dark` 是系統的深淺色。
+    pub fn render(&self, screen: &Screen, scene: &Scene, dark: bool) -> Result<Shot> {
+        let bmp = self.paint(screen, scene, dark)?;
+        let (mut width, mut height) = (0u32, 0u32);
+        // SAFETY: width 和 height 是本函式的輸出變數
+        unsafe { bmp.GetSize(&mut width, &mut height)? };
+        let stride = width * 4;
+        let mut pixels = vec![0u8; stride as usize * height as usize];
+        // SAFETY: pixels 的長度是 stride × height，WIC 由切片取得同一個長度
+        unsafe { bmp.CopyPixels(std::ptr::null(), stride, &mut pixels)? };
+        Ok(Shot {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    /// 把一格畫到新的點陣圖上。
+    fn paint(&self, screen: &Screen, scene: &Scene, dark: bool) -> Result<IWICBitmap> {
         let mut app = App::new(
             96.0 * self.scale,
             self.dw.clone(),
@@ -187,7 +226,7 @@ impl Shooter {
             app.draw(&g);
             g.rt.EndDraw(None, None)?;
         }
-        save_png(&self.wic, &bmp, path)
+        Ok(bmp)
     }
 }
 
@@ -207,4 +246,122 @@ fn save_png(wic: &IWICImagingFactory, bmp: &IWICBitmap, path: &Path) -> Result<(
         enc.Commit()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use windows::Win32::Foundation::GENERIC_READ;
+
+    use super::*;
+    use crate::ui::{AppIcon, Arrow, Aspect, InstallKind, Mode};
+
+    /// 測試自己的暫存資料夾，結束時刪掉。
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("DewShotsTest-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn screen() -> Screen {
+        Screen {
+            mode: Mode::Install,
+            lang: Lang::ZhTw,
+            name: "Haze".into(),
+            version: "0.2.0".into(),
+            install_path: "C:\\Users\\x\\AppData\\Local\\Programs\\Haze".into(),
+            icon: AppIcon::Stock,
+            already_installed: false,
+            kind: InstallKind::Fresh,
+            new_version: "0.2.0".into(),
+            conflict: None,
+            scope: None,
+            blocked: None,
+            elevated: false,
+            aspect: Aspect::Standard,
+            background: None,
+            arrow: Arrow::Builtin,
+        }
+    }
+
+    /// 把 PNG 解碼成預乘透明度的 BGRA。
+    fn decode(wic: &IWICImagingFactory, path: &Path) -> Shot {
+        // SAFETY: 一般 COM 呼叫。pixels 的長度是 width × 4 × height
+        unsafe {
+            let dec = wic
+                .CreateDecoderFromFilename(
+                    &HSTRING::from(path.as_os_str()),
+                    None,
+                    GENERIC_READ,
+                    WICDecodeMetadataCacheOnLoad,
+                )
+                .unwrap();
+            let frame = dec.GetFrame(0).unwrap();
+            let conv = wic.CreateFormatConverter().unwrap();
+            conv.Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeMedianCut,
+            )
+            .unwrap();
+            let (mut width, mut height) = (0u32, 0u32);
+            conv.GetSize(&mut width, &mut height).unwrap();
+            let mut pixels = vec![0u8; (width * height * 4) as usize];
+            conv.CopyPixels(std::ptr::null(), width * 4, &mut pixels)
+                .unwrap();
+            Shot {
+                width,
+                height,
+                pixels,
+            }
+        }
+    }
+
+    #[test]
+    fn render_的像素和_shoot_的檔案相同() {
+        let t = TempDir::new();
+        let shooter = Shooter::new(Lang::ZhTw, 1.5).unwrap();
+        let path = t.0.join("shot.png");
+        for dark in [false, true] {
+            shooter
+                .shoot(&screen(), &Scene::Initial, dark, &path)
+                .unwrap();
+            let shot = shooter.render(&screen(), &Scene::Initial, dark).unwrap();
+            let file = decode(&shooter.wic, &path);
+            assert_eq!((shot.width, shot.height), (900, 630));
+            assert_eq!((file.width, file.height), (shot.width, shot.height));
+            assert_eq!(file.pixels.len(), shot.pixels.len());
+            let worst = shot
+                .pixels
+                .iter()
+                .zip(&file.pixels)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max();
+            assert!(worst <= Some(1), "{worst:?}");
+        }
+    }
+
+    #[test]
+    fn 倍率太小時傳回錯誤() {
+        let mut shooter = Shooter::new(Lang::ZhTw, 1.0).unwrap();
+        shooter.set_scale(0.0001);
+        let error = shooter
+            .render(&screen(), &Scene::Initial, false)
+            .unwrap_err();
+        assert_eq!(error.code(), E_INVALIDARG);
+    }
 }

@@ -15,6 +15,7 @@ path = "src/main.rs"
 builder = { path = "../builder" }
 payload = { path = "../payload" }
 serde_json = "1"
+stub = { path = "../stub" }
 ui = { path = "../ui" }
 windows-numerics = "0.3"
 

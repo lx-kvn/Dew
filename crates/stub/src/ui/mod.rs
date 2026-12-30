@@ -17,7 +17,7 @@ mod window;
 
 pub use ::ui::i18n::Lang;
 pub use payload::Aspect;
-pub use shots::{Scene, Shooter};
+pub use shots::{Scene, Shooter, Shot};
 pub use window::{Notifier, RunOptions, run, run_with};
 
 use std::path::PathBuf;

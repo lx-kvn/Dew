@@ -10,6 +10,8 @@ mod dialog;
 mod form;
 mod make;
 mod settings;
+#[cfg_attr(not(test), expect(dead_code, reason = "由任務單 199 使用"))]
+mod stage;
 mod texts;
 mod update;
 mod update_panel;
