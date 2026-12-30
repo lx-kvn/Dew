@@ -4,10 +4,14 @@
 
 use std::collections::HashSet;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::PayloadError;
+use crate::background::{
+    Aspect, MAX_ARROW_LEN, MAX_ARROW_SIDE, MAX_BACKGROUND_LEN, MAX_BACKGROUND_SIDE,
+};
 use crate::file_type::{FileType, check_file_types};
+use crate::image::{ImageFormat, image_info};
 
 /// 單一路徑元件的長度上限（UTF-16 字元數，跟 Windows 一樣算法）。
 pub const MAX_COMPONENT_LEN: usize = 255;
@@ -60,6 +64,29 @@ pub struct Manifest {
     /// （2026-12-13，任務單 018）。舊的安裝檔沒有這個欄位，照樣讀得懂。
     #[serde(default, skip_serializing_if = "Option::is_none", with = "icon_b64")]
     pub icon_png: Option<Vec<u8>>,
+    /// 安裝畫面的視窗比例。省略時是 10:7（ADR-0023）。
+    #[serde(default, skip_serializing_if = "is_standard_aspect")]
+    pub aspect: Aspect,
+    /// 安裝畫面的背景圖，PNG 或 JPEG 檔的內容。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "background_b64"
+    )]
+    pub background: Option<Vec<u8>>,
+    /// 深色模式使用的背景圖。省略時兩種模式共用 `background`。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "background_dark_b64"
+    )]
+    pub background_dark: Option<Vec<u8>>,
+    /// 自訂的箭頭，PNG 檔的內容。
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "arrow_b64")]
+    pub arrow_png: Option<Vec<u8>>,
+    /// 不顯示箭頭。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub arrow_hidden: bool,
     /// 預設的安裝範圍。省略時是目前使用者，舊的安裝檔沒有這個欄位（ADR-0015）。
     #[serde(default, skip_serializing_if = "is_user")]
     pub scope_default: InstallScope,
@@ -76,29 +103,91 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+fn is_standard_aspect(a: &Aspect) -> bool {
+    *a == Aspect::Standard
+}
+
+fn b64_serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(bytes) => s.serialize_str(&b64::encode(bytes)),
+        // 有 skip_serializing_if，不會走到這裡。
+        None => s.serialize_none(),
+    }
+}
+
+fn b64_deserialize<'de, D: Deserializer<'de>>(
+    d: D,
+    max: usize,
+    field: &str,
+) -> Result<Option<Vec<u8>>, D::Error> {
+    use serde::de::Error;
+
+    let s = String::deserialize(d)?;
+    if s.len() > max.div_ceil(3) * 4 {
+        return Err(D::Error::custom(format!("{field} 太大")));
+    }
+    b64::decode(&s)
+        .map(Some)
+        .ok_or_else(|| D::Error::custom(format!("{field} 不是合法的 base64")))
+}
+
 /// `icon_png` 的 base64。有寫就一定要是字串（`null` 也算壞資料），長度先擋再解，不白配記憶體。
 mod icon_b64 {
-    use serde::de::Error;
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::{Deserializer, Serializer};
 
-    use super::{MAX_ICON_LEN, b64};
+    use super::{MAX_ICON_LEN, b64_deserialize, b64_serialize};
 
     pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
-        match v {
-            Some(bytes) => s.serialize_str(&b64::encode(bytes)),
-            // 有 skip_serializing_if，不會走到這裡。
-            None => s.serialize_none(),
-        }
+        b64_serialize(v, s)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
-        let s = String::deserialize(d)?;
-        if s.len() > MAX_ICON_LEN.div_ceil(3) * 4 {
-            return Err(D::Error::custom("icon_png 太大"));
-        }
-        b64::decode(&s)
-            .map(Some)
-            .ok_or_else(|| D::Error::custom("icon_png 不是合法的 base64"))
+        b64_deserialize(d, MAX_ICON_LEN, "icon_png")
+    }
+}
+
+/// `background` 的 base64。規則跟圖示相同。
+mod background_b64 {
+    use serde::{Deserializer, Serializer};
+
+    use super::{MAX_BACKGROUND_LEN, b64_deserialize, b64_serialize};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        b64_serialize(v, s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        b64_deserialize(d, MAX_BACKGROUND_LEN, "background")
+    }
+}
+
+/// `background_dark` 的 base64。規則跟圖示相同。
+mod background_dark_b64 {
+    use serde::{Deserializer, Serializer};
+
+    use super::{MAX_BACKGROUND_LEN, b64_deserialize, b64_serialize};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        b64_serialize(v, s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        b64_deserialize(d, MAX_BACKGROUND_LEN, "background_dark")
+    }
+}
+
+/// `arrow_png` 的 base64。規則跟圖示相同。
+mod arrow_b64 {
+    use serde::{Deserializer, Serializer};
+
+    use super::{MAX_ARROW_LEN, b64_deserialize, b64_serialize};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        b64_serialize(v, s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        b64_deserialize(d, MAX_ARROW_LEN, "arrow_png")
     }
 }
 
@@ -285,8 +374,69 @@ impl Manifest {
                 return invalid("icon_png 不是 PNG");
             }
         }
+        if self.background_dark.is_some() && self.background.is_none() {
+            return invalid("background_dark 沒有 background");
+        }
+        if self.aspect != Aspect::Standard && self.background.is_none() {
+            return invalid("沒有 background 時 aspect 要是 10:7");
+        }
+        if self.arrow_png.is_some() && self.arrow_hidden {
+            return invalid("arrow_png 和 arrow_hidden 不能同時設定");
+        }
+        if let Some(background) = &self.background {
+            check_photo(
+                background,
+                "background",
+                MAX_BACKGROUND_LEN,
+                MAX_BACKGROUND_SIDE,
+            )?;
+        }
+        if let Some(background) = &self.background_dark {
+            check_photo(
+                background,
+                "background_dark",
+                MAX_BACKGROUND_LEN,
+                MAX_BACKGROUND_SIDE,
+            )?;
+        }
+        if let Some(arrow) = &self.arrow_png {
+            if arrow.len() > MAX_ARROW_LEN {
+                return invalid("arrow_png 太大（上限 256 KB）");
+            }
+            let Some((format, width, height)) = image_info(arrow) else {
+                return invalid("arrow_png 不是 PNG");
+            };
+            if format != ImageFormat::Png {
+                return invalid("arrow_png 不是 PNG");
+            }
+            if width > MAX_ARROW_SIDE || height > MAX_ARROW_SIDE {
+                return invalid("arrow_png 寬高不能超過 512");
+            }
+        }
         Ok(())
     }
+}
+
+fn check_photo(
+    bytes: &[u8],
+    field: &str,
+    max_len: usize,
+    max_side: u32,
+) -> Result<(), PayloadError> {
+    if bytes.len() > max_len {
+        return Err(PayloadError::ManifestInvalid(format!("{field} 太大")));
+    }
+    let Some((_, width, height)) = image_info(bytes) else {
+        return Err(PayloadError::ManifestInvalid(format!(
+            "{field} 不是 PNG 或 JPEG"
+        )));
+    };
+    if width > max_side || height > max_side {
+        return Err(PayloadError::ManifestInvalid(format!(
+            "{field} 寬高不能超過 {max_side}"
+        )));
+    }
+    Ok(())
 }
 
 fn bad_path(path: &str, reason: &'static str) -> PayloadError {

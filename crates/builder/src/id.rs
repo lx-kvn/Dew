@@ -169,6 +169,11 @@ mod tests {
                     crc32: 0,
                 }],
                 icon_png: None,
+                aspect: payload::Aspect::Standard,
+                background: None,
+                background_dark: None,
+                arrow_png: None,
+                arrow_hidden: false,
                 scope_default: payload::InstallScope::User,
                 scope_locked: false,
             };

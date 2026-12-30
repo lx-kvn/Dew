@@ -54,6 +54,11 @@ fn manifest_for(files: &[(&str, &[u8])]) -> Manifest {
             })
             .collect(),
         icon_png: None,
+        aspect: Aspect::Standard,
+        background: None,
+        background_dark: None,
+        arrow_png: None,
+        arrow_hidden: false,
         scope_default: InstallScope::User,
         scope_locked: false,
     }
@@ -1564,4 +1569,372 @@ fn 視窗比例以字串寫出和讀回() {
     }
     assert!(serde_json::from_str::<Aspect>("\"3:2\"").is_err());
     assert_eq!(Aspect::default(), Aspect::Standard);
+}
+
+// ---------- 背景、比例和箭頭（任務單 196） ----------
+
+/// 最小的假 PNG：簽名、IHDR 和補到指定長度的資料。
+fn png_with_size(width: u32, height: u32, len: usize) -> Vec<u8> {
+    let mut v = PNG_SIGNATURE.to_vec();
+    v.extend_from_slice(&13u32.to_be_bytes());
+    v.extend_from_slice(b"IHDR");
+    v.extend_from_slice(&width.to_be_bytes());
+    v.extend_from_slice(&height.to_be_bytes());
+    v.extend_from_slice(&[8, 6, 0, 0, 0]);
+    v.resize(len.max(v.len()), 0);
+    v
+}
+
+/// 最小的假 JPEG：SOI 和指定的 SOF 標記，3 個元件。
+fn jpeg_with_size(marker: u8, width: u16, height: u16) -> Vec<u8> {
+    let mut v = vec![0xFF, 0xD8, 0xFF, marker];
+    v.extend_from_slice(&17u16.to_be_bytes());
+    v.push(8);
+    v.extend_from_slice(&height.to_be_bytes());
+    v.extend_from_slice(&width.to_be_bytes());
+    v.extend_from_slice(&[3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+    v
+}
+
+#[test]
+fn 圖檔_讀出_png_和_jpeg_的格式和尺寸() {
+    assert_eq!(
+        image_info(&png_with_size(640, 480, 64)),
+        Some((ImageFormat::Png, 640, 480))
+    );
+    assert_eq!(
+        image_info(&jpeg_with_size(0xC0, 800, 600)),
+        Some((ImageFormat::Jpeg, 800, 600))
+    );
+    assert_eq!(
+        image_info(&jpeg_with_size(0xC2, 800, 600)),
+        Some((ImageFormat::Jpeg, 800, 600))
+    );
+    for marker in 0xC0..=0xCF {
+        let jpeg = jpeg_with_size(marker, 320, 240);
+        let got = image_info(&jpeg);
+        if matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            assert_eq!(got, None, "{marker:#x}");
+        } else {
+            assert_eq!(got, Some((ImageFormat::Jpeg, 320, 240)), "{marker:#x}");
+        }
+    }
+
+    // SOF 之前有 APP1 和多個 FF。
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x06, 1, 2, 3, 4];
+    jpeg.extend_from_slice(&[0xFF, 0xFF, 0xC0]);
+    jpeg.extend_from_slice(&[
+        0x00, 0x11, 8, 0, 100, 0, 200, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1,
+    ]);
+    assert_eq!(image_info(&jpeg), Some((ImageFormat::Jpeg, 200, 100)));
+
+    // 沒有長度的標記可以跳過。
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xD0, 0xFF, 0x01];
+    jpeg.extend_from_slice(&jpeg_with_size(0xC0, 123, 45)[2..]);
+    assert_eq!(image_info(&jpeg), Some((ImageFormat::Jpeg, 123, 45)));
+}
+
+#[test]
+fn 圖檔_不合格式或截斷時傳回_none() {
+    assert_eq!(image_info(&[]), None);
+    assert_eq!(image_info(b"GIF89a-not-an-image"), None);
+    assert_eq!(image_info(b"\xFF\xD8\xFF\xD9"), None);
+    assert_eq!(image_info(b"\xFF\xD8\xFF\xDA\x00\x02"), None);
+    assert_eq!(image_info(&[0xFF, 0xD8, 0xFF]), None);
+
+    assert_eq!(image_info(&png_with_size(0, 10, 64)), None);
+    assert_eq!(image_info(&png_with_size(10, 0, 64)), None);
+    assert_eq!(image_info(&png_with_size(0x8000_0000, 10, 64)), None);
+    assert_eq!(image_info(&png_with_size(10, 0x8000_0000, 64)), None);
+    assert_eq!(
+        image_info(&png_with_size(0x7fff_ffff, 1, 64)),
+        Some((ImageFormat::Png, 0x7fff_ffff, 1))
+    );
+    let mut bad_png = png_with_size(10, 10, 64);
+    bad_png[8..12].copy_from_slice(&12u32.to_be_bytes());
+    assert_eq!(image_info(&bad_png), None);
+
+    assert_eq!(image_info(&jpeg_with_size(0xC0, 0, 10)), None);
+    assert_eq!(image_info(&jpeg_with_size(0xC0, 10, 0)), None);
+
+    // 長度是 0 或 1 的區段。
+    for marker in [0xE0, 0xC0] {
+        for len in [0u16, 1] {
+            let jpeg = vec![0xFF, 0xD8, 0xFF, marker, 0, len as u8];
+            assert_eq!(image_info(&jpeg), None, "{marker:#x} {len}");
+        }
+    }
+
+    let png = png_with_size(10, 20, 64);
+    for len in 0..24 {
+        assert_eq!(image_info(&png[..len]), None, "PNG 截在 {len}");
+    }
+    for len in 0..png.len() {
+        let _ = image_info(&png[..len]);
+    }
+    let jpeg = jpeg_with_size(0xC0, 10, 20);
+    for len in 0..11 {
+        assert_eq!(image_info(&jpeg[..len]), None, "JPEG 截在 {len}");
+    }
+    for len in 0..jpeg.len() {
+        let _ = image_info(&jpeg[..len]);
+    }
+}
+
+#[test]
+fn 圖檔_隨機改位元組不會_panic() {
+    let sources = [png_with_size(640, 480, 64), jpeg_with_size(0xC2, 800, 600)];
+    let mut state = 0x1234_5678u32;
+    let mut next = || {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        state
+    };
+    for source in &sources {
+        for _ in 0..10_000 {
+            let mut data = source.clone();
+            for _ in 0..3 {
+                let pos = next() as usize % data.len();
+                data[pos] ^= (next() >> 16) as u8;
+            }
+            let _ = image_info(&data);
+        }
+    }
+}
+
+#[test]
+fn 背景欄位_預設不寫進_json_而且舊清單讀得懂() {
+    let m = manifest_for(&[("app.exe", b"")]);
+    assert_eq!(m.aspect, Aspect::Standard);
+    assert_eq!(m.background, None);
+    assert_eq!(m.background_dark, None);
+    assert_eq!(m.arrow_png, None);
+    assert!(!m.arrow_hidden);
+    let json = serde_json::to_string(&m).unwrap();
+    for key in [
+        "aspect",
+        "background",
+        "background_dark",
+        "arrow_png",
+        "arrow_hidden",
+    ] {
+        assert!(!json.contains(key), "{key}：{json}");
+    }
+    let parsed: Manifest = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, m);
+}
+
+#[test]
+fn 背景欄位_null_是錯誤() {
+    let base = serde_json::to_value(manifest_for(&[("app.exe", b"")])).unwrap();
+    for key in [
+        "aspect",
+        "background",
+        "background_dark",
+        "arrow_png",
+        "arrow_hidden",
+    ] {
+        let mut v = base.clone();
+        v[key] = serde_json::Value::Null;
+        let r = serde_json::from_value::<Manifest>(v);
+        assert!(r.is_err(), "{key} = null：{r:?}");
+    }
+}
+
+#[test]
+fn 背景欄位_太長的_base64_解碼前就拒絕() {
+    let base = serde_json::to_value(manifest_for(&[("app.exe", b"")])).unwrap();
+    let cases = [
+        ("background", MAX_BACKGROUND_LEN.div_ceil(3) * 4 + 4),
+        ("background_dark", MAX_BACKGROUND_LEN.div_ceil(3) * 4 + 4),
+        ("arrow_png", MAX_ARROW_LEN.div_ceil(3) * 4 + 4),
+    ];
+    for (field, len) in cases {
+        let mut v = base.clone();
+        v[field] = serde_json::json!("A".repeat(len));
+        let Err(e) = serde_json::from_value::<Manifest>(v) else {
+            panic!("{field} 應該失敗");
+        };
+        let msg = e.to_string();
+        assert!(msg.contains(field), "{field}：{msg}");
+        assert!(msg.contains("太大"), "{field}：{msg}");
+    }
+}
+
+#[test]
+fn 背景和箭頭_大小剛好上限可以_超過就拒絕() {
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.background = Some(png_with_size(100, 100, MAX_BACKGROUND_LEN));
+    m.validate().unwrap();
+    m.background = Some(png_with_size(100, 100, MAX_BACKGROUND_LEN + 1));
+    assert!(matches!(
+        m.validate(),
+        Err(PayloadError::ManifestInvalid(_))
+    ));
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.background = Some(png_with_size(100, 100, 64));
+    m.background_dark = Some(png_with_size(100, 100, MAX_BACKGROUND_LEN));
+    m.validate().unwrap();
+    m.background_dark = Some(png_with_size(100, 100, MAX_BACKGROUND_LEN + 1));
+    assert!(matches!(
+        m.validate(),
+        Err(PayloadError::ManifestInvalid(_))
+    ));
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.arrow_png = Some(png_with_size(100, 100, MAX_ARROW_LEN));
+    m.validate().unwrap();
+    m.arrow_png = Some(png_with_size(100, 100, MAX_ARROW_LEN + 1));
+    assert!(matches!(
+        m.validate(),
+        Err(PayloadError::ManifestInvalid(_))
+    ));
+}
+
+#[test]
+fn 背景和箭頭_寬高上限() {
+    for (width, height, ok) in [
+        (MAX_BACKGROUND_SIDE, MAX_BACKGROUND_SIDE, true),
+        (MAX_BACKGROUND_SIDE + 1, MAX_BACKGROUND_SIDE, false),
+        (MAX_BACKGROUND_SIDE, MAX_BACKGROUND_SIDE + 1, false),
+    ] {
+        let mut m = manifest_for(&[("app.exe", b"")]);
+        m.background = Some(png_with_size(width, height, 64));
+        let r = m.validate();
+        assert_eq!(r.is_ok(), ok, "背景 {width}x{height}：{r:?}");
+
+        let mut m = manifest_for(&[("app.exe", b"")]);
+        m.background = Some(png_with_size(10, 10, 64));
+        m.background_dark = Some(png_with_size(width, height, 64));
+        let r = m.validate();
+        assert_eq!(r.is_ok(), ok, "深色背景 {width}x{height}：{r:?}");
+    }
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.background = Some(jpeg_with_size(
+        0xC2,
+        MAX_BACKGROUND_SIDE as u16,
+        MAX_BACKGROUND_SIDE as u16,
+    ));
+    m.validate().unwrap();
+
+    for (width, height, ok) in [
+        (MAX_ARROW_SIDE, MAX_ARROW_SIDE, true),
+        (MAX_ARROW_SIDE + 1, MAX_ARROW_SIDE, false),
+        (MAX_ARROW_SIDE, MAX_ARROW_SIDE + 1, false),
+    ] {
+        let mut m = manifest_for(&[("app.exe", b"")]);
+        m.arrow_png = Some(png_with_size(width, height, 64));
+        let r = m.validate();
+        assert_eq!(r.is_ok(), ok, "箭頭 {width}x{height}：{r:?}");
+    }
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.arrow_png = Some(jpeg_with_size(0xC0, 100, 100));
+    assert!(matches!(
+        m.validate(),
+        Err(PayloadError::ManifestInvalid(_))
+    ));
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.background = Some(b"GIF89a".to_vec());
+    assert!(matches!(
+        m.validate(),
+        Err(PayloadError::ManifestInvalid(_))
+    ));
+}
+
+#[test]
+fn 背景欄位_矛盾或缺欄位是錯誤() {
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.background_dark = Some(png_with_size(10, 10, 64));
+    assert!(matches!(
+        m.validate(),
+        Err(PayloadError::ManifestInvalid(_))
+    ));
+
+    for aspect in Aspect::ALL {
+        let mut m = manifest_for(&[("app.exe", b"")]);
+        m.aspect = aspect;
+        let r = m.validate();
+        if aspect == Aspect::Standard {
+            assert!(r.is_ok(), "{aspect:?}：{r:?}");
+        } else {
+            assert!(
+                matches!(r, Err(PayloadError::ManifestInvalid(_))),
+                "{aspect:?}"
+            );
+        }
+    }
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.aspect = Aspect::Portrait;
+    m.background = Some(png_with_size(10, 10, 64));
+    m.validate().unwrap();
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.arrow_png = Some(png_with_size(10, 10, 64));
+    m.arrow_hidden = true;
+    assert!(matches!(
+        m.validate(),
+        Err(PayloadError::ManifestInvalid(_))
+    ));
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.arrow_hidden = true;
+    m.validate().unwrap();
+
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.arrow_png = Some(png_with_size(10, 10, 64));
+    m.validate().unwrap();
+}
+
+#[test]
+fn 比例背景和箭頭_寫得出也讀得回() {
+    let files = [("app.exe", b"MZ".as_slice())];
+    let background = png_with_size(800, 500, 128);
+    let dark = jpeg_with_size(0xC2, 400, 300);
+    let arrow = png_with_size(64, 64, 96);
+    for aspect in Aspect::ALL {
+        let mut m = manifest_for(&files);
+        m.aspect = aspect;
+        m.background = Some(background.clone());
+        m.background_dark = Some(dark.clone());
+        m.arrow_png = Some(arrow.clone());
+        for opts in [xz_fast(), plain()] {
+            let bytes = build_manifest(&m, &files, &opts);
+            let (got, _) = read_all(&bytes).unwrap().unwrap();
+            assert_eq!(got, m, "{aspect:?}");
+        }
+    }
+
+    let mut m = manifest_for(&files);
+    m.background = Some(background);
+    m.arrow_hidden = true;
+    let bytes = build_manifest(&m, &files, &plain());
+    let (got, _) = read_all(&bytes).unwrap().unwrap();
+    assert_eq!(got, m);
+
+    let mut v = serde_json::to_value(manifest_for(&files)).unwrap();
+    v["aspect"] = serde_json::json!("3:2");
+    assert!(serde_json::from_value::<Manifest>(v).is_err());
+}
+
+#[test]
+fn 兩張上限背景和_1mb_圖示的清單小於上限() {
+    let mut m = manifest_for(&[("app.exe", b"")]);
+    m.icon_png = Some(fake_png(MAX_ICON_LEN));
+    m.background = Some(png_with_size(
+        MAX_BACKGROUND_SIDE,
+        MAX_BACKGROUND_SIDE,
+        MAX_BACKGROUND_LEN,
+    ));
+    m.background_dark = Some(png_with_size(
+        MAX_BACKGROUND_SIDE,
+        MAX_BACKGROUND_SIDE,
+        MAX_BACKGROUND_LEN,
+    ));
+    m.validate().unwrap();
+    let len = serde_json::to_vec(&m).unwrap().len();
+    assert!(len < MAX_MANIFEST_LEN as usize, "{len}");
 }

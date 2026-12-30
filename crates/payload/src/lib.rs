@@ -7,19 +7,23 @@ mod background;
 mod error;
 mod file_type;
 mod format;
+mod image;
 mod manifest;
 mod pe;
 mod read;
 pub mod version;
 mod write;
 
-pub use background::Aspect;
+pub use background::{
+    Aspect, MAX_ARROW_LEN, MAX_ARROW_SIDE, MAX_BACKGROUND_LEN, MAX_BACKGROUND_SIDE,
+};
 pub use error::PayloadError;
 pub use file_type::{
     FileType, FileTypeError, MAX_EXT_LEN, MAX_FILE_TYPES, MAX_TYPE_NAME_LEN, check_file_types,
     normalize_ext,
 };
 pub use format::{Codec, HEADER_LEN, MAGIC, MAX_MANIFEST_LEN, VERSION};
+pub use image::{ImageFormat, image_info};
 pub use manifest::{
     FileEntry, InstallScope, MAX_COMPONENT_LEN, MAX_ICON_LEN, MAX_PATH_LEN, Manifest, NameError,
     PNG_SIGNATURE, check_folder_name, is_reserved_name, path_dir_is_safe,

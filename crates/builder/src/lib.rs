@@ -190,6 +190,11 @@ pub fn build(
         file_types: plan.file_types.clone(),
         files: entries,
         icon_png,
+        aspect: payload::Aspect::Standard,
+        background: None,
+        background_dark: None,
+        arrow_png: None,
+        arrow_hidden: false,
         scope_default: plan.scope_default,
         scope_locked: plan.scope_locked,
     };

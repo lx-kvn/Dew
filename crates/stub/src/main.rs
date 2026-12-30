@@ -98,9 +98,9 @@ use stub::secure;
 use stub::self_delete::{self, ARG_FROM, ARG_PARENT};
 use stub::silent::{self, args::Job, code::Code};
 use stub::ui::{
-    self, AppIcon, Arrow, Aspect, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Location,
-    LocationReason, Mode as UiMode, Notifier, Outcome as UiOutcome, ScopeOption, ScopeTarget,
-    Screen, Worker, texts,
+    self, AppIcon, Arrow, Aspect, Background, Blocked, Cause, ConflictPrompt, InstallKind, Lang,
+    Location, LocationReason, Mode as UiMode, Notifier, Outcome as UiOutcome, ScopeOption,
+    ScopeTarget, Screen, Worker, texts,
 };
 use stub::undo::{Outcome, Report};
 use stub::uninstall::recycle::{Bin, BinError, Capacity, Leftovers, Recycled};
@@ -859,9 +859,18 @@ fn screen_from_check(check: &Check, lang: Lang) -> Screen {
         scope: None,
         blocked: None,
         elevated: false,
-        aspect: Aspect::Standard,
-        background: None,
-        arrow: Arrow::Builtin,
+        aspect: m.aspect,
+        background: m.background.clone().map(|image| Background {
+            image,
+            dark: m.background_dark.clone(),
+        }),
+        arrow: if m.arrow_hidden {
+            Arrow::Hidden
+        } else if let Some(png) = &m.arrow_png {
+            Arrow::Image(png.clone())
+        } else {
+            Arrow::Builtin
+        },
     }
 }
 
@@ -4764,6 +4773,59 @@ mod tests {
         let s = screen_for(&scopes_of(&t, &exe), Lang::ZhTw);
         assert_eq!(s.blocked, Some(Blocked::InstalledInBoth));
         assert_eq!(s.scope, None);
+    }
+
+    #[test]
+    fn 畫面_背景比例和箭頭從清單填入() {
+        let t = TestEnv::new();
+        let exe = t.root.join("setup-appearance.exe");
+        let files: [(&str, &[u8]); 1] = [("app.exe", b"MZ-fake-main")];
+        let png = |width: u32, height: u32| {
+            let mut v = payload::PNG_SIGNATURE.to_vec();
+            v.extend_from_slice(&13u32.to_be_bytes());
+            v.extend_from_slice(b"IHDR");
+            v.extend_from_slice(&width.to_be_bytes());
+            v.extend_from_slice(&height.to_be_bytes());
+            v.extend_from_slice(&[8, 6, 0, 0, 0]);
+            v
+        };
+        let screen_for = |m: &payload::Manifest| {
+            write_installer(&exe, &fake_exe(), m, &[b"MZ-fake-main"], payload::Codec::Xz);
+            let check = install::check(&t.env, &exe).unwrap();
+            screen_from_check(&check, Lang::ZhTw)
+        };
+
+        let m = manifest_for(&files);
+        let s = screen_for(&m);
+        assert_eq!(s.aspect, Aspect::Standard);
+        assert!(s.background.is_none());
+        assert!(matches!(s.arrow, Arrow::Builtin));
+
+        let background = png(800, 500);
+        let dark = png(400, 300);
+        let arrow = png(64, 64);
+        let mut m = manifest_for(&files);
+        m.aspect = Aspect::Portrait;
+        m.background = Some(background.clone());
+        m.background_dark = Some(dark.clone());
+        m.arrow_png = Some(arrow.clone());
+        let s = screen_for(&m);
+        assert_eq!(s.aspect, Aspect::Portrait);
+        let bg = s.background.unwrap();
+        assert_eq!(bg.image, background);
+        assert_eq!(bg.dark, Some(dark));
+        match s.arrow {
+            Arrow::Image(data) => assert_eq!(data, arrow),
+            other => panic!("應該是自訂箭頭：{other:?}"),
+        }
+
+        let mut m = manifest_for(&files);
+        m.background = Some(background);
+        m.arrow_hidden = true;
+        let s = screen_for(&m);
+        assert_eq!(s.aspect, Aspect::Standard);
+        assert!(s.background.is_some());
+        assert!(matches!(s.arrow, Arrow::Hidden));
     }
 
     fn never_launch(_: &Path, _: &[OsString], _: Option<HWND>) -> io::Result<WorkerProcess> {
