@@ -631,6 +631,114 @@ ui::texts! {
         en: "Applications",
         ja: "アプリケーション",
     }
+    STAGE_TITLE {
+        tw: "安裝畫面",
+        cn: "安装界面",
+        en: "Installer",
+        ja: "インストール画面",
+    }
+    STAGE_CHANGE {
+        tw: "變更…",
+        cn: "更改…",
+        en: "Change…",
+        ja: "変更…",
+    }
+    STAGE_BACKGROUND {
+        tw: "背景圖",
+        cn: "背景图",
+        en: "Background",
+        ja: "背景画像",
+    }
+    STAGE_DARK {
+        tw: "深色模式的背景圖",
+        cn: "深色模式的背景图",
+        en: "Background in dark mode",
+        ja: "ダークモードの背景画像",
+    }
+    STAGE_ASPECT {
+        tw: "視窗比例",
+        cn: "窗口比例",
+        en: "Window aspect ratio",
+        ja: "ウィンドウの縦横比",
+    }
+    STAGE_ARROW {
+        tw: "箭頭",
+        cn: "箭头",
+        en: "Arrow",
+        ja: "矢印",
+    }
+    STAGE_PREVIEW {
+        tw: "預覽",
+        cn: "预览",
+        en: "Preview",
+        ja: "プレビュー",
+    }
+    STAGE_LIGHT {
+        tw: "淺色",
+        cn: "浅色",
+        en: "Light",
+        ja: "ライト",
+    }
+    STAGE_NIGHT {
+        tw: "深色",
+        cn: "深色",
+        en: "Dark",
+        ja: "ダーク",
+    }
+    STAGE_NONE {
+        tw: "無",
+        cn: "无",
+        en: "None",
+        ja: "なし",
+    }
+    STAGE_SAME {
+        tw: "與背景圖相同",
+        cn: "与背景图相同",
+        en: "Same as background",
+        ja: "背景画像と同じ",
+    }
+    STAGE_PICK {
+        tw: "選擇圖片…",
+        cn: "选择图片…",
+        en: "Choose Image…",
+        ja: "画像を選択…",
+    }
+    STAGE_ARROW_DEFAULT {
+        tw: "預設樣式",
+        cn: "默认样式",
+        en: "Default",
+        ja: "標準",
+    }
+    STAGE_ARROW_HIDDEN {
+        tw: "不顯示",
+        cn: "不显示",
+        en: "Hidden",
+        ja: "表示しない",
+    }
+    STAGE_DROP_HINT {
+        tw: "也可以將圖片拖到此視窗。",
+        cn: "也可以将图片拖到此窗口。",
+        en: "You can also drag an image to this window.",
+        ja: "画像をこのウィンドウにドラッグすることもできます。",
+    }
+    STAGE_DRAW_FAILED {
+        tw: "無法顯示預覽。",
+        cn: "无法显示预览。",
+        en: "The preview couldn’t be displayed.",
+        ja: "プレビューを表示できませんでした。",
+    }
+    DLG_PICTURE {
+        tw: "選擇圖片",
+        cn: "选择图片",
+        en: "Choose an Image",
+        ja: "画像の選択",
+    }
+    TYPE_PICTURE {
+        tw: "PNG 和 JPEG 圖片",
+        cn: "PNG 和 JPEG 图片",
+        en: "PNG and JPEG images",
+        ja: "PNG・JPEG 画像",
+    }
     FATAL_WINDOW {
         tw: "無法開啟視窗。",
         cn: "无法打开窗口。",

@@ -24,6 +24,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::form::Form;
 use crate::make::Built;
 use crate::settings::{LangChoice, Recent};
+use crate::stage_page::{self, StageState};
 use crate::texts;
 use crate::update::{CheckError, Checked, Control, Event, Failure, Outcome, Scope};
 use crate::update_panel::{self, Panel, State};
@@ -141,6 +142,22 @@ pub enum Hit {
     Again,
     /// 失敗頁的返回（回填資料頁）
     Back,
+    /// 填資料頁的「變更…」和安裝畫面的縮圖
+    StageEdit,
+    /// 子頁的「背景圖」
+    StageBackground,
+    /// 子頁的「深色模式的背景圖」
+    StageDark,
+    /// 子頁的「視窗比例」
+    StageAspect,
+    /// 子頁的「箭頭」
+    StageArrow,
+    /// 子頁預覽的「淺色」
+    StageLightView,
+    /// 子頁預覽的「深色」
+    StageDarkView,
+    /// 子頁的「完成」
+    StageDone,
 }
 
 impl Hit {
@@ -165,6 +182,8 @@ pub enum Page {
     Loading,
     /// 填資料
     Form,
+    /// 選擇安裝畫面的圖片
+    Stage,
     /// 製作中
     Working,
     /// 做好了
@@ -434,14 +453,14 @@ pub fn make_rect(dy: f32, lang: Lang) -> D2D_RECT_F {
 }
 
 /// 估一行字多寬（DIP）：中文字 13、半形 7。版面不用碰 DirectWrite，單元測試也能算。
-fn est_text_w(s: &str) -> f32 {
+pub(crate) fn est_text_w(s: &str) -> f32 {
     s.chars()
         .map(|c| if c.is_ascii() { 7.0 } else { 13.0 })
         .sum()
 }
 
 /// 一個按鈕要多寬：字加左右各 16，最少 `min`。
-fn text_button_width(label: &str, min: f32) -> f32 {
+pub(crate) fn text_button_width(label: &str, min: f32) -> f32 {
     (est_text_w(label) + 32.0).ceil().max(min)
 }
 
@@ -604,6 +623,16 @@ pub fn fail_layout(lines: usize, lang: Lang) -> FailLayout {
     }
 }
 
+/// 這一頁的視窗內容高度。
+pub fn page_height(page: Page, adv_open: bool) -> f32 {
+    match page {
+        Page::Form => form_height(adv_open),
+        // 子頁沒有「進階」，高度和收起時的填資料頁相同
+        Page::Stage => form_height(false),
+        _ => H,
+    }
+}
+
 /// 這一頁上所有可以點的東西。完成頁有沒有提醒會影響位置，填資料頁展開「進階」也會，所以要告訴它。
 fn layout_with(
     page: Page,
@@ -625,6 +654,7 @@ fn layout_with(
                 (Hit::MainExe, field_box(MAIN_Y)),
                 (Hit::Advanced, adv_toggle_rect(lang)),
             ];
+            v.extend(stage_page::entry_layout(lang));
             if adv_open {
                 v.push((Hit::PathExe, path_box()));
                 v.push((Hit::Desktop, desktop_row()));
@@ -636,6 +666,7 @@ fn layout_with(
             v.push((Hit::Make, make_rect(dy, lang)));
             v
         }
+        Page::Stage => stage_page::layout(lang, form_dy(false)),
         Page::Done => {
             let d = done_layout(note_lines, lang);
             vec![(Hit::Again, d.again), (Hit::Reveal, d.reveal)]
@@ -788,7 +819,7 @@ pub struct App {
     /// 滑鼠最後的位置。離開視窗之後沒有值
     mouse: Option<(f32, f32)>,
     /// 滑鼠停在哪個按鈕上、按下去的是哪個
-    hover: Option<Hit>,
+    pub(crate) hover: Option<Hit>,
     pressed: Option<Hit>,
     /// 已經叫系統在滑鼠離開時通知
     pub tracking: bool,
@@ -832,6 +863,8 @@ pub struct App {
     preview_gen: u64,
     /// 預覽內容換了就加一，畫圖的人看這個決定要不要重做圖
     pub preview_version: u64,
+    /// 安裝畫面的預覽和選圖子頁
+    pub stage: StageState,
     /// 製作中這一份的設定和版本（製作中頁的標題用）
     pub pending: Option<(BuildConfig, String)>,
     /// 進度條畫的位置（0～1），追著實際進度走
@@ -896,19 +929,19 @@ pub struct App {
     job_id: u64,
 }
 
-/// 畫一個下拉選單需要的東西。兩個下拉選單共用 [`App::draw_dropdown`]。
-struct DropdownDraw<'a> {
-    hit: Hit,
+/// 畫一個下拉選單需要的東西。所有下拉選單共用 [`App::draw_dropdown`]。
+pub(crate) struct DropdownDraw<'a> {
+    pub(crate) hit: Hit,
     /// 框的位置
-    bx: D2D_RECT_F,
+    pub(crate) bx: D2D_RECT_F,
     /// 框裡的字和字的顏色
-    text: &'a str,
-    text_color: D2D1_COLOR_F,
+    pub(crate) text: &'a str,
+    pub(crate) text_color: D2D1_COLOR_F,
     /// 框線的顏色和寬度
-    edge: D2D1_COLOR_F,
-    edge_width: f32,
+    pub(crate) edge: D2D1_COLOR_F,
+    pub(crate) edge_width: f32,
     /// 整個下拉選單的透明度
-    alpha: f32,
+    pub(crate) alpha: f32,
 }
 
 /// 畫一個開關需要的東西。五個開關共用 [`App::draw_switch`]。
@@ -967,6 +1000,7 @@ impl App {
             preview: Preview::Pending,
             preview_gen: 0,
             preview_version: 0,
+            stage: StageState::default(),
             pending: None,
             bar: Spring::new(0.0, 0.3, 1.0),
             bytes: (0, 0),
@@ -1011,7 +1045,11 @@ impl App {
     /// 這個按鈕現在能不能按。
     pub fn enabled(&self, hit: Hit) -> bool {
         match hit {
-            Hit::Make => self.form.as_ref().is_some_and(Form::can_make),
+            // 選擇的圖片還沒有確認可以使用時，表單仍然是舊的設定，所以不能製作
+            Hit::Make => {
+                self.form.as_ref().is_some_and(Form::can_make) && self.stage.pick.is_none()
+            }
+            Hit::StageDark | Hit::StageAspect => self.stage_has_background(),
             Hit::IconExe => self
                 .form
                 .as_ref()
@@ -1056,6 +1094,9 @@ impl App {
             }
             return v;
         }
+        if self.page == Page::Stage {
+            return stage_page::layout(self.lang, self.stage_dy());
+        }
         let (note, msg) = self.text_lines();
         let mut v = layout_with(self.page, note, msg, self.adv_open, self.lang);
         if self.page == Page::Form {
@@ -1088,6 +1129,16 @@ impl App {
             self.scroll_area_h() + SCROLL_FOOTER_H / 2.0 - BUTTON_CENTER
         } else {
             self.shown_h() - H
+        }
+    }
+
+    /// 子頁的「完成」要往下移多少。位置和填資料頁的「製作安裝檔」相同。
+    pub(crate) fn stage_dy(&self) -> f32 {
+        let full = form_height(false);
+        if self.view_h < full {
+            self.view_h - SCROLL_FOOTER_H / 2.0 - BUTTON_CENTER
+        } else {
+            full - H
         }
     }
 
@@ -1173,11 +1224,7 @@ impl App {
     /// 視窗內容區的高度改變了（實體像素）。和完整內容的高度只差在換算的進位時，
     /// 使用完整內容的高度，版面才不會偏移半個像素。
     pub fn set_client_height(&mut self, px: i32) {
-        let full = if self.page == Page::Form {
-            form_height(self.adv_open)
-        } else {
-            H
-        };
+        let full = page_height(self.page, self.adv_open);
         self.view_h = if (full * self.dpi / 96.0).round() as i32 == px {
             full
         } else {
@@ -1384,12 +1431,22 @@ impl App {
                 }
                 v.extend(btns(&[
                     Hit::Round,
+                    Hit::StageEdit,
                     Hit::Reset,
                     Hit::ChangeFolder,
                     Hit::Make,
                 ]));
                 v
             }
+            Page::Stage => btns(&[
+                Hit::StageBackground,
+                Hit::StageDark,
+                Hit::StageAspect,
+                Hit::StageArrow,
+                Hit::StageLightView,
+                Hit::StageDarkView,
+                Hit::StageDone,
+            ]),
             Page::Done => btns(&[Hit::Again, Hit::Reveal]),
             Page::Failed => btns(&[Hit::Back]),
             Page::Loading | Page::Working => Vec::new(),
@@ -1932,6 +1989,40 @@ impl App {
         }
     }
 
+    /// 開啟選圖子頁。只能從填資料頁進入。捲動的位置、「進階」和填寫的資料都保留。
+    pub fn open_stage(&mut self, by_keyboard: bool) {
+        if self.page != Page::Form || self.form.is_none() {
+            return;
+        }
+        self.leave_page();
+        self.page = Page::Stage;
+        self.focus_field = None;
+        self.stage.dark_view = self.dark;
+        self.stage.error = None;
+        self.kfocus = by_keyboard.then_some(Hit::StageBackground);
+    }
+
+    /// 回到填資料頁。剛才的選擇沒有套用時，表單的設定仍然可以使用，所以清除它的錯誤。
+    pub fn close_stage(&mut self, by_keyboard: bool) {
+        if self.page != Page::Stage {
+            return;
+        }
+        self.leave_page();
+        self.page = Page::Form;
+        self.focus_field = None;
+        self.stage.error = None;
+        self.kfocus = by_keyboard.then_some(Hit::StageEdit);
+    }
+
+    /// 圖示預覽的 PNG。還沒有算好時是 `None`，沒有圖示可以用時是 `Some(None)`。
+    pub(crate) fn icon_png(&self) -> Option<Option<&[u8]>> {
+        match &self.preview {
+            Preview::Pending => None,
+            Preview::Png(b) => Some(Some(b)),
+            Preview::NoIcon | Preview::Failed(_) => Some(None),
+        }
+    }
+
     /// 換頁時把滑鼠和鍵盤的暫時狀態清掉。
     fn leave_page(&mut self) {
         self.hover = None;
@@ -1988,6 +2079,7 @@ impl App {
                 let changeable = if form.scope_locked() { 0.0 } else { 1.0 };
                 self.knob_changeable = Spring::new(changeable, 0.25, 1.0);
                 self.form = Some(form);
+                self.stage.reset();
                 self.source = Some(scan);
                 self.config = config;
                 self.page = Page::Form;
@@ -2052,6 +2144,7 @@ impl App {
         self.source = None;
         self.config = None;
         self.form = None;
+        self.stage.reset();
         self.pending = None;
         self.finishing = None;
         self.built = None;
@@ -2159,7 +2252,7 @@ impl App {
         self.preview_version += 1;
     }
 
-    /// 填資料頁底下的紅字。依序是操作的錯誤、預覽的錯誤、主程式不存在。
+    /// 填資料頁底下的紅字。依序是操作的錯誤、圖示預覽的錯誤、安裝畫面的兩種錯誤、主程式不存在。
     /// 主程式不存在的訊息由目前的狀態算出，選擇新的主程式之後就會消失。
     /// 資料夾中沒有任何執行檔時無法重新選擇，所以不顯示。
     pub fn form_error(&self) -> Option<String> {
@@ -2167,6 +2260,9 @@ impl App {
             return Some(e.clone());
         }
         if let Preview::Failed(e) = &self.preview {
+            return Some(e.clone());
+        }
+        if let Some(e) = self.stage.error.as_ref().or(self.stage.broken.as_ref()) {
             return Some(e.clone());
         }
         let form = self.form.as_ref()?;
@@ -2544,13 +2640,14 @@ impl App {
             Page::Empty if self.settings_open => Some(Hit::Done),
             Page::Empty => Some(Hit::PickFolder),
             Page::Form => Some(Hit::Make),
+            Page::Stage => Some(Hit::StageDone),
             Page::Done => Some(Hit::Reveal),
             Page::Failed => Some(Hit::Back),
             Page::Loading | Page::Working => None,
         }
     }
 
-    fn theme(&self) -> Theme {
+    pub(crate) fn theme(&self) -> Theme {
         if self.dark { DARK } else { LIGHT }
     }
 
@@ -2798,6 +2895,7 @@ impl App {
                         self.draw_form(g, fonts, form, &button);
                     }
                 }
+                Page::Stage => stage_page::draw(self, g, fonts, &button),
                 Page::Working => {
                     let l = work_layout();
                     self.draw_icon(g, l.icon, &t);
@@ -3028,7 +3126,7 @@ impl App {
     }
 
     /// 畫一個下拉選單：底色、外框、鍵盤焦點框、字和箭頭。
-    fn draw_dropdown(&self, g: &Gfx, fonts: &Fonts, t: &Theme, d: &DropdownDraw) {
+    pub(crate) fn draw_dropdown(&self, g: &Gfx, fonts: &Fonts, t: &Theme, d: &DropdownDraw) {
         let rt = &g.rt;
         let brush = &g.brush;
         let color = |c: D2D1_COLOR_F| {
@@ -3174,6 +3272,7 @@ impl App {
         );
         button(Hit::IconPng, texts::PICK_ICON.get(lang), false);
         button(Hit::IconExe, texts::USE_EXE_ICON.get(lang), false);
+        stage_page::draw_entry(self, g, fonts);
 
         // 打字欄位：框自己畫，字由系統輸入框處理
         let id_error = form.id_error();
@@ -3565,7 +3664,12 @@ impl App {
         button(Hit::ChangeFolder, texts::CHANGE_FOLDER.get(lang), false);
         button(Hit::Make, texts::MAKE.get(lang), true);
 
-        if let Some(e) = self.form_error() {
+        if let Some(mut e) = self.form_error() {
+            // 圖片的錯誤訊息包含檔名，可能很長。紅字只有一行的高度，所以截短。
+            if [&self.stage.error, &self.stage.broken].contains(&&Some(e.clone())) {
+                let r = self.error_rect();
+                e = fonts.fit_line(&e, &fonts.error, r.right - r.left);
+            }
             draw_text(&e, &fonts.error, self.error_rect(), t.danger_text);
         }
 
@@ -3610,6 +3714,9 @@ pub struct Gfx {
     pub edit_images: [Option<ID2D1Bitmap>; EDITS],
     /// 兩端、轉角都圓的線（完成頁的勾、失敗頁的叉）
     pub round: ID2D1StrokeStyle,
+    /// 安裝畫面的預覽圖，跟著 `StageState::version` 重做
+    pub stage: Option<ID2D1Bitmap>,
+    pub stage_ver: Option<u64>,
     /// 圖示預覽，跟著 `App::preview_version` 重做；`icon_ver` 是做這張時的版本
     pub icon: Option<ID2D1Bitmap>,
     pub icon_ver: Option<u64>,
@@ -3725,6 +3832,16 @@ impl Fonts {
 }
 
 impl Fonts {
+    /// 這段字排成一行時的寬度。
+    pub fn width(&self, s: &str, f: &IDWriteTextFormat) -> f32 {
+        text::measure(&self.dw, s, f, 10_000.0).0
+    }
+
+    /// 可以換行的字型要排成一行時使用：太長就截斷，結尾加「…」。
+    pub fn fit_line(&self, s: &str, f: &IDWriteTextFormat, width: f32) -> String {
+        self.fit(s, f, width, 1)
+    }
+
     /// 這段字在寬 `width` 裡排得進一行嗎（`f` 要是可以換行的字型）。
     pub fn fits_one_line(&self, s: &str, f: &IDWriteTextFormat, width: f32) -> bool {
         let (_, line_h) = text::measure(&self.dw, "Ag字", f, width);
@@ -4345,6 +4462,7 @@ mod tests {
                 Stop::Btn(Hit::MainExe),
                 Stop::Btn(Hit::Advanced),
                 Stop::Btn(Hit::Round),
+                Stop::Btn(Hit::StageEdit),
                 Stop::Btn(Hit::Reset),
                 Stop::Btn(Hit::ChangeFolder),
             ]
@@ -4366,6 +4484,7 @@ mod tests {
                 Stop::Btn(Hit::ScopeMachine),
                 Stop::Btn(Hit::ScopeChangeable),
                 Stop::Btn(Hit::Round),
+                Stop::Btn(Hit::StageEdit),
                 Stop::Btn(Hit::Reset),
                 Stop::Btn(Hit::ChangeFolder),
             ]
@@ -5269,10 +5388,11 @@ mod tests {
         unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.unwrap()
     }
 
-    const PAGES: [Page; 6] = [
+    const PAGES: [Page; 7] = [
         Page::Empty,
         Page::Loading,
         Page::Form,
+        Page::Stage,
         Page::Working,
         Page::Done,
         Page::Failed,
@@ -5283,11 +5403,7 @@ mod tests {
         for lang in Lang::ALL {
             for page in PAGES {
                 for adv in [false, true] {
-                    let height = if page == Page::Form {
-                        form_height(adv)
-                    } else {
-                        H
-                    };
+                    let height = page_height(page, adv);
                     for (note, lines) in [(0, 1), (1, 2), (2, 3)] {
                         let hits = layout_with(page, note, lines, adv, lang);
                         for (i, (ha, a)) in hits.iter().enumerate() {
@@ -5329,6 +5445,7 @@ mod tests {
                         Hit::Again => LABEL_AGAIN,
                         Hit::Reveal => LABEL_REVEAL,
                         Hit::Back => LABEL_BACK,
+                        Hit::StageDone => texts::DONE,
                         _ => continue,
                     }
                     .get(lang);

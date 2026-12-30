@@ -94,6 +94,33 @@ pub fn pick_png(owner: HWND, lang: Lang) -> Option<PathBuf> {
     }
 }
 
+/// 讓使用者選安裝畫面使用的圖片。`png_only` 為假時也可以選 JPEG。取消或失敗回 `None`。
+/// 對話框開著時會處理訊息，所以呼叫時不能借著視窗的狀態。
+pub fn pick_picture(owner: HWND, lang: Lang, png_only: bool) -> Option<PathBuf> {
+    let title = HSTRING::from(texts::DLG_PICTURE.get(lang));
+    let (name, spec) = if png_only {
+        (texts::TYPE_PNG, w!("*.png"))
+    } else {
+        (texts::TYPE_PICTURE, w!("*.png;*.jpg;*.jpeg"))
+    };
+    let name = HSTRING::from(name.get(lang));
+    let filter = [COMDLG_FILTERSPEC {
+        pszName: PCWSTR(name.as_ptr()),
+        pszSpec: spec,
+    }];
+    // SAFETY: 一般 COM 呼叫；副檔名是靜態的，title 和檔案類型名稱活到對話方塊關閉之後
+    unsafe {
+        let d: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        d.SetOptions(d.GetOptions().ok()? | FOS_FORCEFILESYSTEM)
+            .ok()?;
+        d.SetFileTypes(&filter).ok()?;
+        d.SetTitle(&title).ok()?;
+        d.Show(Some(owner)).ok()?;
+        result_path(&d.GetResult().ok()?)
+    }
+}
+
 /// 讓使用者選安裝檔存在哪裡。預設檔名是 `name`，預設資料夾是 `dir`（不存在就用系統預設的）。
 /// 取消或失敗回 `None`。覆蓋同名檔案前系統對話框會自己問。
 /// 對話框開著時會處理訊息，所以呼叫時不能借著視窗的狀態。

@@ -33,12 +33,14 @@ use builder::Scan;
 use crate::dialog;
 use crate::make;
 use crate::settings::{LangChoice, Store};
+use crate::stage::{Stage, StageDone, StageError};
+use crate::stage_page::{self, Choice, MenuAction};
 use crate::texts;
 use crate::update::{self, CheckError, Checked};
 use crate::update_panel::{self, Start};
 use crate::view::{
     App, EDITS, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop,
-    UpdateState, W, field_box, form_height, path_box,
+    UpdateState, W, field_box, page_height, path_box,
 };
 use crate::welcome;
 use ui::color::{DARK, LIGHT};
@@ -65,6 +67,8 @@ const WM_PICK_SOURCE: u32 = WM_APP + 7;
 const WM_CHANGED: u32 = WM_APP + 8;
 /// 更新的背景工作有新的事件，放在 [`JOB_INBOX`]。
 const WM_JOB: u32 = WM_APP + 9;
+/// 背景畫好了安裝畫面的預覽，結果放在 [`STAGE_INBOX`]。
+const WM_STAGE: u32 = WM_APP + 10;
 /// 動畫中一格從開始算起，最多花多久處理訊息（ms）。照空殼的做法：剩下的留到下一格。
 const MSG_BUDGET_MS: f64 = 2.5;
 /// 打字欄位的控制項 ID 從這個開始（名稱、版本、發行者、可讀 ID、撞名時的名稱、可開啟的檔案類型）。
@@ -85,6 +89,11 @@ static MISSING_SOURCE: Mutex<Option<PathBuf>> = Mutex::new(None);
 type IconResult = (u64, std::result::Result<Option<Vec<u8>>, String>);
 /// 只留最新一次要的；舊的比較慢算完也不會蓋掉新的。
 static ICON_INBOX: Mutex<Option<IconResult>> = Mutex::new(None);
+
+/// 畫好的預覽：第幾次要的，加上結果。
+type StageResult = (u64, std::result::Result<StageDone, StageError>);
+/// 只留最新一次要的。
+static STAGE_INBOX: Mutex<Option<StageResult>> = Mutex::new(None);
 
 /// 製作進度（已處理和全部的位元組）。回報的訊息只負責叫醒視窗，數字從這裡讀。
 static PROG_DONE: AtomicU64 = AtomicU64::new(0);
@@ -112,6 +121,8 @@ struct Res {
     round: ID2D1StrokeStyle,
     gfx: Option<Gfx>,
     wic: IWICImagingFactory,
+    /// 在背景畫安裝畫面的預覽。釋放時不等待背景執行緒
+    stage: Stage,
     /// 系統輸入框（名稱、版本、發行者、可讀 ID）和它們現在用的字型
     edits: [HWND; EDIT_COUNT],
     font: HFONT,
@@ -726,6 +737,8 @@ pub(crate) fn make_gfx(
                 round: round.clone(),
                 icon: None,
                 icon_ver: None,
+                stage: None,
+                stage_ver: None,
                 logo: None,
                 logo_small: None,
                 stock: None,
@@ -761,6 +774,12 @@ fn render(hwnd: HWND) {
     }) else {
         return;
     };
+    // 所有會改變預覽的操作都會重畫，所以只在這裡判斷要不要新的預覽
+    with_res(|r| {
+        if let Some(req) = with_app(|a| a.stage_request()).flatten() {
+            r.stage.request(req);
+        }
+    });
     let ready = with_res(|r| {
         if r.gfx.is_none() {
             r.gfx = make_gfx(&r.d2d, hwnd, dpi, &r.round).ok();
@@ -810,6 +829,15 @@ fn render(hwnd: HWND) {
             let src = with_app(|a| a.preview_source()).unwrap_or(PreviewSource::Nothing);
             g.icon = icon_bitmap(&r.wic, g, dpi, src);
             g.icon_ver = Some(ver);
+        }
+        let ver = with_app(|a| a.stage.version).unwrap_or(0);
+        if g.stage_ver != Some(ver) {
+            g.stage = with_app(|a| {
+                let shot = a.stage.shot.as_ref()?;
+                stage_page::bitmap(&g.rt, shot, dpi)
+            })
+            .flatten();
+            g.stage_ver = Some(ver);
         }
         if with_app(|a| a.page == Page::Empty).unwrap_or(false) {
             welcome_bitmaps(&r.wic, g, dpi);
@@ -1513,6 +1541,14 @@ fn do_action(hwnd: HWND, hit: Hit) {
                 reveal(&path);
             }
         }
+        Hit::StageEdit => turn_stage_page(hwnd, true, false),
+        Hit::StageDone => turn_stage_page(hwnd, false, false),
+        Hit::StageBackground | Hit::StageDark | Hit::StageAspect | Hit::StageArrow => {
+            pick_stage(hwnd, hit, lang)
+        }
+        Hit::StageLightView | Hit::StageDarkView => {
+            with_app(|a| a.stage.dark_view = hit == Hit::StageDarkView);
+        }
         Hit::Back => {
             with_app(|a| a.back());
             fit_window(hwnd);
@@ -1523,9 +1559,56 @@ fn do_action(hwnd: HWND, hit: Hit) {
     run_deferred_check(hwnd);
 }
 
+/// 開啟或離開選圖子頁。`by_keyboard` 決定換頁之後有沒有焦點框。
+fn turn_stage_page(hwnd: HWND, open: bool, by_keyboard: bool) {
+    with_app(|a| {
+        if open {
+            a.open_stage(by_keyboard);
+        } else {
+            a.close_stage(by_keyboard);
+        }
+    });
+    fit_window(hwnd);
+    place_edits(hwnd);
+    invalidate(hwnd);
+}
+
+/// 子頁的四個下拉選單。選單和對話方塊開著時會處理訊息，所以呼叫時不能借著狀態，
+/// 關閉之後要重新確認仍然在子頁。
+fn pick_stage(hwnd: HWND, hit: Hit, lang: Lang) {
+    let Some(Some((menu, anchor, dpi))) = with_app(|a| {
+        let menu = a.stage_menu(hit)?;
+        let anchor = a.layout().into_iter().find(|(h, _)| *h == hit)?.1;
+        Some((menu, anchor, a.dpi))
+    }) else {
+        return;
+    };
+    let labels: Vec<&str> = menu.items.iter().map(|(label, _)| label.as_str()).collect();
+    let on_stage = || with_app(|a| a.page == Page::Stage).unwrap_or(false);
+    let Some(picked) = popup_menu(hwnd, anchor, dpi, &labels, Some(menu.checked)) else {
+        return;
+    };
+    if !on_stage() {
+        return;
+    }
+    match menu.items.get(picked).map(|(_, action)| action.clone()) {
+        Some(MenuAction::Set(choice)) => {
+            with_app(|a| a.choose_stage(choice, false));
+        }
+        Some(MenuAction::Pick(target)) => {
+            if let Some(path) = dialog::pick_picture(hwnd, lang, target.png_only())
+                && on_stage()
+            {
+                with_app(|a| a.choose_stage(target.choice(path), true));
+            }
+        }
+        None => {}
+    }
+}
+
 /// 鍵盤：Tab／Shift+Tab 依序走過輸入框和自己畫的元件；空白鍵按下有焦點的元件；
 /// Enter 按有焦點的按鈕（下拉也是），其他情況等於按主要按鈕；Alt+↓ 打開下拉；
-/// Esc 在完成頁等於「製作另一個」。
+/// Esc 在完成頁等於「製作另一個」，在選圖子頁等於「完成」。
 /// 輸入框會自己吃掉這些鍵，所以在訊息送出去之前先看。回傳 `true` 就是處理掉了。
 fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
     // 滾輪訊息會傳給輸入框，所以也要在送出去之前先看
@@ -1620,6 +1703,8 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             if h == Hit::Done {
                 with_app(|a| a.close_settings(true));
                 invalidate(hwnd);
+            } else if matches!(h, Hit::StageEdit | Hit::StageDone) {
+                turn_stage_page(hwnd, h == Hit::StageEdit, true);
             } else if with_app(|a| a.enabled(h)).unwrap_or(false) {
                 do_action(hwnd, h);
             }
@@ -1631,9 +1716,15 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
                 return true;
             }
             match kfocus {
-                Some(h @ (Hit::MainExe | Hit::PathExe | Hit::Language))
-                    if alt && key == VK_DOWN && !in_edit =>
-                {
+                Some(
+                    h @ (Hit::MainExe
+                    | Hit::PathExe
+                    | Hit::Language
+                    | Hit::StageBackground
+                    | Hit::StageDark
+                    | Hit::StageAspect
+                    | Hit::StageArrow),
+                ) if alt && key == VK_DOWN && !in_edit => {
                     do_action(hwnd, h);
                     true
                 }
@@ -1650,6 +1741,8 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             if hit == Some(Hit::Done) {
                 with_app(|a| a.close_settings(true));
                 invalidate(hwnd);
+            } else if let Some(h @ (Hit::StageEdit | Hit::StageDone)) = hit {
+                turn_stage_page(hwnd, h == Hit::StageEdit, true);
             } else if let Some(h) = hit {
                 do_action(hwnd, h);
             }
@@ -1664,6 +1757,9 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             } else if with_app(|a| a.settings_open).unwrap_or(false) {
                 with_app(|a| a.close_settings(true));
                 invalidate(hwnd);
+                true
+            } else if page == Page::Stage {
+                turn_stage_page(hwnd, false, true);
                 true
             } else if page == Page::Done {
                 do_action(hwnd, Hit::Again);
@@ -1953,8 +2049,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         WM_DROPFILES => {
             let first = first_dropped(HDROP(wp.0 as _));
+            // 子頁把拖進來的第一個項目當作背景圖。不能使用時由預覽的結果顯示錯誤
+            if with_app(|a| a.page == Page::Stage).unwrap_or(false) {
+                if let Some(path) = first {
+                    with_app(|a| a.choose_stage(Choice::Background(Some(path)), true));
+                    invalidate(hwnd);
+                }
+            }
             // 讀取中不收新的
-            if with_app(|a| a.accepts_input()).unwrap_or(false)
+            else if with_app(|a| a.accepts_input()).unwrap_or(false)
                 && let Some(path) = first
             {
                 begin(hwnd, path);
@@ -2023,6 +2126,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             let done = ICON_INBOX.lock().ok().and_then(|mut slot| slot.take());
             if let Some((gen_id, result)) = done {
                 with_app(|a| a.finish_preview(gen_id, result));
+            }
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_STAGE => {
+            let done = STAGE_INBOX.lock().ok().and_then(|mut slot| slot.take());
+            if let Some((gen_id, result)) = done {
+                with_app(|a| a.finish_stage(gen_id, result));
             }
             invalidate(hwnd);
             LRESULT(0)
@@ -2372,6 +2483,16 @@ fn run_inner(options: Options) -> Result<()> {
                 FILE_TYPES_OLD_PROC.with(|p| p.set(std::mem::transmute::<isize, WNDPROC>(prev)));
             }
         }
+        let hwnd_raw = hwnd.0 as usize;
+        let stage = Stage::spawn(move |gen_id, result| {
+            if let Ok(mut slot) = STAGE_INBOX.lock()
+                && slot.as_ref().is_none_or(|(g, _)| *g <= gen_id)
+            {
+                *slot = Some((gen_id, result));
+            }
+            // 視窗已經關掉的話 PostMessage 只會失敗，不會出事。這裡已經在外層的 unsafe 區塊中
+            let _ = PostMessageW(Some(HWND(hwnd_raw as _)), WM_STAGE, WPARAM(0), LPARAM(0));
+        });
         let mut app = App::new(real_dpi as f32, dark, lang);
         app.lang_choice = choice;
         app.init_auto_update(
@@ -2398,6 +2519,7 @@ fn run_inner(options: Options) -> Result<()> {
                 round,
                 gfx: None,
                 wic,
+                stage,
                 edits,
                 font,
                 font_dpi: real_dpi as f32,
@@ -2489,9 +2611,8 @@ fn outer_size(style: WINDOW_STYLE, dpi: u32, height: f32) -> (i32, i32) {
     (rc.right - rc.left, rc.bottom - rc.top)
 }
 
-/// 外框高度跟著現在這一頁：填資料頁是 `form_height(adv_open)`，但是不超過螢幕工作區能容納的高度；
-/// 其他頁都是 `H`。左上角不動。長高後底邊超出螢幕工作區時，整個視窗往上移。
-/// 結束時更新 `view_h`。
+/// 外框高度跟著現在這一頁（`page_height`）。填資料頁和選圖子頁不超過螢幕工作區能容納的高度。
+/// 左上角不動。長高後底邊超出螢幕工作區時，整個視窗往上移。結束時更新 `view_h`。
 fn fit_window(hwnd: HWND) {
     // SAFETY: hwnd 是本程式的視窗
     if unsafe { IsIconic(hwnd) }.as_bool() {
@@ -2529,17 +2650,15 @@ fn resize_window(hwnd: HWND) {
         let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         GetMonitorInfoW(mon, &mut mi).as_bool().then_some(mi.rcWork)
     };
-    let height = if page == Page::Form {
-        let mut height = form_height(adv_open);
+    let mut height = page_height(page, adv_open);
+    if matches!(page, Page::Form | Page::Stage) {
         if let Some(work) = work {
             let frame = outer_size(style, dpi, 0.0).1;
             let room = (work.bottom - work.top - frame) as f32 * 96.0 / dpi as f32;
             height = height.min(room);
         }
-        height.min(max_height.unwrap_or(f32::MAX))
-    } else {
-        H
-    };
+        height = height.min(max_height.unwrap_or(f32::MAX));
+    }
     let (w, h) = outer_size(style, dpi, height);
     let (x, mut y) = (rc.left, rc.top);
     // 取不到工作區就不動位置

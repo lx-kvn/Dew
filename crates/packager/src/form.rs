@@ -135,7 +135,7 @@ pub struct Form {
     file_type_names: Vec<FileType>,
     pub icon: IconSource,
     pub round_icon: bool,
-    /// 安裝畫面的視窗比例（ADR-0023）。畫面上的欄位由後續任務單製作，這裡只用來保留設定檔的值。
+    /// 安裝畫面的視窗比例（ADR-0023）。
     aspect: Aspect,
     /// 安裝畫面的背景圖。
     background: Option<PathBuf>,
@@ -156,6 +156,15 @@ pub struct Form {
     folder_custom: Option<String>,
     /// 名稱是設定檔的或使用者打的，換主程式時就不重猜
     name_touched: bool,
+}
+
+/// 安裝畫面的設定。
+#[derive(Clone, Debug, PartialEq)]
+pub struct StageSettings {
+    pub aspect: Aspect,
+    pub background: Option<PathBuf>,
+    pub background_dark: Option<PathBuf>,
+    pub arrow: ArrowSource,
 }
 
 impl Form {
@@ -224,6 +233,29 @@ impl Form {
 
     pub fn source_dir(&self) -> &Path {
         &self.source
+    }
+
+    /// 安裝畫面目前的設定。
+    pub fn stage(&self) -> StageSettings {
+        StageSettings {
+            aspect: self.aspect,
+            background: self.background.clone(),
+            background_dark: self.background_dark.clone(),
+            arrow: self.arrow.clone(),
+        }
+    }
+
+    /// 寫入安裝畫面的設定。沒有背景圖時不保留深色背景圖和比例，因為設定檔不接受這種組合。
+    pub fn set_stage(&mut self, s: StageSettings) {
+        let has_background = s.background.is_some();
+        self.aspect = if has_background {
+            s.aspect
+        } else {
+            Aspect::Standard
+        };
+        self.background_dark = s.background_dark.filter(|_| has_background);
+        self.background = s.background;
+        self.arrow = s.arrow;
     }
 
     pub fn set_name(&mut self, s: &str) {

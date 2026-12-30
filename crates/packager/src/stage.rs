@@ -17,7 +17,11 @@ use stub::ui::{
 };
 use ui::i18n::Lang;
 use windows::Win32::Foundation::E_INVALIDARG;
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapInterpolationModeHighQualityCubic,
+};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::{
     FOLDERID_ProgramFiles, FOLDERID_UserProgramFiles, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
 };
@@ -46,6 +50,8 @@ pub struct StageReq {
     pub background: Option<PathBuf>,
     pub background_dark: Option<PathBuf>,
     pub arrow: ArrowSource,
+    /// 安裝檔在這個螢幕上的倍率（dpi / 96）。畫面先以這個倍率繪製，文字顏色才和安裝檔相同。
+    pub scale: f32,
     /// 預覽圖最大的寬和高（像素）。圖片等比例放進這個範圍。
     pub fit: (u32, u32),
 }
@@ -147,6 +153,8 @@ impl<V: Clone> Cache<V> {
 pub struct Painter {
     /// 字型依照語言建立，所以語言改變時重新建立。
     shooter: Option<(Lang, Shooter)>,
+    /// 縮小預覽圖使用。第一次需要時建立。
+    wic: Option<IWICImagingFactory>,
     pictures: Cache<Vec<u8>>,
     nearest: Cache<Aspect>,
 }
@@ -155,12 +163,24 @@ impl Painter {
     pub fn new() -> Self {
         Painter {
             shooter: None,
+            wic: None,
             pictures: Cache::new(),
             nearest: Cache::new(),
         }
     }
 
     pub fn paint(&mut self, req: &StageReq) -> Result<StageDone, StageError> {
+        let screen = self.screen(req)?;
+        let shot = self.render(&screen, req).map_err(StageError::Draw)?;
+        Ok(StageDone {
+            gen_id: req.gen_id,
+            aspect: screen.aspect,
+            shot,
+        })
+    }
+
+    /// 組出要畫的畫面，圖片在這裡讀取和處理。
+    fn screen(&mut self, req: &StageReq) -> Result<Screen, StageError> {
         // 沒有背景圖時不使用深色背景圖和指定的比例，因為設定檔不接受這種組合。
         let (aspect, background) = match &req.background {
             None => (Aspect::Standard, None),
@@ -189,7 +209,7 @@ impl Painter {
                 || picture::arrow_image(path),
             )?),
         };
-        let screen = Screen {
+        Ok(Screen {
             mode: Mode::Install,
             lang: req.lang,
             name: req.name.clone(),
@@ -213,12 +233,6 @@ impl Painter {
             aspect,
             background,
             arrow,
-        };
-        let shot = self.render(&screen, req).map_err(StageError::Draw)?;
-        Ok(StageDone {
-            gen_id: req.gen_id,
-            aspect,
-            shot,
         })
     }
 
@@ -228,24 +242,81 @@ impl Painter {
         })
     }
 
+    /// 先以安裝檔的實際大小繪製，再縮小到 `fit`。文字顏色依照筆畫後方的像素決定，直接以
+    /// 縮小的倍率繪製時，各種大小的結果會不同。
     fn render(&mut self, screen: &Screen, req: &StageReq) -> windows::core::Result<Shot> {
-        if req.fit.0 == 0 || req.fit.1 == 0 {
+        if req.fit.0 == 0 || req.fit.1 == 0 || !(req.scale.is_finite() && req.scale > 0.0) {
             return Err(E_INVALIDARG.into());
         }
-        let (width, height) = screen.aspect.size();
-        let scale = (req.fit.0 as f32 / width as f32).min(req.fit.1 as f32 / height as f32);
-        // 畫布大小是無條件捨去的結果。浮點數的誤差可能使整數的邊長少 1 個像素，所以倍率
-        // 加上極小的量。這個量遠小於 1 個像素，結果不會超過指定的範圍。
-        let scale = scale * (1.0 + 4.0 * f32::EPSILON);
         let shooter = match &mut self.shooter {
             Some((lang, shooter)) if *lang == req.lang => {
-                shooter.set_scale(scale);
+                shooter.set_scale(req.scale);
                 shooter
             }
-            slot => &mut slot.insert((req.lang, Shooter::new(req.lang, scale)?)).1,
+            slot => {
+                &mut slot
+                    .insert((req.lang, Shooter::new(req.lang, req.scale)?))
+                    .1
+            }
         };
-        shooter.render(screen, &Scene::Initial, req.dark)
+        let shot = shooter.render(screen, &Scene::Initial, req.dark)?;
+        // 實際大小已經放得進範圍時不放大
+        if shot.width <= req.fit.0 && shot.height <= req.fit.1 {
+            return Ok(shot);
+        }
+        let wic = match &self.wic {
+            Some(wic) => wic,
+            // `Shooter::new` 已經在這個執行緒初始化 COM
+            // SAFETY: 一般 COM 呼叫
+            None => self.wic.insert(unsafe {
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?
+            }),
+        };
+        shrink(wic, &shot, preview_size(screen.aspect, req.fit))
     }
+}
+
+/// 比例為 `aspect` 的視窗等比例放進 `fit` 之後的寬和高。
+fn preview_size(aspect: Aspect, fit: (u32, u32)) -> (u32, u32) {
+    let (width, height) = aspect.size();
+    let scale = (fit.0 as f32 / width as f32).min(fit.1 as f32 / height as f32);
+    // 大小是無條件捨去的結果。浮點數的誤差可能使整數的邊長少 1 個像素，所以倍率
+    // 加上極小的量。這個量遠小於 1 個像素，結果不會超過指定的範圍。
+    let scale = scale * (1.0 + 4.0 * f32::EPSILON);
+    let side = |v: u32| ((v as f32 * scale) as u32).max(1);
+    (side(width), side(height))
+}
+
+/// 把畫好的一格縮放成指定的大小。
+fn shrink(
+    wic: &IWICImagingFactory,
+    shot: &Shot,
+    (width, height): (u32, u32),
+) -> windows::core::Result<Shot> {
+    let mut pixels = vec![0u8; width as usize * height as usize * 4];
+    // SAFETY: 一般 COM 呼叫。兩個緩衝區都以切片傳入，長度由 WIC 檢查。
+    unsafe {
+        let source = wic.CreateBitmapFromMemory(
+            shot.width,
+            shot.height,
+            &GUID_WICPixelFormat32bppPBGRA,
+            shot.width * 4,
+            &shot.pixels,
+        )?;
+        let scaler = wic.CreateBitmapScaler()?;
+        scaler.Initialize(
+            &source,
+            width,
+            height,
+            WICBitmapInterpolationModeHighQualityCubic,
+        )?;
+        scaler.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
+    }
+    Ok(Shot {
+        width,
+        height,
+        pixels,
+    })
 }
 
 /// 背景執行緒。釋放之後，執行緒在目前的工作完成之後結束。
@@ -318,12 +389,9 @@ mod tests {
 
     use windows::Win32::Foundation::GENERIC_WRITE;
     use windows::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
-        IWICImagingFactory, WICBitmapEncoderNoCache,
+        GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA, WICBitmapEncoderNoCache,
     };
-    use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    };
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows::core::HSTRING;
 
     use super::*;
@@ -408,6 +476,7 @@ mod tests {
             background: None,
             background_dark: None,
             arrow: ArrowSource::Builtin,
+            scale: 1.0,
             fit: (600, 420),
         }
     }
@@ -437,18 +506,75 @@ mod tests {
         let mut painter = Painter::new();
         let mut req = request();
         req.background = Some(t.png("a.png", 100, 100, RED));
-        req.fit = (304, 336);
-        for aspect in Aspect::ALL {
-            req.aspect = Some(aspect);
-            let done = painter.paint(&req).unwrap();
-            assert_eq!((done.gen_id, done.aspect), (1, aspect));
-            let (w, h) = (done.shot.width, done.shot.height);
-            assert!(w <= 304 && h <= 336, "{aspect:?} {w}x{h}");
-            assert!(304 - w <= 1 || 336 - h <= 1, "{aspect:?} {w}x{h}");
-            assert_eq!(done.shot.pixels.len(), (w * h * 4) as usize);
-            let (aw, ah) = aspect.size();
-            let error = f64::from(h) - f64::from(w) * f64::from(ah) / f64::from(aw);
-            assert!(error.abs() <= 1.0, "{aspect:?} {w}x{h}");
+        for (fit_w, fit_h) in [(304, 336), (128, 90)] {
+            req.fit = (fit_w, fit_h);
+            for aspect in Aspect::ALL {
+                req.aspect = Some(aspect);
+                let done = painter.paint(&req).unwrap();
+                assert_eq!((done.gen_id, done.aspect), (1, aspect));
+                let (w, h) = (done.shot.width, done.shot.height);
+                assert!(w <= fit_w && h <= fit_h, "{aspect:?} {w}x{h}");
+                assert!(w == fit_w || h == fit_h, "{aspect:?} {w}x{h}");
+                assert_eq!(done.shot.pixels.len(), (w * h * 4) as usize);
+                let (aw, ah) = aspect.size();
+                let error = f64::from(h) - f64::from(w) * f64::from(ah) / f64::from(aw);
+                assert!(error.abs() <= 1.0, "{aspect:?} {w}x{h}");
+            }
+        }
+    }
+
+    /// 以 `scale` 直接用 `Shooter` 繪製 `req` 的畫面。
+    fn actual(req: &StageReq) -> (Screen, Shot) {
+        let screen = Painter::new().screen(req).unwrap();
+        let shot = Shooter::new(req.lang, req.scale)
+            .unwrap()
+            .render(&screen, &Scene::Initial, req.dark)
+            .unwrap();
+        (screen, shot)
+    }
+
+    #[test]
+    fn 縮圖和子頁都是由實際大小縮小() {
+        let t = TempDir::new();
+        let mut painter = Painter::new();
+        let mut req = request();
+        req.background = Some(t.png("a.png", 600, 420, RED));
+        req.scale = 1.5;
+        let (screen, full) = actual(&req);
+        assert_eq!((full.width, full.height), (900, 630));
+        // SAFETY: 一般 COM 呼叫。`actual` 已經初始化 COM。
+        let wic: IWICImagingFactory = unsafe {
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap()
+        };
+        for fit in [(192, 135), (456, 504)] {
+            req.fit = fit;
+            let want = shrink(&wic, &full, preview_size(screen.aspect, fit)).unwrap();
+            assert_eq!(painter.paint(&req).unwrap().shot, want, "{fit:?}");
+        }
+    }
+
+    #[test]
+    fn 範圍不小於實際大小時不縮放() {
+        let mut painter = Painter::new();
+        let mut req = request();
+        req.scale = 1.5;
+        let (_, full) = actual(&req);
+        for fit in [(900, 630), (2000, 2000)] {
+            req.fit = fit;
+            assert_eq!(painter.paint(&req).unwrap().shot, full, "{fit:?}");
+        }
+    }
+
+    #[test]
+    fn 倍率不是有限的正數時傳回錯誤() {
+        let mut painter = Painter::new();
+        let mut req = request();
+        for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            req.scale = scale;
+            match painter.paint(&req) {
+                Err(StageError::Draw(e)) => assert_eq!(e.code(), E_INVALIDARG),
+                other => panic!("{scale} {other:?}"),
+            }
         }
     }
 
