@@ -236,10 +236,10 @@ ui::texts! {
         ja: "パス「{p}」を使用できません。",
     }
     CFG_NEEDS_BACKGROUND {
-        tw: "設定檔有視窗比例或深色模式的背景圖，但是沒有背景圖。",
-        cn: "配置文件中有窗口比例或深色模式的背景图片，但没有背景图片。",
-        en: "The configuration file sets an aspect ratio or a dark mode background image, but no background image.",
-        ja: "設定ファイルに縦横比またはダークモードの背景画像がありますが、背景画像がありません。",
+        tw: "設定檔缺少背景圖。視窗比例、深色模式的背景圖和解除安裝畫面的背景圖必須和背景圖一起設定。",
+        cn: "配置文件缺少背景图片。窗口比例、深色模式的背景图片和卸载界面的背景图片必须与背景图片一起设置。",
+        en: "The configuration file doesn’t include a background image. An aspect ratio, dark mode background image, or uninstaller background image requires one.",
+        ja: "設定ファイルに背景画像がありません。縦横比、ダークモードの背景画像、アンインストール画面の背景画像を設定するには、背景画像が必要です。",
     }
 }
 

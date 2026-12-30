@@ -1276,6 +1276,7 @@ mod tests {
             aspect: Aspect::Standard,
             background: None,
             background_dark: None,
+            uninstall_background: Default::default(),
             arrow: ArrowSource::Builtin,
             scope_default: InstallScope::User,
             scope_locked: false,

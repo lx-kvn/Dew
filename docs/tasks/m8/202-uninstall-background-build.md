@@ -1,6 +1,6 @@
 # 202：打包時指定解除安裝畫面的背景圖
 
-- 狀態：進行中
+- 狀態：完成，commit 是「feat(builder): 打包時可以指定解除安裝畫面的背景圖」
 - 危險區：否
 - 建議模型：Sonnet
 - 審查：Opus
@@ -13,7 +13,7 @@
 
 ## 要改的檔案
 
-- `crates/builder/src/lib.rs`、`config.rs`、`texts.rs`、`tests.rs`、`config/tests.rs`
+- `crates/builder/src/lib.rs`、`config.rs`、`texts.rs`、`tests.rs`、`config/tests.rs`、`messages.rs`（只改測試的預期文字）
 - `crates/builder/src/bin/dew-builder/main.rs`、`help.rs`、`texts.rs`
 - `crates/builder/tests/cli.rs`
 - `crates/packager/src/` 中建立 `BuildConfig` 的地方，只填入預設值
@@ -53,11 +53,11 @@ pub enum UninstallBackground {
 欄位名稱是 `uninstall_background`，寫在 `background_dark` 之後，寫法和 `arrow` 相同。
 
 ```json
-"uninstall_background": { "type": "none" }
-"uninstall_background": { "type": "image", "path": "assets/uninstall.jpg" }
+"uninstall_background": { "kind": "none" }
+"uninstall_background": { "kind": "image", "path": "assets/uninstall.jpg" }
 ```
 
-- `Same` 不寫進檔案。讀到 `{ "type": "same" }` 時視為 `Same`。先看 `ArrowRepr` 目前使用的標籤名稱和不認得的值的處理，兩者採用相同的做法。標籤名稱和上面的例子不同時，以 `ArrowRepr` 的做法為準，並在回報中說明。
+- `Same` 不寫進檔案。讀到 `{ "kind": "same" }` 時視為 `Same`。先看 `ArrowRepr` 目前使用的標籤名稱和不認得的值的處理，兩者採用相同的做法。標籤名稱和上面的例子不同時，以 `ArrowRepr` 的做法為準，並在回報中說明。
 - 路徑的儲存和讀取規則和 `background` 相同。
 - `check_background` 在沒有 `background` 而 `uninstall_background` 不是 `Same` 時，也傳回 `ConfigError::NeedsBackground`。
 - `CFG_NEEDS_BACKGROUND` 的四種文字目前只提到比例和深色模式的背景圖。改成下列文字：
@@ -91,7 +91,7 @@ pub enum UninstallBackground {
 - 設定檔的測試：
   - 三種設定存了再讀回來相同。圖片的路徑是相對路徑，`Same` 不寫進檔案。
   - 沒有 `background` 時，`Plain` 和 `Image` 在讀取、儲存和建立 `Plan` 時都是 `NeedsBackground`。
-  - 不認得的 `type`、缺少 `path`、`null` 都是錯誤。
+  - 不認得的 `kind`、缺少 `path`、`null` 都是錯誤。
 - 命令列的測試：
   - 指定圖片、指定不使用、兩者都不指定，確認設定檔的內容和摘要。
   - 缺少 `--background`、兩個選項同時使用、圖片不存在時失敗，而且沒有寫入設定檔。

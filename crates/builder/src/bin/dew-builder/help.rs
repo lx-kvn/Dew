@@ -44,6 +44,14 @@ pub fn help(lang: Lang) -> String {
             ("--round-icon", texts::H_ROUND),
             ("--background <IMAGE>", texts::H_BACKGROUND),
             ("--background-dark <IMAGE>", texts::H_BACKGROUND_DARK),
+            (
+                "--uninstall-background <IMAGE>",
+                texts::H_UNINSTALL_BACKGROUND,
+            ),
+            (
+                "--no-uninstall-background",
+                texts::H_NO_UNINSTALL_BACKGROUND,
+            ),
             ("--aspect <RATIO>", texts::H_ASPECT),
             ("--arrow <PNG>", texts::H_ARROW),
             ("--no-arrow", texts::H_NO_ARROW),

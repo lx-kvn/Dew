@@ -41,6 +41,7 @@ fn sample(root: &Path) -> BuildConfig {
         aspect: Aspect::Standard,
         background: None,
         background_dark: None,
+        uninstall_background: UninstallBackground::Same,
         arrow: ArrowSource::Builtin,
         scope_default: InstallScope::User,
         scope_locked: false,
@@ -796,6 +797,80 @@ fn 舊的設定檔和內建箭頭可以讀取() {
         assert_eq!(c.background, None);
         assert_eq!(c.background_dark, None);
         assert_eq!(c.arrow, ArrowSource::Builtin);
+    }
+}
+
+#[test]
+fn 解除安裝的背景存了再讀回來一樣() {
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    for (setting, stored) in [
+        (UninstallBackground::Same, None),
+        (
+            UninstallBackground::Plain,
+            Some("\"uninstall_background\": {\n    \"kind\": \"none\"\n  }"),
+        ),
+        (
+            UninstallBackground::Image(root.join("assets").join("uninstall.jpg")),
+            Some(
+                "\"uninstall_background\": {\n    \"kind\": \"image\",\n    \"path\": \"assets/uninstall.jpg\"\n  }",
+            ),
+        ),
+    ] {
+        let mut c = with_pictures(&root);
+        c.uninstall_background = setting;
+        c.save(&file).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        match stored {
+            Some(stored) => assert!(text.contains(stored), "{text}"),
+            None => assert!(!text.contains("uninstall_background"), "{text}"),
+        }
+        assert_eq!(BuildConfig::load(&file).unwrap(), c);
+        let plan = c.to_plan("1.0").unwrap();
+        assert_eq!(plan.uninstall_background, c.uninstall_background);
+    }
+    let same = load_with(",\"uninstall_background\":{\"kind\":\"same\"}").unwrap();
+    assert_eq!(same.uninstall_background, UninstallBackground::Same);
+}
+
+#[test]
+fn 缺少背景時不能設定解除安裝的背景() {
+    for extra in [
+        ",\"uninstall_background\":{\"kind\":\"none\"}",
+        ",\"uninstall_background\":{\"kind\":\"image\",\"path\":\"u.jpg\"}",
+    ] {
+        assert!(
+            matches!(load_with(extra), Err(ConfigError::NeedsBackground)),
+            "{extra}"
+        );
+    }
+    let t = TempDir::new();
+    let root = std::path::absolute(&t.0).unwrap();
+    let file = root.join("Haze.dew.json");
+    for setting in [
+        UninstallBackground::Plain,
+        UninstallBackground::Image(root.join("u.jpg")),
+    ] {
+        let mut c = sample(&root);
+        c.uninstall_background = setting;
+        assert!(matches!(c.save(&file), Err(ConfigError::NeedsBackground)));
+        assert!(!file.exists());
+        assert!(matches!(
+            c.to_plan("1.0"),
+            Err(ConfigError::NeedsBackground)
+        ));
+    }
+}
+
+#[test]
+fn 解除安裝的背景寫法錯誤() {
+    for value in ["{\"kind\":\"other\"}", "{\"kind\":\"image\"}", "{}", "null"] {
+        let extra = format!(",\"background\":\"b.jpg\",\"uninstall_background\":{value}");
+        assert!(
+            matches!(load_with(&extra), Err(ConfigError::Parse { .. })),
+            "{value}"
+        );
     }
 }
 

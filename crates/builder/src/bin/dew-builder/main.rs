@@ -5,8 +5,9 @@
 //! dew init  <SOURCE> -o <CONFIG> [--id <ID>] [--name <NAME>] [--publisher <NAME>]
 //!           [--main <PATH>] [--path-exe <PATH>] [--no-desktop-shortcut]
 //!           [--file-type <EXT[=NAME]>]... [--icon <PNG>] [--round-icon]
-//!           [--background <IMAGE>] [--background-dark <IMAGE>] [--aspect <RATIO>]
-//!           [--arrow <PNG>] [--no-arrow]
+//!           [--background <IMAGE>] [--background-dark <IMAGE>]
+//!           [--uninstall-background <IMAGE>] [--no-uninstall-background]
+//!           [--aspect <RATIO>] [--arrow <PNG>] [--no-arrow]
 //!           [--folder <NAME>] [--conflict-folder-name <NAME>] [--scope <user|machine>]
 //!           [--lock-scope]
 //! dew build <CONFIG> [--source <SOURCE>] [--version <VERSION>] [-o <EXE>] [--stub <EXE>]
@@ -26,7 +27,7 @@ use std::process::ExitCode;
 
 use builder::{
     ArrowSource, Aspect, BuildConfig, BuildError, ConfigError, IconSource, IdError, Progress, Stub,
-    build_details, build_message, config_details, config_message, id_message,
+    UninstallBackground, build_details, build_message, config_details, config_message, id_message,
 };
 use payload::{FileType, FileTypeError, InstallScope, MAX_FILE_TYPES};
 use ui::i18n::{Lang, Text};
@@ -254,6 +255,8 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
     let round_icon = take_flag(&mut a, "--round-icon");
     let background_arg = take_opt(&mut a, &["--background"], lang)?;
     let background_dark_arg = take_opt(&mut a, &["--background-dark"], lang)?;
+    let uninstall_arg = take_opt(&mut a, &["--uninstall-background"], lang)?;
+    let no_uninstall = take_flag(&mut a, "--no-uninstall-background");
     let aspect_arg = take_opt(&mut a, &["--aspect"], lang)?;
     let arrow_arg = take_opt(&mut a, &["--arrow"], lang)?;
     let no_arrow = take_flag(&mut a, "--no-arrow");
@@ -267,12 +270,29 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
     if arrow_arg.is_some() && no_arrow {
         return usage(texts::USE_ARROW_CONFLICT, lang, &[]);
     }
+    if uninstall_arg.is_some() && no_uninstall {
+        return usage(texts::USE_UNINSTALL_BACKGROUND_CONFLICT, lang, &[]);
+    }
     if background_arg.is_none() {
         if background_dark_arg.is_some() {
             return usage(
                 texts::USE_NEEDS_BACKGROUND,
                 lang,
                 &[("o", "--background-dark")],
+            );
+        }
+        if uninstall_arg.is_some() {
+            return usage(
+                texts::USE_NEEDS_BACKGROUND,
+                lang,
+                &[("o", "--uninstall-background")],
+            );
+        }
+        if no_uninstall {
+            return usage(
+                texts::USE_NEEDS_BACKGROUND,
+                lang,
+                &[("o", "--no-uninstall-background")],
             );
         }
         if aspect_arg.is_some() {
@@ -364,6 +384,16 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
         }
         _ => None,
     };
+    // 沒有背景圖而使用這兩個選項的情況已經在前面擋下。
+    let uninstall_background = match (uninstall_arg, no_uninstall) {
+        (Some(p), _) => {
+            let p = absolute(&p, lang)?;
+            builder::picture::background_image(&p, aspect).map_err(|e| build_failure(&e, lang))?;
+            UninstallBackground::Image(p)
+        }
+        (None, true) => UninstallBackground::Plain,
+        (None, false) => UninstallBackground::Same,
+    };
     let arrow = match (arrow_arg, no_arrow) {
         (Some(a), _) => {
             let a = absolute(&a, lang)?;
@@ -389,6 +419,7 @@ fn init(mut a: Vec<String>, lang: Lang) -> Result<(), Fail> {
         aspect,
         background: background_path,
         background_dark,
+        uninstall_background,
         arrow,
         scope_default,
         scope_locked: lock_scope,
@@ -455,6 +486,15 @@ fn print_saved(config: &BuildConfig, config_path: &Path, lang: Lang) {
         field(texts::K_BACKGROUND, &background.display().to_string());
         if let Some(dark) = &config.background_dark {
             field(texts::K_BACKGROUND_DARK, &dark.display().to_string());
+        }
+        match &config.uninstall_background {
+            UninstallBackground::Same => {}
+            UninstallBackground::Plain => {
+                field(texts::K_UNINSTALL_BACKGROUND, texts::V_NONE.get(lang));
+            }
+            UninstallBackground::Image(p) => {
+                field(texts::K_UNINSTALL_BACKGROUND, &p.display().to_string());
+            }
         }
         field(texts::K_ASPECT, aspect_label(config.aspect));
     }

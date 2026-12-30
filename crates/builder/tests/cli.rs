@@ -577,7 +577,7 @@ fn 說明的選項對齊() {
     for (lang, _) in LANGS {
         let out = help_of(lang);
         let rows: Vec<&str> = out.lines().filter(|l| l.starts_with("    -")).collect();
-        assert_eq!(rows.len(), 25, "{lang}：{out}");
+        assert_eq!(rows.len(), 27, "{lang}：{out}");
         for row in rows {
             // 前 36 個字元是縮排和選項，都是 ASCII，所以位元組數就是欄數。
             let (option, description) = row.split_at_checked(36).expect(row);
@@ -1161,6 +1161,151 @@ fn init_圖片無法使用就失敗而且不寫設定檔() {
         "無法使用圖片「bad.png」",
     );
     check(&[&"--arrow", &bad], "無法使用箭頭圖片「bad.png」");
+    check(
+        &[&"--background", &bg, &"--uninstall-background", &bad],
+        "無法使用圖片「bad.png」",
+    );
+    check(
+        &[&"--background", &bg, &"--uninstall-background", &missing],
+        "無法讀取圖片「missing.png」",
+    );
+}
+
+#[test]
+fn init_解除安裝的背景寫進設定檔和負載() {
+    let t = TempDir::new();
+    let (src, bg, _, _) = picture_fixture(&t);
+    let other = t.0.join("uninstall.png");
+    fs::write(&other, TINY_PNG).unwrap();
+    let cases: [(&str, Vec<&dyn AsRef<std::ffi::OsStr>>, _, _); 3] = [
+        (
+            "image",
+            vec![&"--uninstall-background", &other],
+            builder::UninstallBackground::Image(other.clone()),
+            Some(format!("解除安裝畫面的背景圖：{}", other.display())),
+        ),
+        (
+            "plain",
+            vec![&"--no-uninstall-background"],
+            builder::UninstallBackground::Plain,
+            Some("解除安裝畫面的背景圖：無".to_string()),
+        ),
+        ("same", vec![], builder::UninstallBackground::Same, None),
+    ];
+    for (name, extra, want, line) in cases {
+        let cfg = t.0.join(format!("{name}.dew.json"));
+        let mut args: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"--background", &bg];
+        args.extend(extra);
+        let o = init_with("zh-TW", &src, &cfg, &args);
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+        let out = text(&o.stdout);
+        match line {
+            Some(line) => assert!(out.contains(&line), "{line}: {out}"),
+            None => assert!(!out.contains("解除安裝畫面"), "{out}"),
+        }
+        let loaded = builder::BuildConfig::load(&cfg).unwrap();
+        assert_eq!(loaded.uninstall_background, want);
+
+        let exe = t.0.join(format!("{name}.exe"));
+        let o = cli(&[
+            &"build",
+            &cfg,
+            &"--version",
+            &"1.0",
+            &"-o",
+            &exe,
+            &"--stub",
+            &stub(),
+        ]);
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+        let p = payload::open(&exe).unwrap().expect("要有負載");
+        let m = p.manifest();
+        assert_eq!(m.uninstall_background.is_some(), name == "image");
+        assert_eq!(m.uninstall_plain, name == "plain");
+    }
+}
+
+#[test]
+fn init_解除安裝背景的使用錯誤() {
+    let t = TempDir::new();
+    let (src, bg, _, cfg) = picture_fixture(&t);
+    let check = |extra: &[&dyn AsRef<std::ffi::OsStr>], message: &str| {
+        let o = init_with("zh-TW", &src, &cfg, extra);
+        assert_eq!(o.status.code(), Some(2), "{message}: {}", text(&o.stderr));
+        assert!(text(&o.stderr).contains(message), "{}", text(&o.stderr));
+        assert!(!cfg.exists());
+    };
+    check(
+        &[&"--uninstall-background", &bg],
+        "--uninstall-background 必須和 --background 一起使用。",
+    );
+    check(
+        &[&"--no-uninstall-background"],
+        "--no-uninstall-background 必須和 --background 一起使用。",
+    );
+    let conflict = "--uninstall-background 和 --no-uninstall-background 不能同時使用。";
+    check(
+        &[
+            &"--background",
+            &bg,
+            &"--uninstall-background",
+            &bg,
+            &"--no-uninstall-background",
+        ],
+        conflict,
+    );
+    // 兩個選項同時使用而且缺少背景圖時，先顯示同時使用的錯誤。
+    check(
+        &[&"--uninstall-background", &bg, &"--no-uninstall-background"],
+        conflict,
+    );
+    check(&[&"--uninstall-background"], "--uninstall-background");
+}
+
+#[test]
+fn 解除安裝背景的四種語言() {
+    let t = TempDir::new();
+    let (src, bg, _, _) = picture_fixture(&t);
+    for (lang, help, no_help, line) in [
+        (
+            "zh-TW",
+            "解除安裝畫面的背景圖。未指定時與安裝畫面相同",
+            "解除安裝畫面不使用背景圖",
+            "解除安裝畫面的背景圖：無",
+        ),
+        (
+            "zh-CN",
+            "卸载界面的背景图片。未指定时与安装界面相同",
+            "卸载界面不使用背景图片",
+            "卸载界面的背景图片：无",
+        ),
+        (
+            "en",
+            "Background image for the uninstaller window. Defaults to the installer background",
+            "Don't use a background image in the uninstaller window",
+            "Uninstaller background image: None",
+        ),
+        (
+            "ja",
+            "アンインストール画面の背景画像。省略するとインストール画面と同じ画像を使用",
+            "アンインストール画面で背景画像を使用しない",
+            "アンインストール画面の背景画像: なし",
+        ),
+    ] {
+        let out = help_of(lang);
+        assert!(out.contains(help), "{lang}: {out}");
+        assert!(out.contains(no_help), "{lang}: {out}");
+        let cfg = t.0.join(format!("{lang}.dew.json"));
+        let o = init_with(
+            lang,
+            &src,
+            &cfg,
+            &[&"--background", &bg, &"--no-uninstall-background"],
+        );
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+        let out = text(&o.stdout);
+        assert!(out.contains(line), "{lang} {line}: {out}");
+    }
 }
 
 #[test]

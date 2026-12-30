@@ -81,6 +81,8 @@ pub struct Plan {
     pub background: Option<PathBuf>,
     /// 深色模式使用的背景圖。
     pub background_dark: Option<PathBuf>,
+    /// 解除安裝畫面的背景圖（ADR-0023）。沒有安裝畫面的背景圖時忽略。
+    pub uninstall_background: UninstallBackground,
     /// 圖示之間的箭頭從哪裡來。
     pub arrow: ArrowSource,
     /// 預設的安裝範圍（ADR-0015）。
@@ -97,6 +99,18 @@ pub enum ArrowSource {
     /// 不顯示箭頭。
     Hidden,
     Png(PathBuf),
+}
+
+/// 解除安裝畫面的背景圖從哪裡來（ADR-0023）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UninstallBackground {
+    /// 和安裝畫面相同，包括深色模式的背景圖。
+    #[default]
+    Same,
+    /// 不使用背景圖。
+    Plain,
+    /// 另外選擇的圖片，PNG 或 JPEG。
+    Image(PathBuf),
 }
 
 /// 程式圖示從哪來。
@@ -205,6 +219,13 @@ pub fn build(
         (Some(path), Some(_)) => Some(picture::background_image(path, plan.aspect)?),
         _ => None,
     };
+    let (uninstall_background, uninstall_plain) = match (&plan.uninstall_background, &background) {
+        (UninstallBackground::Plain, Some(_)) => (None, true),
+        (UninstallBackground::Image(path), Some(_)) => {
+            (Some(picture::background_image(path, plan.aspect)?), false)
+        }
+        _ => (None, false),
+    };
     let (arrow_png, arrow_hidden) = match &plan.arrow {
         ArrowSource::Builtin => (None, false),
         ArrowSource::Hidden => (None, true),
@@ -229,8 +250,8 @@ pub fn build(
         background_dark,
         arrow_png,
         arrow_hidden,
-        uninstall_background: None,
-        uninstall_plain: false,
+        uninstall_background,
+        uninstall_plain,
         scope_default: plan.scope_default,
         scope_locked: plan.scope_locked,
     };

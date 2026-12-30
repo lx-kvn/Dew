@@ -23,7 +23,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::name::check_folder_name;
 use crate::{
-    ArrowSource, IconSource, IdError, Plan, app_id_from, normalize_readable_id, temp_path,
+    ArrowSource, IconSource, IdError, Plan, UninstallBackground, app_id_from,
+    normalize_readable_id, temp_path,
 };
 
 /// 目前認得的設定檔格式版本。
@@ -54,7 +55,7 @@ pub enum ConfigError {
     BadFileType(FileTypeError),
     /// 路徑轉絕對路徑失敗。
     BadPath { path: String, source: io::Error },
-    /// 有視窗比例或深色模式的背景圖，卻沒有背景圖。
+    /// 有視窗比例、深色模式的背景圖或解除安裝畫面的背景設定，卻沒有背景圖。
     NeedsBackground,
 }
 
@@ -79,7 +80,10 @@ impl fmt::Display for ConfigError {
             Self::BadFileType(e) => write!(f, "檔案類型不合格：{e}"),
             Self::BadPath { path, source } => write!(f, "路徑 {path} 無法使用：{source}"),
             Self::NeedsBackground => {
-                write!(f, "設定檔有視窗比例或深色模式的背景圖，但是沒有背景圖")
+                write!(
+                    f,
+                    "設定檔缺少背景圖，視窗比例、深色模式的背景圖和解除安裝畫面的背景圖必須和背景圖一起設定"
+                )
             }
         }
     }
@@ -117,6 +121,8 @@ pub struct BuildConfig {
     pub background: Option<PathBuf>,
     /// 深色模式使用的背景圖。
     pub background_dark: Option<PathBuf>,
+    /// 解除安裝畫面的背景圖（ADR-0023）。
+    pub uninstall_background: UninstallBackground,
     /// 圖示之間的箭頭從哪裡來。
     pub arrow: ArrowSource,
     /// 預設的安裝範圍（ADR-0015）。
@@ -146,6 +152,17 @@ enum ArrowRepr {
     Builtin,
     Hidden,
     Png {
+        path: String,
+    },
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum UninstallRepr {
+    #[default]
+    Same,
+    None,
+    Image {
         path: String,
     },
 }
@@ -180,6 +197,8 @@ struct FileRepr {
     background: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     background_dark: Option<String>,
+    #[serde(default, skip_serializing_if = "is_same_uninstall")]
+    uninstall_background: UninstallRepr,
     #[serde(default, skip_serializing_if = "is_builtin_arrow")]
     arrow: ArrowRepr,
     #[serde(default, skip_serializing_if = "is_user")]
@@ -203,6 +222,10 @@ fn is_standard_aspect(a: &Aspect) -> bool {
 
 fn is_builtin_arrow(a: &ArrowRepr) -> bool {
     matches!(a, ArrowRepr::Builtin)
+}
+
+fn is_same_uninstall(u: &UninstallRepr) -> bool {
+    matches!(u, UninstallRepr::Same)
 }
 
 impl BuildConfig {
@@ -241,6 +264,11 @@ impl BuildConfig {
             Some(path) => Some(resolve(&dir, &path)?),
             None => None,
         };
+        let uninstall_background = match repr.uninstall_background {
+            UninstallRepr::Same => UninstallBackground::Same,
+            UninstallRepr::None => UninstallBackground::Plain,
+            UninstallRepr::Image { path } => UninstallBackground::Image(resolve(&dir, &path)?),
+        };
         let arrow = match repr.arrow {
             ArrowRepr::Builtin => ArrowSource::Builtin,
             ArrowRepr::Hidden => ArrowSource::Hidden,
@@ -267,6 +295,7 @@ impl BuildConfig {
             aspect: repr.aspect,
             background,
             background_dark,
+            uninstall_background,
             arrow,
             scope_default: repr.scope_default,
             scope_locked: repr.scope_locked,
@@ -279,10 +308,13 @@ impl BuildConfig {
         Ok(config)
     }
 
-    /// 有深色模式的背景圖或不是預設的視窗比例時，一定要有背景圖。不檢查圖片檔案是否存在。
+    /// 有深色模式的背景圖、不是預設的視窗比例，或解除安裝畫面的背景和安裝畫面不同時，
+    /// 一定要有背景圖。不檢查圖片檔案是否存在。
     fn check_background(&self) -> Result<(), ConfigError> {
         if self.background.is_none()
-            && (self.background_dark.is_some() || self.aspect != Aspect::Standard)
+            && (self.background_dark.is_some()
+                || self.aspect != Aspect::Standard
+                || self.uninstall_background != UninstallBackground::Same)
         {
             return Err(ConfigError::NeedsBackground);
         }
@@ -344,6 +376,13 @@ impl BuildConfig {
                 None => Ok(None),
             }
         };
+        let uninstall_background = match &self.uninstall_background {
+            UninstallBackground::Same => UninstallRepr::Same,
+            UninstallBackground::Plain => UninstallRepr::None,
+            UninstallBackground::Image(p) => UninstallRepr::Image {
+                path: store_path(&dir, p)?,
+            },
+        };
         let arrow = match &self.arrow {
             ArrowSource::Builtin => ArrowRepr::Builtin,
             ArrowSource::Hidden => ArrowRepr::Hidden,
@@ -368,6 +407,7 @@ impl BuildConfig {
             aspect: self.aspect,
             background: store_opt(&self.background)?,
             background_dark: store_opt(&self.background_dark)?,
+            uninstall_background,
             arrow,
             scope_default: self.scope_default,
             scope_locked: self.scope_locked,
@@ -419,6 +459,7 @@ impl BuildConfig {
             aspect: self.aspect,
             background: self.background.clone(),
             background_dark: self.background_dark.clone(),
+            uninstall_background: self.uninstall_background.clone(),
             arrow: self.arrow.clone(),
             scope_default: self.scope_default,
             scope_locked: self.scope_locked,

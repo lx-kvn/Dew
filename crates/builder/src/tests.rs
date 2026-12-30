@@ -60,6 +60,7 @@ fn plan(src: &Path) -> Plan {
         aspect: Aspect::Standard,
         background: None,
         background_dark: None,
+        uninstall_background: UninstallBackground::Same,
         arrow: ArrowSource::Builtin,
         scope_default: InstallScope::User,
         scope_locked: false,
@@ -874,6 +875,76 @@ fn 背景和箭頭寫進負載() {
     let opened = payload::open(&out).unwrap().expect("要有負載");
     assert_eq!(opened.manifest().arrow_png, None);
     assert!(opened.manifest().arrow_hidden);
+}
+
+#[test]
+fn 解除安裝的背景寫進負載() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let (light, other) = (t.0.join("bg.png"), t.0.join("uninstall.png"));
+    write_png(&light, 1600, 900, [200, 0, 0, 255]);
+    write_png(&other, 900, 900, [0, 200, 0, 255]);
+    let out = t.0.join("setup.exe");
+    let mut p = plan(&src);
+    p.aspect = Aspect::Wide;
+    p.background = Some(light);
+    let image = picture::background_image(&other, Aspect::Wide).unwrap();
+    for (setting, want_image, want_plain) in [
+        (UninstallBackground::Same, None, false),
+        (UninstallBackground::Plain, None, true),
+        (UninstallBackground::Image(other), Some(image), false),
+    ] {
+        p.uninstall_background = setting.clone();
+        build(&p, &stub(), &out, &mut no_progress()).unwrap();
+        let opened = payload::open(&out).unwrap().expect("要有負載");
+        let m = opened.manifest();
+        assert_eq!(m.uninstall_background, want_image, "{setting:?}");
+        assert_eq!(m.uninstall_plain, want_plain, "{setting:?}");
+    }
+}
+
+#[test]
+fn 沒有背景圖時忽略解除安裝的背景() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let out = t.0.join("setup.exe");
+    let mut p = plan(&src);
+    for setting in [
+        UninstallBackground::Plain,
+        UninstallBackground::Image(t.0.join("missing.png")),
+    ] {
+        p.uninstall_background = setting.clone();
+        build(&p, &stub(), &out, &mut no_progress()).unwrap();
+        let opened = payload::open(&out).unwrap().expect("要有負載");
+        assert_eq!(opened.manifest().uninstall_background, None, "{setting:?}");
+        assert!(!opened.manifest().uninstall_plain, "{setting:?}");
+    }
+}
+
+#[test]
+fn 解除安裝的背景讀不到時打包失敗() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let good = t.0.join("good.png");
+    write_png(&good, 60, 42, [1, 2, 3, 255]);
+    let text = t.0.join("text.png");
+    fs::write(&text, b"hello").unwrap();
+    let missing = t.0.join("missing.png");
+    let out = t.0.join("new.exe");
+    for bad in [&missing, &text] {
+        let mut p = plan(&src);
+        p.background = Some(good.clone());
+        p.uninstall_background = UninstallBackground::Image(bad.clone());
+        let err = build(&p, &stub(), &out, &mut no_progress()).unwrap_err();
+        let ok = if bad == &missing {
+            matches!(err, BuildError::ReadPicture { .. })
+        } else {
+            matches!(err, BuildError::BadPicture { arrow: false, .. })
+        };
+        assert!(ok, "{}：{err}", bad.display());
+        assert!(!out.exists());
+        assert!(!out.with_file_name("new.exe.dew-tmp").exists());
+    }
 }
 
 #[test]

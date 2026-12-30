@@ -49,6 +49,12 @@ ui::texts! {
         en: "--arrow and --no-arrow can't be used together.",
         ja: "--arrow と --no-arrow は同時に指定できません。",
     }
+    USE_UNINSTALL_BACKGROUND_CONFLICT {
+        tw: "--uninstall-background 和 --no-uninstall-background 不能同時使用。",
+        cn: "--uninstall-background 和 --no-uninstall-background 不能同时使用。",
+        en: "--uninstall-background and --no-uninstall-background can't be used together.",
+        ja: "--uninstall-background と --no-uninstall-background は同時に指定できません。",
+    }
     USE_ASPECT {
         tw: "--aspect 只能是 10:7、16:9、4:3、1:1 或 3:4。",
         cn: "--aspect 只能是 10:7、16:9、4:3、1:1 或 3:4。",
@@ -258,6 +264,12 @@ ui::texts! {
         cn: "深色模式的背景图片",
         en: "Background image for dark mode",
         ja: "ダークモードの背景画像",
+    }
+    K_UNINSTALL_BACKGROUND {
+        tw: "解除安裝畫面的背景圖",
+        cn: "卸载界面的背景图片",
+        en: "Uninstaller background image",
+        ja: "アンインストール画面の背景画像",
     }
     K_ASPECT {
         tw: "視窗比例",
@@ -486,6 +498,18 @@ ui::texts! {
         cn: "深色模式使用的背景图片",
         en: "Background image for dark mode",
         ja: "ダークモードで使用する背景画像",
+    }
+    H_UNINSTALL_BACKGROUND {
+        tw: "解除安裝畫面的背景圖。未指定時與安裝畫面相同",
+        cn: "卸载界面的背景图片。未指定时与安装界面相同",
+        en: "Background image for the uninstaller window. Defaults to the installer background",
+        ja: "アンインストール画面の背景画像。省略するとインストール画面と同じ画像を使用",
+    }
+    H_NO_UNINSTALL_BACKGROUND {
+        tw: "解除安裝畫面不使用背景圖",
+        cn: "卸载界面不使用背景图片",
+        en: "Don't use a background image in the uninstaller window",
+        ja: "アンインストール画面で背景画像を使用しない",
     }
     H_ASPECT {
         tw: "視窗比例：10:7、16:9、4:3、1:1 或 3:4。未指定時選擇最接近背景圖的比例",

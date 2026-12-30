@@ -124,6 +124,7 @@ mod tests {
             aspect: builder::Aspect::Standard,
             background: None,
             background_dark: None,
+            uninstall_background: Default::default(),
             arrow: builder::ArrowSource::Builtin,
             scope_default: payload::InstallScope::User,
             scope_locked: false,
