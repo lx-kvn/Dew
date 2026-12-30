@@ -49,7 +49,7 @@ Dew packages a Windows app into a single setup file. To install the app, people 
 - Install and uninstall silently from a script or a deployment tool.
 - Use the icon in your app or your own PNG, with optional rounded corners.
 - Add a background image, choose the shape of the window, and replace the arrow. The uninstaller can use the same background, a different one, or none.
-- Check for new versions of Dew, manually or automatically.
+- Update Dew from **Settings**. Dew installs an update only after it verifies the signature.
 - Dew adds about 1.5 MB to your app. The installer has no runtime to download.
 
 <table>
@@ -121,7 +121,7 @@ Open the `.dew.json` configuration file from the previous version, and click **C
 
 Apps do not update automatically. The installers that Dew makes never connect to the internet.
 
-The Dew app connects to the internet only to check for a new version of Dew. It gets the list of releases from GitHub and sends no information about you or your apps. The automatic check is off by default. You can turn it on or check manually in **Settings**. Dew does not download updates. It only opens the download page.
+The Dew app connects to the internet only to check for and download new versions of Dew. It gets them from GitHub and sends no information about you or your apps. The automatic check is off by default. You can turn it on or check manually in **Settings**. Dew downloads an update only when you click the update button. If you use the ZIP file, Dew opens the download page instead.
 
 ## What an installer changes
 
