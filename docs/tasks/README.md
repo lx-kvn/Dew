@@ -320,6 +320,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [195](m8/195-suggested-location-height.md) | 建議其他安裝位置的頁面使用一般的高度 | 否 | DeepSeek | Opus，畫面由使用者確認 | 完成 |
 | [196](m8/196-background-payload.md) | 安裝檔可以包含背景、比例和箭頭 | 否 | DeepSeek | Opus | 完成 |
 | [197](m8/197-background-build.md) | 打包時處理背景圖和箭頭 | 否 | DeepSeek、Sonnet | Opus | 完成 |
+| [198](m8/198-stage-preview.md) | 打包工具在背景畫出安裝畫面的預覽 | 否 | DeepSeek | Opus | 進行中 |
 
 ## 全部單子共用的規定
 
