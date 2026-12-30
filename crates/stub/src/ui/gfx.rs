@@ -241,6 +241,8 @@ pub struct StageSample {
     /// 內建的箭頭。自訂或不顯示箭頭時是 `None`
     pub arrow: Option<StageMark>,
     pub close: StageMark,
+    /// 目的地是不是資源回收筒。是的時候 [`Gfx`] 才做回收筒的陰影
+    pub trash: bool,
     /// 整張圖片是不是深色的。兩種文字顏色需要的光暈相同時用來決定
     pub dark_image: bool,
 }
@@ -788,6 +790,9 @@ pub struct Gfx {
     /// App 圖示和資料夾各自的影子（照各自的形狀算）
     pub app_shadow: IconShadows,
     pub folder_shadow: IconShadows,
+    /// 資源回收筒的陰影，只有解除安裝的背景圖畫面才有。空的和裝滿的回收筒共用空的那一張的
+    /// 輪廓，所以換圖時陰影不改變。
+    pub trash_shadow: Option<IconShadows>,
 }
 
 impl Gfx {
@@ -822,6 +827,10 @@ impl Gfx {
             let mk =
                 |s: &Option<IWICBitmap>| s.as_ref().and_then(|s| to_d2d(wic, &rt, s, px, dpi).ok());
             let size = rt.GetPixelSize();
+            let trash_shadow = background
+                .and_then(|(_, s)| s)
+                .filter(|s| s.trash)
+                .map(|_| IconShadows::new(wic, &rt, icons.trash.as_ref(), px, dpi));
             let stage = match background {
                 Some((p, Some(s))) => {
                     let (w, h) = (size.width, size.height);
@@ -849,6 +858,7 @@ impl Gfx {
                 d2d: d2d.clone(),
                 app_shadow: IconShadows::new(wic, &rt, icons.app.as_ref(), px, dpi),
                 folder_shadow: IconShadows::new(wic, &rt, icons.folder.as_ref(), px, dpi),
+                trash_shadow,
                 app: mk(&icons.app),
                 folder: mk(&icons.folder),
                 trash: mk(&icons.trash),

@@ -73,7 +73,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use ::ui::i18n::Text;
 
-use payload::InstallScope;
+use payload::{InstallScope, UninstallScreen};
 use stub::busy::{BusyApp, BusyKind, joined_names};
 use stub::elevated::{
     self, DriveError, Driven, Event, Finished, RemoteDesktop, RemoteRecycle, Sender, ToUi,
@@ -98,9 +98,9 @@ use stub::secure;
 use stub::self_delete::{self, ARG_FROM, ARG_PARENT};
 use stub::silent::{self, args::Job, code::Code};
 use stub::ui::{
-    self, AppIcon, Arrow, Aspect, Background, Blocked, Cause, ConflictPrompt, InstallKind, Lang,
-    Location, LocationReason, Mode as UiMode, Notifier, Outcome as UiOutcome, ScopeOption,
-    ScopeTarget, Screen, Worker, texts,
+    self, AppIcon, Arrow, Background, Blocked, Cause, ConflictPrompt, InstallKind, Lang, Location,
+    LocationReason, Mode as UiMode, Notifier, Outcome as UiOutcome, ScopeOption, ScopeTarget,
+    Screen, Worker, texts,
 };
 use stub::undo::{Outcome, Report};
 use stub::uninstall::recycle::{Bin, BinError, Capacity, Leftovers, Recycled};
@@ -864,13 +864,18 @@ fn screen_from_check(check: &Check, lang: Lang) -> Screen {
             image,
             dark: m.background_dark.clone(),
         }),
-        arrow: if m.arrow_hidden {
-            Arrow::Hidden
-        } else if let Some(png) = &m.arrow_png {
-            Arrow::Image(png.clone())
-        } else {
-            Arrow::Builtin
-        },
+        arrow: ui_arrow(m.arrow_hidden, m.arrow_png.as_ref()),
+    }
+}
+
+/// 清單或 `screen.json` 的箭頭設定轉成畫面使用的值。
+fn ui_arrow(hidden: bool, png: Option<&Vec<u8>>) -> Arrow {
+    if hidden {
+        Arrow::Hidden
+    } else if let Some(png) = png {
+        Arrow::Image(png.clone())
+    } else {
+        Arrow::Builtin
     }
 }
 
@@ -2812,6 +2817,8 @@ fn uninstall_screen(
             .filter(|p| plain(p) && p.starts_with(dir))
             .map_or(AppIcon::Stock, AppIcon::Exe),
     };
+    // 安裝時保存的背景圖、比例和箭頭。沒有或不合格時是沒有設定的值
+    let look = stored_screen(&roots);
     Ok(Screen {
         mode: UiMode::Uninstall,
         lang,
@@ -2831,32 +2838,48 @@ fn uninstall_screen(
         }),
         blocked: None,
         elevated,
-        aspect: Aspect::Standard,
-        background: None,
-        arrow: Arrow::Builtin,
+        aspect: look.aspect,
+        arrow: ui_arrow(look.arrow_hidden, look.arrow_png.as_ref()),
+        background: look.background.map(|image| Background {
+            image,
+            dark: look.background_dark,
+        }),
     })
 }
 
-/// 解除安裝資料夾裡安裝時存下的圖示。要在解除安裝資料夾裡、是一般檔案（不是資料夾或連結）、
-/// 不超過清單允許的大小、開頭是 PNG。任何一項不符或讀不到就 `None`，換下一個來源，
-/// 不讓解除安裝因為圖示失敗。內容能不能解碼交給畫圖那邊，解不開會退回一般圖示。
-fn stored_icon(roots: &AllowedRoots) -> Option<Vec<u8>> {
+/// 解除安裝資料夾裡安裝時保存的檔案。要在解除安裝資料夾裡、是一般檔案（不是資料夾或連結）、
+/// 不超過 `max` 個位元組。任何一項不符或讀不到就是 `None`。
+fn stored_file(roots: &AllowedRoots, name: &str, max: usize) -> Option<Vec<u8>> {
     use std::io::Read;
-    let path = roots.uninstall_dir().join(install::ICON_PNG);
+    let path = roots.uninstall_dir().join(name);
     roots.check_in_uninstall_dir(&path).ok()?;
     let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() > payload::MAX_ICON_LEN as u64 {
+    if !meta.is_file() || meta.len() > max as u64 {
         return None;
     }
     // 檢查完到讀之間檔案可能變大：最多讀上限多一個 byte，超過就不要。
     let mut data = Vec::new();
     File::open(&path)
         .ok()?
-        .take(payload::MAX_ICON_LEN as u64 + 1)
+        .take(max as u64 + 1)
         .read_to_end(&mut data)
         .ok()?;
-    (data.len() <= payload::MAX_ICON_LEN && data.starts_with(&payload::PNG_SIGNATURE))
-        .then_some(data)
+    (data.len() <= max).then_some(data)
+}
+
+/// 解除安裝資料夾裡安裝時存下的圖示。檔案要合格而且開頭是 PNG，否則換下一個來源，
+/// 不讓解除安裝因為圖示失敗。內容能不能解碼交給畫圖那邊，解不開會退回一般圖示。
+fn stored_icon(roots: &AllowedRoots) -> Option<Vec<u8>> {
+    stored_file(roots, install::ICON_PNG, payload::MAX_ICON_LEN)
+        .filter(|data| data.starts_with(&payload::PNG_SIGNATURE))
+}
+
+/// 解除安裝資料夾裡安裝時保存的畫面外觀（`screen.json`）。檔案不合格、讀不到或內容不符合格式時
+/// 傳回沒有設定的值，不顯示錯誤，也不讓解除安裝失敗。
+fn stored_screen(roots: &AllowedRoots) -> UninstallScreen {
+    stored_file(roots, install::SCREEN_JSON, payload::MAX_SCREEN_LEN)
+        .and_then(|data| UninstallScreen::from_json(&data).ok())
+        .unwrap_or_default()
 }
 
 /// 讀登錄表的字串值（REG_SZ、REG_EXPAND_SZ，不展開）。沒有或不是字串就 `None`。
@@ -3273,6 +3296,105 @@ mod tests {
 
     use super::*;
     use stub::item::Item as ListItem;
+    use stub::ui::Aspect;
+
+    /// 測試用的圖片：只有 PNG 的檔頭。安裝和讀取只檢查檔頭，不解碼。`tag` 讓內容彼此不同。
+    fn test_picture(tag: u8) -> Vec<u8> {
+        let mut v = payload::PNG_SIGNATURE.to_vec();
+        v.extend_from_slice(&13u32.to_be_bytes());
+        v.extend_from_slice(b"IHDR");
+        v.extend_from_slice(&10u32.to_be_bytes());
+        v.extend_from_slice(&10u32.to_be_bytes());
+        v.extend_from_slice(&[8, 6, 0, 0, 0, tag]);
+        v
+    }
+
+    #[test]
+    fn 解除安裝畫面的外觀_只認合格的_screen_json() {
+        let t = TestEnv::new();
+        let app_id = "0123456789abcdef0123456789abcdef";
+        let roots =
+            AllowedRoots::for_run(&t.env, &t.root.join("Programs").join("Foo"), app_id).unwrap();
+        let udir = roots.uninstall_dir();
+        std::fs::create_dir_all(&udir).unwrap();
+        let path = udir.join(install::SCREEN_JSON);
+        let none = UninstallScreen::default();
+
+        assert_eq!(stored_screen(&roots), none, "沒有這個檔案");
+
+        let want = UninstallScreen {
+            aspect: Aspect::Portrait,
+            background: Some(test_picture(1)),
+            background_dark: Some(test_picture(2)),
+            arrow_png: Some(test_picture(3)),
+            arrow_hidden: false,
+        };
+        let mut json = want.to_json().unwrap();
+        std::fs::write(&path, &json).unwrap();
+        assert_eq!(stored_screen(&roots), want);
+
+        // JSON 結尾的空白不影響內容，用來湊到剛好的大小
+        json.resize(payload::MAX_SCREEN_LEN, b' ');
+        std::fs::write(&path, &json).unwrap();
+        assert_eq!(stored_screen(&roots), want, "剛好等於上限");
+
+        json.push(b' ');
+        std::fs::write(&path, &json).unwrap();
+        assert_eq!(stored_screen(&roots), none, "超過上限");
+
+        std::fs::write(&path, b"not json").unwrap();
+        assert_eq!(stored_screen(&roots), none, "不是 JSON");
+
+        let bad = UninstallScreen {
+            background: Some(b"not an image".to_vec()),
+            ..want
+        };
+        std::fs::write(&path, bad.to_json().unwrap()).unwrap();
+        assert_eq!(stored_screen(&roots), none, "背景不是圖片");
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(stored_screen(&roots), none, "是資料夾");
+    }
+
+    #[test]
+    fn 解除安裝畫面使用安裝時保存的背景() {
+        let files: [(&str, &[u8]); 1] = [("app.exe", b"MZ-fake-main")];
+        for with_background in [true, false] {
+            let t = TestEnv::new();
+            let exe = t.root.join("setup.exe");
+            let mut m = manifest_for(&files);
+            if with_background {
+                m.aspect = Aspect::Portrait;
+                m.background = Some(test_picture(1));
+                m.background_dark = Some(test_picture(2));
+                m.arrow_png = Some(test_picture(3));
+            }
+            write_installer(
+                &exe,
+                &fake_exe(),
+                &m,
+                &[b"MZ-fake-main"],
+                payload::Codec::Xz,
+            );
+            install_default(&t.env, &exe);
+            let journal = roots::uninstall_dir(&t.env, &m.app_id).join(journal::FILE_NAME);
+
+            let s = uninstall_screen(&t.env, &journal, false, Lang::En).unwrap();
+
+            if with_background {
+                assert_eq!(s.aspect, Aspect::Portrait);
+                let background = s.background.expect("背景圖");
+                assert_eq!(background.image, test_picture(1));
+                assert_eq!(background.dark, Some(test_picture(2)));
+                assert!(matches!(&s.arrow, Arrow::Image(data) if *data == test_picture(3)));
+            } else {
+                assert_eq!(s.aspect, Aspect::Standard);
+                assert!(s.background.is_none());
+                assert!(matches!(s.arrow, Arrow::Builtin));
+            }
+        }
+    }
 
     fn busy_app(name: &str) -> BusyApp {
         BusyApp {

@@ -172,7 +172,14 @@ impl Layout {
     /// 資料夾，因為資料夾圖片的下緣有比較多空白。
     fn name_center(&self, target: bool) -> (f32, f32) {
         let (x, y) = if target { self.target } else { self.home };
-        (x, y + if target && self.vertical { 70.0 } else { 82.0 })
+        (
+            x,
+            y + if target && self.vertical {
+                70.0
+            } else {
+                NAME_BELOW
+            },
+        )
     }
 }
 
@@ -185,6 +192,19 @@ const REST_LIFT: f32 = 0.0;
 const NAME_MAX_W: f32 = 160.0;
 /// 資訊區以上至少要有這麼高，結果頁才顯示 App 圖示。
 const STAGE_MIN_H: f32 = 196.0;
+/// 圖片上的名稱和圖示中心的垂直距離。
+const NAME_BELOW: f32 = 82.0;
+/// 解除安裝的完成頁只有資源回收筒，沒有名稱，所以圖片區只需要容納圖示和上下各 16。
+const DONE_MIN_H: f32 = ICON + 32.0;
+/// 資訊區的進度文字、進度條和「復原」之間的間距。
+const PROGRESS_GAP: f32 = 14.0;
+/// 解除安裝可以復原時，進度條至少要有這麼寬。
+const UNDO_BAR_MIN_W: f32 = 60.0;
+/// 盾牌的大小，以及它和目的地名稱的間距。
+const SHIELD_SIZE: f32 = 16.0;
+const SHIELD_GAP: f32 = 6.0;
+/// 名稱的實色底色比內容左右各寬這麼多。
+const PLATE_PAD: f32 = 8.0;
 
 /// 圖片上名稱的文字框。
 fn name_rect((cx, cy): (f32, f32)) -> D2D_RECT_F {
@@ -574,8 +594,10 @@ fn best_breaks(
 struct HomeStage<'a> {
     /// 原位淡影的不透明度
     ghost: f32,
-    /// 資料夾的大小
+    /// 目的地圖示的大小
     scale: f32,
+    /// 資源回收筒裝滿的程度，0 是空的，1 是裝滿的。安裝畫面不使用
+    full: f32,
     /// 畫在圖片區原位的 App 圖示的不透明度
     icon: f32,
     /// 畫在資訊區上面的拖曳中圖示，以及它的不透明度
@@ -816,10 +838,7 @@ impl App {
 
     /// 設定背景圖的平均相對亮度。`None` 代表不畫背景圖（沒有圖片、解不開、高對比）。
     pub fn set_backdrop(&mut self, luminance: Option<f32>) {
-        // 解除安裝畫面沒有背景圖
-        self.backdrop = luminance
-            .filter(|_| self.mode == Mode::Install)
-            .map(|l| l < PHOTO_DARK_BELOW);
+        self.backdrop = luminance.map(|l| l < PHOTO_DARK_BELOW);
         self.progress = self.fitted_progress();
         let aspect = self.s.aspect;
         if self.backdrop.is_none() {
@@ -992,6 +1011,12 @@ impl App {
     /// 資訊區的路徑一列：顯示的路徑、它的文字框和「變更…」的文字框。
     fn bar_path_parts(&self, row: D2D_RECT_F) -> (String, D2D_RECT_F, Option<D2D_RECT_F>) {
         let path = &self.s.install_path;
+        // 解除安裝畫面只有路徑，放不下時縮短到資訊區左右留白以內
+        if self.mode == Mode::Uninstall {
+            let max = self.layout.w - bar::PAD * 2.0;
+            let shown = self.fit_path(path, &self.fonts.bar_path, max);
+            return (shown, row, None);
+        }
         let Some(m) = self.measured.as_ref().filter(|_| self.change_shown()) else {
             return (path.clone(), row, None);
         };
@@ -2703,10 +2728,38 @@ impl App {
     fn undo_ready(&self) -> bool {
         self.prev.is_none()
             && matches!(&self.page, Page::Drag(d)
-                if d.grace.is_some() && d.phase == Phase::Working && d.undo.x > 0.3)
+                if d.grace.is_some() && d.phase == Phase::Working && self.undo_alpha(d) > 0.3)
+    }
+
+    /// 資訊區的進度內容的不透明度。原本的各列淡出完畢之後才淡入。
+    fn bar_content_alpha(d: &Drag) -> f32 {
+        (2.0 * d.bar_vis.x.clamp(0.0, 1.0) - 1.0).max(0.0)
+    }
+
+    /// 「復原」實際畫出來的不透明度。有背景圖時按鈕在資訊區裡，和進度內容一起淡入。
+    fn undo_alpha(&self, d: &Drag) -> f32 {
+        let undo = d.undo.x.clamp(0.0, 1.0);
+        if self.backdrop.is_some() {
+            undo * Self::bar_content_alpha(d)
+        } else {
+            undo
+        }
     }
 
     fn undo_rect(&self) -> D2D_RECT_F {
+        // 有背景圖時「復原」在資訊區的右邊，垂直置中
+        if self.backdrop.is_some() {
+            let layout = self.drag_bar();
+            let right = self.layout.w - bar::PAD;
+            let left = right - self.button_width(self.tr(texts::UNDO));
+            let cy = layout.top + layout.height / 2.0;
+            return rect(
+                left,
+                cy - bar::BUTTON_H / 2.0,
+                right,
+                cy + bar::BUTTON_H / 2.0,
+            );
+        }
         let w = (measure(&self.dw, self.tr(texts::UNDO), &self.fonts.button, 300.0).0 + 48.0)
             .max(88.0)
             .round();
@@ -4223,7 +4276,55 @@ impl App {
     }
 
     fn progress_max_w(&self) -> f32 {
-        ((self.layout.w - bar::PAD * 2.0) * 0.6).floor()
+        let avail = self.layout.w - bar::PAD * 2.0;
+        let max = (avail * 0.6).floor();
+        if self.mode != Mode::Uninstall {
+            return max;
+        }
+        // 解除安裝可以復原時，同一列還有進度條和「復原」，進度條至少要有 [`UNDO_BAR_MIN_W`]
+        let button = self.button_width(self.tr(texts::UNDO));
+        max.min(avail - button - UNDO_BAR_MIN_W - PROGRESS_GAP * 2.0)
+    }
+
+    /// 解除安裝進度條的右端。「復原」淡出時，右端跟著移到資訊區右邊的留白處。
+    fn uninstall_bar_end(&self, undo: f32) -> f32 {
+        let button = self.button_width(self.tr(texts::UNDO));
+        self.layout.w - bar::PAD - (button + PROGRESS_GAP) * undo.clamp(0.0, 1.0)
+    }
+
+    /// 拖曳頁目的地的名稱。
+    fn target_label(&self) -> &'static str {
+        match self.mode {
+            Mode::Install => self.tr(texts::TARGET_INSTALL),
+            Mode::Uninstall => self.tr(texts::TARGET_TRASH),
+        }
+    }
+
+    /// 有背景圖時目的地名稱的筆畫中心。資源回收筒圖片的下緣沒有資料夾那麼多空白，所以直式
+    /// 視窗不把名稱往上移，和圖示的距離與左右排列相同。名稱前面有盾牌時，盾牌和名稱合起來對目的地置中，
+    /// 所以名稱的中心往右移盾牌寬度和間距的一半。
+    fn target_name_center(&self) -> (f32, f32) {
+        let (x, mut y) = self.layout.name_center(true);
+        if self.mode == Mode::Uninstall {
+            y = self.layout.target.1 + NAME_BELOW;
+        }
+        let shift = if self.shows_uninstall_shield() {
+            (SHIELD_SIZE + SHIELD_GAP) / 2.0
+        } else {
+            0.0
+        };
+        (x + shift, y)
+    }
+
+    /// 有背景圖時盾牌的範圍。不顯示盾牌時是 `None`。
+    fn staged_shield_rect(&self) -> Option<D2D_RECT_F> {
+        if !self.shows_uninstall_shield() {
+            return None;
+        }
+        let (cx, cy) = self.target_name_center();
+        let left = cx - self.name_width(1) / 2.0 - SHIELD_GAP - SHIELD_SIZE;
+        let half = SHIELD_SIZE / 2.0;
+        Some(rect(left, cy - half, left + SHIELD_SIZE, cy + half))
     }
 
     /// 量好資訊區裡不會改變的文字。
@@ -4263,15 +4364,20 @@ impl App {
         });
         let path_w = self.bar_path_w();
         let change_w = width(self.tr(texts::CHANGE), &self.fonts.bar_path);
+        // 解除安裝畫面的 `scope` 只用來決定要不要等待權限，沒有勾選框
         let scope_w = self
             .s
             .scope
             .as_ref()
+            .filter(|_| self.mode == Mode::Install)
             .map(|_| 46.0 + width(self.tr(texts::SCOPE_OPTION), &self.fonts.label));
-        let progress_w = width(&self.fitted_progress(), &self.fonts.bar)
-            .max(width(self.tr(texts::PROGRESS_CANCEL), &self.fonts.bar))
-            .min(self.progress_max_w());
-        let name_w = [self.s.name.as_str(), self.tr(texts::TARGET_INSTALL)]
+        let mut progress_w = width(&self.fitted_progress(), &self.fonts.bar);
+        // 解除安裝不能取消，沒有取消中的文字
+        if self.mode == Mode::Install {
+            progress_w = progress_w.max(width(self.tr(texts::PROGRESS_CANCEL), &self.fonts.bar));
+        }
+        let progress_w = progress_w.min(self.progress_max_w());
+        let name_w = [self.s.name.as_str(), self.target_label()]
             .map(|s| self.line_width(s, &self.fonts.name, NAME_MAX_W));
         Measured {
             note,
@@ -4377,19 +4483,16 @@ impl App {
     pub(super) fn stage_sample(&self) -> Option<StageSample> {
         let dark = self.backdrop?;
         let l = self.layout;
-        let name = |text: &str, target: bool| {
-            let center = l.name_center(target);
-            StageName {
-                text: text.to_string(),
-                rect: name_rect(center),
-                center,
-            }
+        let name = |text: &str, center: (f32, f32)| StageName {
+            text: text.to_string(),
+            rect: name_rect(center),
+            center,
         };
         Some(StageSample {
             font: self.fonts.name.clone(),
             names: [
-                name(&self.s.name, false),
-                name(self.tr(texts::TARGET_INSTALL), true),
+                name(&self.s.name, l.name_center(false)),
+                name(self.target_label(), self.target_name_center()),
             ],
             arrow: (self.arrow == ArrowKind::Builtin).then(|| StageMark {
                 center: l.arrow,
@@ -4401,6 +4504,7 @@ impl App {
                 lines: self.close_segments().to_vec(),
                 width: CLOSE_W,
             },
+            trash: self.mode == Mode::Uninstall,
             dark_image: dark,
         })
     }
@@ -4472,9 +4576,11 @@ impl App {
             None => draw(&self.page, 1.0),
         };
         let home = self.home_stage();
-        match &home {
-            Some(h) => self.draw_home(g, t, stage, h),
-            None => pages(&|p, a| self.draw_stage_page(g, t, stage, p, a)),
+        match (&home, self.moving_done_trash()) {
+            (Some(h), _) => self.draw_home(g, t, stage, h),
+            // 兩個完成頁之間只移動資源回收筒，不淡出再淡入，避免閃爍
+            (None, Some(center)) => self.draw_done_trash(g, center, 1.0),
+            (None, None) => pages(&|p, a| self.draw_stage_page(g, t, stage, p, a)),
         }
 
         let k = self.dpi / 96.0;
@@ -4536,21 +4642,26 @@ impl App {
         }
     }
 
-    /// 圖片上的名稱。`center` 是筆畫中心。
+    /// 名稱的實色底色，左右各比內容寬 8。`lead` 是名稱前面的圖示的左緣。
+    fn name_plate((cx, cy): (f32, f32), width: f32, lead: Option<f32>) -> D2D_RECT_F {
+        let half = width / 2.0 + PLATE_PAD;
+        let left = lead.map_or(cx - half, |l| l - PLATE_PAD);
+        rect(left, cy - 11.0, cx + half, cy + 11.0)
+    }
+
+    /// 圖片上的名稱。`center` 是筆畫中心，`lead` 是名稱前面的圖示的左緣。
     fn draw_name(
         &self,
         g: &Gfx,
         (t, stage): (&Theme, &StageStyle),
         (s, width): (&str, f32),
-        (center, look): ((f32, f32), Look),
+        (center, look, lead): ((f32, f32), Look, Option<f32>),
         a: f32,
     ) {
-        let (cx, cy) = center;
         let color = match look {
             Look::Halo(_) => stage.text,
             Look::Solid => {
-                let half = width / 2.0 + 8.0;
-                let plate = rect(cx - half, cy - 11.0, cx + half, cy + 11.0);
+                let plate = Self::name_plate(center, width, lead);
                 self.fill_smooth(g, plate, 5.0, g.color(t.bg, a));
                 t.text
             }
@@ -4564,7 +4675,7 @@ impl App {
         match p {
             Page::Drag(_) => true,
             Page::Info(i) => {
-                let lowest = self.layout.name_center(true).1;
+                let lowest = self.target_name_center().1;
                 i.glyph != Glyph::Check && self.info_bar(i).top >= lowest + 16.0
             }
         }
@@ -4599,6 +4710,10 @@ impl App {
             Page::Drag(d) => d.tgt.x * d.spit.x,
             Page::Info(_) => 1.0,
         };
+        let full = |p: &Page| match p {
+            Page::Drag(d) => f32::from(u8::from(d.absorbed)),
+            Page::Info(_) => 0.0,
+        };
         let Some(prev) = &self.prev else {
             let dragged = match &self.page {
                 Page::Drag(d) => Some((d, 1.0)),
@@ -4607,6 +4722,7 @@ impl App {
             return Some(HomeStage {
                 ghost: ghost(&self.page),
                 scale: scale(&self.page),
+                full: full(&self.page),
                 icon: if dragged.is_some() { 0.0 } else { 1.0 },
                 dragged,
             });
@@ -4629,22 +4745,66 @@ impl App {
         Some(HomeStage {
             ghost: mix(ghost(prev), ghost(&self.page)),
             scale: mix(scale(prev), scale(&self.page)),
+            full: mix(full(prev), full(&self.page)),
             icon,
             dragged,
         })
     }
 
+    /// 解除安裝完成頁上資源回收筒的中心。這個頁面不是解除安裝的完成頁，或圖片區不夠高時是
+    /// `None`。
+    fn done_trash_center(&self, p: &Page) -> Option<(f32, f32)> {
+        let Page::Info(i) = p else {
+            return None;
+        };
+        if self.mode != Mode::Uninstall || i.glyph != Glyph::Check {
+            return None;
+        }
+        let space = self.layout.h - self.info_bar(i).height;
+        (space >= DONE_MIN_H).then(|| (self.layout.w / 2.0, (space / 2.0).round()))
+    }
+
+    /// 換出和換入的兩頁都顯示完成頁的資源回收筒時，資源回收筒這一格的位置。
+    fn moving_done_trash(&self) -> Option<(f32, f32)> {
+        let (x0, y0) = self.done_trash_center(self.prev.as_ref()?)?;
+        let (x1, y1) = self.done_trash_center(&self.page)?;
+        let f = self.fade.x.clamp(0.0, 1.0);
+        Some((x0 + (x1 - x0) * f, y0 + (y1 - y0) * f))
+    }
+
+    /// 資源回收筒的陰影，參數和靜止的 App 圖示、資料夾相同。
+    fn draw_trash_shadow(&self, g: &Gfx, center: (f32, f32), s: f32, a: f32) {
+        if let Some(shadow) = &g.trash_shadow {
+            self.icon_shadow(g, shadow, REST_LIFT, center, s, a);
+        }
+    }
+
+    /// 解除安裝完成頁的圖片區：裝滿的資源回收筒和它的陰影。
+    fn draw_done_trash(&self, g: &Gfx, (cx, cy): (f32, f32), a: f32) {
+        self.draw_trash_shadow(g, (cx, cy), 1.0, a);
+        self.icon(g, g.trash_full.as_ref(), cx, cy, 1.0, a);
+    }
+
     /// 拖曳頁位置的圖片區。被拖曳的 App 圖示另外畫在資訊區的上面。
     fn draw_home(&self, g: &Gfx, t: &Theme, stage: &StageStyle, h: &HomeStage) {
         let l = self.layout;
-        let labels = [self.s.name.as_str(), self.tr(texts::TARGET_INSTALL)];
+        let labels = [self.s.name.as_str(), self.target_label()];
+        let centers = [l.name_center(false), self.target_name_center()];
         // 光暈畫在圖示下面
         for (i, halo) in stage.name_halos.iter().enumerate() {
-            let center = l.name_center(i == 1);
-            self.draw_halo(g, halo.as_ref(), center, stage.names[i], 1.0);
+            self.draw_halo(g, halo.as_ref(), centers[i], stage.names[i], 1.0);
         }
-        self.icon_shadow(g, &g.folder_shadow, REST_LIFT, l.target, h.scale, 1.0);
-        self.icon(g, g.folder.as_ref(), l.target.0, l.target.1, h.scale, 1.0);
+        let (tx, ty) = l.target;
+        if self.mode == Mode::Install {
+            self.icon_shadow(g, &g.folder_shadow, REST_LIFT, l.target, h.scale, 1.0);
+            self.icon(g, g.folder.as_ref(), tx, ty, h.scale, 1.0);
+        } else {
+            self.draw_trash_shadow(g, l.target, h.scale, 1.0);
+            self.icon(g, g.trash.as_ref(), tx, ty, h.scale, 1.0);
+            if h.full > 0.002 {
+                self.icon(g, g.trash_full.as_ref(), tx, ty, h.scale, h.full);
+            }
+        }
         self.draw_staged_arrow(g, t, stage, 1.0);
         let ghost = Theme {
             text: stage.text,
@@ -4653,9 +4813,23 @@ impl App {
         let (hx, hy) = l.home;
         self.silhouette(g, &ghost, g.app.as_ref(), hx, hy, h.ghost);
         for (i, s) in labels.iter().enumerate() {
-            let center = l.name_center(i == 1);
             let name = (*s, self.name_width(i));
-            self.draw_name(g, (t, stage), name, (center, stage.names[i]), 1.0);
+            // 目的地名稱前面有盾牌時，實色底色把盾牌包含在內
+            let lead = self.staged_shield_rect().filter(|_| i == 1).map(|r| r.left);
+            let at = (centers[i], stage.names[i], lead);
+            self.draw_name(g, (t, stage), name, at, 1.0);
+        }
+        if let Some((s, r)) = g.shield.as_ref().zip(self.staged_shield_rect()) {
+            // SAFETY: 一般 Direct2D 呼叫
+            unsafe {
+                g.rt.DrawBitmap(
+                    s,
+                    Some(&r),
+                    1.0,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
         }
         if h.icon > 0.002 {
             self.icon_shadow(g, &g.app_shadow, REST_LIFT, l.home, 1.0, h.icon);
@@ -4673,6 +4847,7 @@ impl App {
                 let h = HomeStage {
                     ghost: d.ghost.x,
                     scale: d.tgt.x * d.spit.x,
+                    full: f32::from(u8::from(d.absorbed)),
                     icon: 0.0,
                     dragged: None,
                 };
@@ -4682,10 +4857,17 @@ impl App {
                 let h = HomeStage {
                     ghost: 0.0,
                     scale: 1.0,
+                    full: 0.0,
                     icon: 1.0,
                     dragged: None,
                 };
                 self.draw_home(g, t, stage, &h);
+            }
+            // 解除安裝完成時 App 已經移除，圖片區只有裝滿的資源回收筒
+            Page::Info(i) if self.mode == Mode::Uninstall && i.glyph == Glyph::Check => {
+                if let Some(center) = self.done_trash_center(p) {
+                    self.draw_done_trash(g, center, a);
+                }
             }
             Page::Info(i) => {
                 let space = self.layout.h - self.info_bar(i).height;
@@ -4698,7 +4880,8 @@ impl App {
                 self.draw_halo(g, stage.name_halos[0].as_ref(), center, look, a);
                 self.icon_shadow(g, &g.app_shadow, REST_LIFT, (cx, cy), 1.0, a);
                 self.icon(g, g.app.as_ref(), cx, cy, 1.0, a);
-                self.draw_name(g, (t, stage), (n, self.name_width(0)), (center, look), a);
+                let name = (n.as_str(), self.name_width(0));
+                self.draw_name(g, (t, stage), name, (center, look, None), a);
             }
         }
     }
@@ -4721,7 +4904,10 @@ impl App {
 
     fn draw_staged_close(&self, g: &Gfx, t: &Theme, stage: &StageStyle) {
         let (x, y) = self.layout.close;
-        self.draw_halo(g, stage.close_halo.as_ref(), (x, y), stage.close, 1.0);
+        // 解除安裝進行中不能關，把關閉鈕調暗，和沒有背景圖的畫面相同
+        let disabled = self.close_disabled();
+        let dim = if disabled { 0.35 } else { 1.0 };
+        self.draw_halo(g, stage.close_halo.as_ref(), (x, y), stage.close, dim);
         let glyph = match stage.close {
             Look::Halo(_) => stage.text,
             Look::Solid => t.text,
@@ -4731,9 +4917,9 @@ impl App {
             self.lines(g, &segments, brush, width);
         };
         if stage.close == Look::Solid {
-            lines(g.color(t.bg, 1.0), CLOSE_W + 5.0);
+            lines(g.color(t.bg, dim), CLOSE_W + 5.0);
         }
-        if self.hover == Hit::Close {
+        if self.hover == Hit::Close && !disabled {
             // SAFETY: 一般 Direct2D 呼叫
             unsafe {
                 g.rt.FillEllipse(
@@ -4746,7 +4932,7 @@ impl App {
                 );
             }
         }
-        lines(g.color(glyph, 1.0), CLOSE_W);
+        lines(g.color(glyph, dim), CLOSE_W);
     }
 
     fn draw_bar_page(&self, g: &Gfx, t: &Theme, p: &Page, a: f32) {
@@ -4762,7 +4948,7 @@ impl App {
         let bv = d.bar_vis.x.clamp(0.0, 1.0);
         // 原本的各列淡出完畢之後，新的內容才淡入
         let rows = a * (1.0 - 2.0 * bv).max(0.0);
-        let content = a * (2.0 * bv - 1.0).max(0.0);
+        let content = a * Self::bar_content_alpha(d);
         if rows > 0.002 {
             if let Some(r) = layout.denied {
                 let text = self.tr(texts::DENIED);
@@ -4800,7 +4986,12 @@ impl App {
             // 多留 1 DIP，量好的寬度不會因為捨入而被截斷
             let r = bar::line_rect(bar::PAD, right + 1.0, cy, 13.0);
             self.text(g, self.progress_text(), &self.fonts.bar, r, t.text, content);
-            let (from, to) = (right + 14.0, w - bar::PAD);
+            let to = if self.mode == Mode::Uninstall {
+                self.uninstall_bar_end(d.undo.x)
+            } else {
+                w - bar::PAD
+            };
+            let from = right + PROGRESS_GAP;
             let fill = (to - from) * d.bar.x.clamp(0.0, 1.0);
             let rr = |len: f32| D2D1_ROUNDED_RECT {
                 rect: rect(from, cy - 2.0, from + len, cy + 2.0),
@@ -4813,6 +5004,19 @@ impl App {
                 if fill > 0.5 {
                     g.rt.FillRoundedRectangle(&rr(fill.max(4.0)), g.color(t.progress, content));
                 }
+            }
+            // 倒數期間的「復原」（倒數完淡出）
+            let ua = self.undo_alpha(d) * a;
+            if ua > 0.002 {
+                let live = self.undo_ready();
+                let hot = live && self.hover == Hit::Button(0);
+                let style = BtnStyle {
+                    primary: false,
+                    hot,
+                    down: hot && self.pressed == Some(Hit::Button(0)),
+                    focused: live && self.focus == Some(0),
+                };
+                self.draw_bar_button(g, t, self.tr(texts::UNDO), &self.undo_rect(), style, ua);
             }
         }
     }
@@ -8761,10 +8965,516 @@ mod background_tests {
             );
             assert_eq!(a.bar.x, 0.0);
         }
-        // 解除安裝畫面沒有背景圖
+        // 解除安裝畫面沒有背景圖時也一樣
         let mut s = screen(Lang::ZhTw, Aspect::Standard, "Haze");
         s.mode = Mode::Uninstall;
-        assert!(make(s, Some(1.0)).stage_sample().is_none());
+        assert!(make(s, None).stage_sample().is_none());
+    }
+
+    // ---------- 解除安裝畫面的背景圖（任務單 201） ----------
+
+    fn uninstall_screen(lang: Lang, aspect: Aspect, name: &str) -> Screen {
+        let mut s = screen(lang, aspect, name);
+        s.mode = Mode::Uninstall;
+        s
+    }
+
+    /// 整台電腦範圍的解除安裝畫面，還沒有系統管理員權限。
+    fn machine_uninstall_screen(lang: Lang, aspect: Aspect, name: &str) -> Screen {
+        let mut s = uninstall_screen(lang, aspect, name);
+        s.scope = Some(ScopeOption {
+            machine: true,
+            enabled: false,
+            other: None,
+        });
+        s
+    }
+
+    /// 資源回收筒圖片看得到的範圍。
+    fn trash_rect((x, y): (f32, f32)) -> D2D_RECT_F {
+        // 依照圖片不透明的部分換算成 128 的大小
+        rect(x - 46.0, y - 58.0, x + 46.0, y + 56.0)
+    }
+
+    fn check_uninstall_drag(a: &App, context: &str) {
+        let Page::Drag(d) = &a.page else {
+            panic!("{context}：應該是拖曳頁");
+        };
+        let l = a.layout;
+        let sample = a.stage_sample().expect("背景圖畫面");
+        assert_eq!(sample.names[1].text, a.tr(texts::TARGET_TRASH), "{context}");
+        let mut stage = vec![
+            icon_rect(l.home),
+            trash_rect(l.target),
+            plate_rect(a, &a.s.name, l.name_center(false)),
+            close_rect(a),
+        ];
+        stage.extend(sample.arrow.as_ref().map(|m| {
+            let (x, y) = m.center;
+            let (hw, hh) = if l.vertical { (9.0, 11.0) } else { (11.0, 9.0) };
+            rect(x - hw, y - hh, x + hw, y + hh)
+        }));
+        let target = a.tr(texts::TARGET_TRASH);
+        let mut plate = plate_rect(a, target, a.target_name_center());
+        // 有盾牌時實色底色向左延伸，延伸後仍然不能碰到其他元素
+        if let Some(shield) = a.staged_shield_rect() {
+            let text_left = a.target_name_center().0 - a.name_width(1) / 2.0;
+            assert!(shield.right <= text_left, "{context}");
+            plate = App::name_plate(a.target_name_center(), a.name_width(1), Some(shield.left));
+            assert_within(&shield, &plate, context);
+        }
+        stage.push(plate);
+        assert_apart(&stage, context);
+        let bar = a.drag_bar();
+        assert_eq!(a.bar.target, bar.height, "{context}");
+        assert_eq!(bar.height, 60.0, "{context}");
+        assert!(bar.scope.is_none() && bar.note.is_none(), "{context}");
+        let above = rect(0.0, 0.0, l.w, bar.top);
+        for r in &stage {
+            assert_within(r, &above, context);
+        }
+        let area = bar_area(a);
+        let mut rows: Vec<D2D_RECT_F> = bar.path.into_iter().collect();
+        rows.extend(bar.denied);
+        assert_apart(&rows, context);
+        for r in &rows {
+            assert_within(r, &area, context);
+        }
+        let (shown, _, change) = a.bar_path_parts(bar.path.expect("路徑"));
+        assert!(change.is_none(), "{context}");
+        let w = measure(&a.dw, &shown, &a.fonts.bar_path, 100_000.0).0;
+        assert!(w <= l.w - 32.0, "{context}：{shown}");
+        for text in [texts::DENIED, texts::WAITING_ELEVATION] {
+            let w = measure(&a.dw, a.tr(text), &a.fonts.bar, 100_000.0).0;
+            assert!(w <= l.w - 32.0, "{context}");
+        }
+        let m = a.measured.as_ref().expect("量好的寬度");
+        let end = a.uninstall_bar_end(d.undo.x);
+        assert!(
+            end - (bar::PAD + m.progress_w + PROGRESS_GAP) >= UNDO_BAR_MIN_W,
+            "{context}：進度條太短"
+        );
+    }
+
+    #[test]
+    fn 解除安裝_五種比例和四種語言的拖曳頁() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for name in ["Haze", LONG_NAME] {
+                    for machine in [false, true] {
+                        let s = if machine {
+                            machine_uninstall_screen(lang, aspect, name)
+                        } else {
+                            uninstall_screen(lang, aspect, name)
+                        };
+                        let ctx = |x: &str| format!("{lang:?} {aspect:?} {name} {machine} {x}");
+                        let mut a = make(s.clone(), Some(1.0));
+                        check_uninstall_drag(&a, &ctx("開始"));
+                        a.shot_dragging();
+                        check_uninstall_drag(&a, &ctx("拖曳中"));
+                        a.shot_working();
+                        check_uninstall_drag(&a, &ctx("解除安裝中"));
+                        let mut a = make(s, Some(0.0));
+                        if machine {
+                            a.shot_waiting();
+                            check_uninstall_drag(&a, &ctx("等待權限"));
+                            let mut a = make(a.s.clone(), Some(0.0));
+                            a.shot_denied();
+                            check_uninstall_drag(&a, &ctx("沒有取得權限"));
+                        } else {
+                            a.shot_grace();
+                            check_uninstall_drag(&a, &ctx("可以復原"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 全部的解除安裝結果。
+    fn uninstall_outcomes(name: &str) -> Vec<Outcome> {
+        let list: Vec<Item> = (0..8)
+            .map(|n| Item::Path(format!("themes\\我的主題很長的名稱 {n} (0.2.0).toml")))
+            .collect();
+        let apps: Vec<BusyApp> = ["甲", name]
+            .iter()
+            .map(|n| BusyApp {
+                name: n.to_string(),
+                kind: BusyKind::Window,
+            })
+            .collect();
+        let done = |kept: Vec<Item>, more, can_recycle| Outcome::Uninstalled {
+            kept,
+            more,
+            can_recycle,
+        };
+        vec![
+            done(vec![], 0, false),
+            done(list.clone(), 3, true),
+            done(list.clone(), 0, false),
+            done(list[..4].to_vec(), 0, true),
+            Outcome::UninstallIncomplete(list),
+            Outcome::UninstallInUse(apps.clone()),
+            Outcome::AppsLeft {
+                apps: apps.clone(),
+                forced: false,
+            },
+            Outcome::AppsLeft { apps, forced: true },
+            Outcome::UninstallFailed { removed: false },
+            Outcome::UninstallFailed { removed: true },
+            Outcome::UninstallInterrupted,
+            Outcome::ElevationDenied,
+        ]
+    }
+
+    /// 有保留檔案的結果頁按下「移到資源回收筒」之後可能收到的結果。
+    fn recycle_results() -> Vec<Option<Recycled>> {
+        let items = |n: usize| {
+            (0..n)
+                .map(|i| Item::Path(format!("設定 {i}.json")))
+                .collect::<Vec<_>>()
+        };
+        let result = |moved, files, dirs| {
+            Some(Recycled {
+                moved,
+                files: items(files),
+                dirs: items(dirs),
+                more: 0,
+            })
+        };
+        vec![None, result(8, 0, 0), result(2, 6, 1), result(1, 0, 3)]
+    }
+
+    fn check_uninstall_result(a: &App, context: &str) {
+        check_info(a, context);
+        let Page::Info(i) = &a.page else {
+            panic!("{context}：應該是結果頁");
+        };
+        let top = a.info_bar(i).top;
+        if i.glyph == Glyph::Check {
+            assert!(!a.at_home(&a.page), "{context}");
+            if let Some(center) = a.done_trash_center(&a.page) {
+                let stage = [trash_rect(center), close_rect(a)];
+                assert_apart(&stage, context);
+                assert_within(&stage[0], &rect(0.0, 0.0, a.layout.w, top), context);
+            }
+        } else if a.at_home(&a.page) {
+            let plate = plate_rect(a, a.tr(texts::TARGET_TRASH), a.target_name_center());
+            assert!(plate.bottom <= top, "{context}");
+        }
+    }
+
+    #[test]
+    fn 解除安裝_五種比例和四種語言的結果頁() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for name in ["Haze", LONG_NAME] {
+                    let s = uninstall_screen(lang, aspect, name);
+                    let ctx = |x: String| format!("{lang:?} {aspect:?} {name} {x}");
+                    for (n, o) in uninstall_outcomes(name).iter().enumerate() {
+                        let mut a = make(s.clone(), Some(1.0));
+                        a.show_result(o);
+                        check_uninstall_result(&a, &ctx(format!("結果 {n}")));
+                    }
+                    let kept = &uninstall_outcomes(name)[1];
+                    let mut a = make(s.clone(), Some(1.0));
+                    a.show_result(kept);
+                    a.shot_recycle(None);
+                    check_uninstall_result(&a, &ctx("等待資源回收筒".into()));
+                    for (n, result) in recycle_results().into_iter().enumerate() {
+                        let mut a = make(s.clone(), Some(1.0));
+                        a.show_result(kept);
+                        a.shot_recycle(Some(result));
+                        check_uninstall_result(&a, &ctx(format!("移動結果 {n}")));
+                    }
+                    let mut a = make(s, Some(1.0));
+                    a.shot_ending(&[]);
+                    check_uninstall_result(&a, &ctx("正在結束".into()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 解除安裝_有背景圖時復原在資訊區的右邊() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for name in ["Haze", LONG_NAME] {
+                    let ctx = format!("{lang:?} {aspect:?} {name}");
+                    let s = uninstall_screen(lang, aspect, name);
+                    let mut a = make(s.clone(), Some(1.0));
+                    a.shot_grace();
+                    let r = a.undo_rect();
+                    let top = a.drag_bar().top;
+                    assert_eq!(r.right, a.layout.w - 16.0, "{ctx}");
+                    assert_eq!((r.top, r.bottom), (top + 15.0, top + 45.0), "{ctx}");
+                    assert_eq!(r.right - r.left, a.button_width(a.tr(texts::UNDO)), "{ctx}");
+                    let m = a.measured.as_ref().expect("量好的寬度");
+                    let text = measure(&a.dw, a.progress_text(), &a.fonts.bar, 100_000.0).0;
+                    assert!(text <= m.progress_w + 1.0, "{ctx}：進度文字放不下");
+                    let from = 16.0 + m.progress_w + 14.0;
+                    let end = a.uninstall_bar_end(1.0);
+                    assert_eq!(end, r.left - 14.0, "{ctx}");
+                    assert!(end - from >= 60.0, "{ctx}：進度條 {}", end - from);
+
+                    // 滑鼠
+                    click_at(&mut a, center(&r));
+                    let Page::Drag(d) = &a.page else {
+                        panic!("{ctx}：應該是拖曳頁");
+                    };
+                    assert!(d.grace.is_none() && d.phase == Phase::Returning, "{ctx}");
+
+                    // 鍵盤
+                    let mut a = make(s, Some(1.0));
+                    a.shot_grace();
+                    a.tab();
+                    a.space();
+                    let Page::Drag(d) = &a.page else {
+                        panic!("{ctx}：應該是拖曳頁");
+                    };
+                    assert!(d.grace.is_none(), "{ctx}");
+                    assert!(!a.actions.contains(&Action::Start), "{ctx}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 解除安裝_復原看得到之後才能按() {
+        for aspect in Aspect::ALL {
+            let mut a = make(uninstall_screen(Lang::ZhTw, aspect, "Haze"), Some(1.0));
+            a.shot_grace();
+            let at = center(&a.undo_rect());
+            // 不透明度是 `undo × (2 × bar_vis - 1)`
+            for (undo, bar_vis, ready) in [
+                (1.0, 0.5, false),
+                (1.0, 0.6, false),
+                (0.5, 0.75, false),
+                (1.0, 0.7, true),
+                (0.5, 1.0, true),
+            ] {
+                let Page::Drag(d) = &mut a.page else {
+                    panic!("應該是拖曳頁");
+                };
+                d.undo.x = undo;
+                d.bar_vis.x = bar_vis;
+                assert_eq!(a.undo_ready(), ready, "{aspect:?} {undo} {bar_vis}");
+                assert_eq!(a.hit(at.0, at.1) == Hit::Button(0), ready);
+            }
+        }
+        // 沒有背景圖時按鈕不在資訊區裡，只看它自己的不透明度
+        let mut a = make(uninstall_screen(Lang::ZhTw, Aspect::Standard, "Haze"), None);
+        a.shot_grace();
+        let Page::Drag(d) = &mut a.page else {
+            panic!("應該是拖曳頁");
+        };
+        d.undo.x = 0.31;
+        d.bar_vis.x = 0.0;
+        assert!(a.undo_ready());
+    }
+
+    #[test]
+    fn 解除安裝_實色底色把盾牌包含在內() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                let a = make(machine_uninstall_screen(lang, aspect, "Haze"), Some(1.0));
+                let shield = a.staged_shield_rect().expect("盾牌");
+                let (cx, cy) = a.target_name_center();
+                let width = a.name_width(1);
+                let plate = App::name_plate((cx, cy), width, Some(shield.left));
+                assert_within(&shield, &plate, &format!("{lang:?} {aspect:?}"));
+                let left = shield.left - plate.left;
+                let right = plate.right - (cx + width / 2.0);
+                assert!((left - 8.0).abs() < 0.01 && (right - 8.0).abs() < 0.01);
+                assert!(((plate.left + plate.right) / 2.0 - a.layout.target.0).abs() < 0.01);
+                // 沒有盾牌時底色以名稱為中心
+                let plain = App::name_plate((cx, cy), width, None);
+                assert!(((plain.left + plain.right) / 2.0 - cx).abs() < 0.01);
+            }
+        }
+    }
+
+    /// 按在指定的位置。按鈕應該點得到。
+    fn click_at(a: &mut App, (x, y): (f32, f32)) {
+        assert_eq!(a.hit(x, y), Hit::Button(0), "按鈕應該點得到");
+        a.mouse_down(x, y);
+        a.mouse_up(x, y, false);
+    }
+
+    #[test]
+    fn 解除安裝_復原淡出時進度條變寬() {
+        for aspect in Aspect::ALL {
+            let a = make(uninstall_screen(Lang::ZhTw, aspect, "Haze"), Some(1.0));
+            let full = a.layout.w - 16.0;
+            let used = a.button_width(a.tr(texts::UNDO)) + 14.0;
+            assert_eq!(a.uninstall_bar_end(1.0), full - used);
+            assert_eq!(a.uninstall_bar_end(0.5), full - used * 0.5);
+            assert_eq!(a.uninstall_bar_end(0.0), full);
+            // 彈簧超出範圍時不跟著超出
+            assert_eq!(a.uninstall_bar_end(1.2), full - used);
+            assert_eq!(a.uninstall_bar_end(-0.2), full);
+        }
+    }
+
+    #[test]
+    fn 解除安裝_整台電腦沒有勾選框也沒有復原() {
+        for aspect in Aspect::ALL {
+            let mut a = make(
+                machine_uninstall_screen(Lang::ZhTw, aspect, "Haze"),
+                Some(1.0),
+            );
+            assert_eq!(a.drag_bar().height, 60.0);
+            assert!(a.drag_bar().scope.is_none());
+            assert!(a.measured.as_ref().expect("量好的寬度").scope_w.is_none());
+            let mid = bar_area(&a).top + 30.0;
+            for x in (20..a.layout.w as u32 - 20).step_by(20) {
+                assert_eq!(a.hit(x as f32, mid), Hit::None, "{aspect:?}");
+            }
+            a.enter();
+            assert_eq!(a.actions, [Action::Start]);
+            for _ in 0..120 {
+                a.advance(1.0 / 60.0);
+                assert!(!a.undo_ready());
+            }
+            let Page::Drag(d) = &a.page else {
+                panic!("應該是拖曳頁");
+            };
+            assert_eq!(a.uninstall_bar_end(d.undo.x), a.layout.w - 16.0);
+        }
+    }
+
+    #[test]
+    fn 解除安裝_盾牌和名稱合起來置中() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                let a = make(machine_uninstall_screen(lang, aspect, "Haze"), Some(1.0));
+                let (cx, cy) = a.target_name_center();
+                let shield = a.staged_shield_rect().expect("盾牌");
+                let half = a.name_width(1) / 2.0;
+                let (x, y) = a.layout.target;
+                assert_eq!(cx, x + 11.0, "{lang:?} {aspect:?}");
+                assert_eq!(cy, y + 82.0);
+                assert!(((shield.left + cx + half) / 2.0 - x).abs() < 0.01);
+                assert!((cx - half - shield.right - 6.0).abs() < 0.01);
+                assert_eq!(shield.right - shield.left, 16.0);
+                assert!(((shield.top + shield.bottom) / 2.0 - cy).abs() < 0.01);
+                let sample = a.stage_sample().expect("背景圖畫面");
+                assert_eq!(sample.names[1].center, (cx, cy));
+            }
+        }
+        // 目前使用者，以及已經有權限時沒有盾牌
+        let mut elevated = machine_uninstall_screen(Lang::ZhTw, Aspect::Standard, "Haze");
+        elevated.elevated = true;
+        for s in [
+            uninstall_screen(Lang::ZhTw, Aspect::Standard, "Haze"),
+            elevated,
+        ] {
+            let a = make(s, Some(1.0));
+            assert!(a.staged_shield_rect().is_none());
+            let (x, y) = a.layout.target;
+            assert_eq!(a.target_name_center(), (x, y + 82.0));
+        }
+    }
+
+    #[test]
+    fn 解除安裝_完成頁只有資源回收筒() {
+        for aspect in Aspect::ALL {
+            let mut a = make(uninstall_screen(Lang::ZhTw, aspect, "Haze"), Some(1.0));
+            a.show_result(&uninstall_outcomes("Haze")[0]);
+            assert!(a.home_stage().is_none(), "{aspect:?}");
+            let expected = (a.layout.w / 2.0, ((a.layout.h - 60.0) / 2.0).round());
+            assert_eq!(a.done_trash_center(&a.page), Some(expected), "{aspect:?}");
+
+            // 圖片區剛好 160 時顯示，再矮就不顯示
+            let Page::Info(i) = &a.page else {
+                panic!("應該是結果頁");
+            };
+            let height = a.info_bar(i).height;
+            a.layout.h = height + 160.0;
+            assert!(a.done_trash_center(&a.page).is_some(), "{aspect:?}");
+            a.layout.h = height + 159.0;
+            assert!(a.done_trash_center(&a.page).is_none(), "{aspect:?}");
+
+            // 兩個完成頁之間移動位置
+            let mut a = make(uninstall_screen(Lang::ZhTw, aspect, "Haze"), Some(1.0));
+            a.show_result(&uninstall_outcomes("Haze")[3]);
+            let from = a.done_trash_center(&a.page);
+            assert!(a.moving_done_trash().is_none());
+            a.start_recycle();
+            a.recycle_done(recycle_results().remove(1));
+            let to = a.done_trash_center(&a.page);
+            if let (Some(from), Some(to)) = (from, to) {
+                assert_eq!(a.moving_done_trash(), Some(from), "{aspect:?}");
+                a.fade.x = 1.0;
+                assert_eq!(a.moving_done_trash(), Some(to), "{aspect:?}");
+            }
+        }
+        // 拖曳頁的回收筒是空的，收下之後裝滿，失敗頁換回空的
+        let mut a = make(
+            uninstall_screen(Lang::ZhTw, Aspect::Standard, "Haze"),
+            Some(1.0),
+        );
+        let full = |a: &App| a.home_stage().expect("使用原位").full;
+        assert_eq!(full(&a), 0.0);
+        a.shot_working();
+        assert_eq!(full(&a), 1.0);
+        a.work_done(Outcome::UninstallFailed { removed: false });
+        settle(&mut a);
+        assert_eq!(full(&a), 0.0);
+    }
+
+    #[test]
+    fn 解除安裝_沒有背景圖時和以前相同() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                let plain = uninstall_screen(lang, aspect, "Haze");
+                // 有設定背景但是畫不出來（解不開或高對比）
+                let mut unusable = make(plain.clone(), Some(1.0));
+                unusable.set_backdrop(None);
+                let mut a = make(plain.clone(), None);
+                assert_eq!(a.layout, Layout::new(aspect));
+                assert_eq!(unusable.layout, a.layout);
+                assert!(unusable.stage_sample().is_none());
+                assert_eq!(unusable.progress, a.progress);
+                let w = (measure(&a.dw, a.tr(texts::UNDO), &a.fonts.button, 300.0).0 + 48.0)
+                    .max(88.0)
+                    .round();
+                let x = ((a.layout.w - w) / 2.0).round();
+                let top = a.layout.undo_top;
+                let expected = rect(x, top, x + w, top + 32.0);
+                assert_eq!(a.undo_rect(), expected);
+                assert_eq!(unusable.undo_rect(), expected);
+
+                // 每一種比例的內容都在視窗內
+                let window = rect(0.0, 0.0, a.layout.w, a.layout.h);
+                let l = a.layout;
+                let label_y = App::label_y(l.target.1);
+                for r in [
+                    icon_rect(l.home),
+                    trash_rect(l.target),
+                    rect(0.0, label_y, 1.0, label_y + 38.0),
+                    rect(0.0, a.progress_y(), 1.0, a.progress_y() + 26.0),
+                    rect(0.0, 340.0 + l.dy, 1.0, 356.0 + l.dy),
+                    expected,
+                ] {
+                    assert_within(&r, &window, &format!("{lang:?} {aspect:?}"));
+                }
+                for o in uninstall_outcomes("Haze") {
+                    a.show_result(&o);
+                    unusable.show_result(&o);
+                    let (Page::Info(i), Page::Info(j)) = (&a.page, &unusable.page) else {
+                        panic!("應該是結果頁");
+                    };
+                    let (x, y) = (a.info_layout(i), unusable.info_layout(j));
+                    assert_eq!(x.buttons, y.buttons);
+                    assert_eq!(x.box_r, y.box_r);
+                    let rects = x.buttons.iter().chain(&x.box_r);
+                    for r in rects {
+                        assert_within(r, &window, &format!("{lang:?} {aspect:?} {o:?}"));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
