@@ -36,6 +36,7 @@ Dew packages a Windows app into a single setup file. To install the app, people 
 - The first time people install your app, they can choose a different folder.
 - If an installation fails or is canceled, the changes made so far are rolled back.
 - Updating replaces only the files that changed. Files that the person edited are kept.
+- After uninstalling, people can move the files they edited to the Recycle Bin.
 - If the app is running during an update or uninstall, Dew offers to close it.
 - The installer follows the Windows display language: English, Traditional Chinese, Simplified Chinese, or Japanese. It also follows light and dark mode.
 
