@@ -151,7 +151,7 @@ impl View {
             texts::DISCARD.get(self.lang),
             &fonts.button,
             l.discard,
-            t.danger_text,
+            t.danger_button,
         );
     }
 }
