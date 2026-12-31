@@ -194,8 +194,6 @@ const NAME_MAX_W: f32 = 160.0;
 const STAGE_MIN_H: f32 = 196.0;
 /// 圖片上的名稱和圖示中心的垂直距離。
 const NAME_BELOW: f32 = 82.0;
-/// 解除安裝的完成頁只有資源回收筒，沒有名稱，所以圖片區只需要容納圖示和上下各 16。
-const DONE_MIN_H: f32 = ICON + 32.0;
 /// 資訊區的進度文字、進度條和「復原」之間的間距。
 const PROGRESS_GAP: f32 = 14.0;
 /// 解除安裝可以復原時，進度條至少要有這麼寬。
@@ -4568,7 +4566,8 @@ impl App {
         let f = self.fade.x.clamp(0.0, 1.0);
         let out = (1.0 - f / FADE_OUT_END).max(0.0);
         let into = ((f - FADE_IN_START) / (1.0 - FADE_IN_START)).clamp(0.0, 1.0);
-        let pages = |draw: &dyn Fn(&Page, f32)| match &self.prev {
+        let stage_out = self.stage_out(f);
+        let pages = |out: f32, draw: &dyn Fn(&Page, f32)| match &self.prev {
             Some(prev) => {
                 self.with_layer(g, out, Matrix3x2::identity(), |a| draw(prev, a));
                 self.with_layer(g, into, Matrix3x2::identity(), |a| draw(&self.page, a));
@@ -4576,11 +4575,12 @@ impl App {
             None => draw(&self.page, 1.0),
         };
         let home = self.home_stage();
-        match (&home, self.moving_done_trash()) {
-            (Some(h), _) => self.draw_home(g, t, stage, h),
-            // 兩個完成頁之間只移動資源回收筒，不淡出再淡入，避免閃爍
-            (None, Some(center)) => self.draw_done_trash(g, center, 1.0),
-            (None, None) => pages(&|p, a| self.draw_stage_page(g, t, stage, p, a)),
+        let done = |p: &Page| self.uninstall_done(p);
+        match &home {
+            Some(h) => self.draw_home(g, t, stage, h),
+            // 兩頁都是解除安裝的完成頁時，圖片區只有背景圖，不需要建立圖層
+            None if done(&self.page) && self.prev.as_ref().is_some_and(done) => {}
+            None => pages(stage_out, &|p, a| self.draw_stage_page(g, t, stage, p, a)),
         }
 
         let k = self.dpi / 96.0;
@@ -4594,7 +4594,7 @@ impl App {
         unsafe {
             g.rt.PushAxisAlignedClip(&rect(0.0, top + line, w, h), D2D1_ANTIALIAS_MODE_ALIASED);
         }
-        pages(&|p, a| self.draw_bar_page(g, t, p, a));
+        pages(out, &|p, a| self.draw_bar_page(g, t, p, a));
         // SAFETY: 和上面的 Push 成對
         unsafe { g.rt.PopAxisAlignedClip() };
 
@@ -4608,10 +4608,21 @@ impl App {
             (None, Page::Drag(d), prev) => {
                 self.draw_dragged(g, d, if prev.is_some() { into } else { 1.0 });
             }
-            (None, Page::Info(_), Some(Page::Drag(d))) => self.draw_dragged(g, d, out),
+            (None, Page::Info(_), Some(Page::Drag(d))) => self.draw_dragged(g, d, stage_out),
             _ => {}
         }
         self.draw_staged_close(g, t, stage);
+    }
+
+    /// 換頁進度是 `f`（0 到 1）時，舊頁的圖片區和拖曳中圖示的不透明度。換到解除安裝的
+    /// 完成頁時淡出整個換頁的時間，讓使用者看得出資源回收筒是淡出的。其他情況和資訊區一樣，
+    /// 進度到 `FADE_OUT_END` 就消失。
+    fn stage_out(&self, f: f32) -> f32 {
+        if self.uninstall_done(&self.page) {
+            1.0 - f
+        } else {
+            (1.0 - f / FADE_OUT_END).max(0.0)
+        }
     }
 
     fn draw_dragged(&self, g: &Gfx, d: &Drag, a: f32) {
@@ -4751,25 +4762,9 @@ impl App {
         })
     }
 
-    /// 解除安裝完成頁上資源回收筒的中心。這個頁面不是解除安裝的完成頁，或圖片區不夠高時是
-    /// `None`。
-    fn done_trash_center(&self, p: &Page) -> Option<(f32, f32)> {
-        let Page::Info(i) = p else {
-            return None;
-        };
-        if self.mode != Mode::Uninstall || i.glyph != Glyph::Check {
-            return None;
-        }
-        let space = self.layout.h - self.info_bar(i).height;
-        (space >= DONE_MIN_H).then(|| (self.layout.w / 2.0, (space / 2.0).round()))
-    }
-
-    /// 換出和換入的兩頁都顯示完成頁的資源回收筒時，資源回收筒這一格的位置。
-    fn moving_done_trash(&self) -> Option<(f32, f32)> {
-        let (x0, y0) = self.done_trash_center(self.prev.as_ref()?)?;
-        let (x1, y1) = self.done_trash_center(&self.page)?;
-        let f = self.fade.x.clamp(0.0, 1.0);
-        Some((x0 + (x1 - x0) * f, y0 + (y1 - y0) * f))
+    /// 這個頁面是不是解除安裝的完成頁。完成頁的圖片區只有背景圖。
+    fn uninstall_done(&self, p: &Page) -> bool {
+        self.mode == Mode::Uninstall && matches!(p, Page::Info(i) if i.glyph == Glyph::Check)
     }
 
     /// 資源回收筒的陰影，參數和靜止的 App 圖示、資料夾相同。
@@ -4777,12 +4772,6 @@ impl App {
         if let Some(shadow) = &g.trash_shadow {
             self.icon_shadow(g, shadow, REST_LIFT, center, s, a);
         }
-    }
-
-    /// 解除安裝完成頁的圖片區：裝滿的資源回收筒和它的陰影。
-    fn draw_done_trash(&self, g: &Gfx, (cx, cy): (f32, f32), a: f32) {
-        self.draw_trash_shadow(g, (cx, cy), 1.0, a);
-        self.icon(g, g.trash_full.as_ref(), cx, cy, 1.0, a);
     }
 
     /// 拖曳頁位置的圖片區。被拖曳的 App 圖示另外畫在資訊區的上面。
@@ -4838,7 +4827,7 @@ impl App {
     }
 
     /// 不使用拖曳頁位置的結果頁：剩下的空間夠高時，只顯示置中的 App 圖示和名稱。
-    /// 拖曳頁一律使用 `draw_home`。
+    /// 解除安裝的完成頁不畫任何東西。拖曳頁一律使用 `draw_home`。
     fn draw_stage_page(&self, g: &Gfx, t: &Theme, stage: &StageStyle, p: &Page, a: f32) {
         let n = &self.s.name;
         match p {
@@ -4863,12 +4852,8 @@ impl App {
                 };
                 self.draw_home(g, t, stage, &h);
             }
-            // 解除安裝完成時 App 已經移除，圖片區只有裝滿的資源回收筒
-            Page::Info(i) if self.mode == Mode::Uninstall && i.glyph == Glyph::Check => {
-                if let Some(center) = self.done_trash_center(p) {
-                    self.draw_done_trash(g, center, a);
-                }
-            }
+            // 解除安裝完成時 App 已經移除，圖片區只有背景圖
+            Page::Info(_) if self.uninstall_done(p) => {}
             Page::Info(i) => {
                 let space = self.layout.h - self.info_bar(i).height;
                 if space < STAGE_MIN_H {
@@ -9153,11 +9138,6 @@ mod background_tests {
         let top = a.info_bar(i).top;
         if i.glyph == Glyph::Check {
             assert!(!a.at_home(&a.page), "{context}");
-            if let Some(center) = a.done_trash_center(&a.page) {
-                let stage = [trash_rect(center), close_rect(a)];
-                assert_apart(&stage, context);
-                assert_within(&stage[0], &rect(0.0, 0.0, a.layout.w, top), context);
-            }
         } else if a.at_home(&a.page) {
             let plate = plate_rect(a, a.tr(texts::TARGET_TRASH), a.target_name_center());
             assert!(plate.bottom <= top, "{context}");
@@ -9377,36 +9357,31 @@ mod background_tests {
     }
 
     #[test]
-    fn 解除安裝_完成頁只有資源回收筒() {
+    fn 解除安裝_完成頁只留下背景圖() {
         for aspect in Aspect::ALL {
-            let mut a = make(uninstall_screen(Lang::ZhTw, aspect, "Haze"), Some(1.0));
-            a.show_result(&uninstall_outcomes("Haze")[0]);
-            assert!(a.home_stage().is_none(), "{aspect:?}");
-            let expected = (a.layout.w / 2.0, ((a.layout.h - 60.0) / 2.0).round());
-            assert_eq!(a.done_trash_center(&a.page), Some(expected), "{aspect:?}");
-
-            // 圖片區剛好 160 時顯示，再矮就不顯示
-            let Page::Info(i) = &a.page else {
-                panic!("應該是結果頁");
+            let screen = || uninstall_screen(Lang::ZhTw, aspect, "Haze");
+            let check = |a: &App, done: bool, context: &str| {
+                assert_eq!(a.uninstall_done(&a.page), done, "{aspect:?} {context}");
+                if done {
+                    assert!(a.home_stage().is_none(), "{aspect:?} {context}");
+                }
             };
-            let height = a.info_bar(i).height;
-            a.layout.h = height + 160.0;
-            assert!(a.done_trash_center(&a.page).is_some(), "{aspect:?}");
-            a.layout.h = height + 159.0;
-            assert!(a.done_trash_center(&a.page).is_none(), "{aspect:?}");
-
-            // 兩個完成頁之間移動位置
-            let mut a = make(uninstall_screen(Lang::ZhTw, aspect, "Haze"), Some(1.0));
-            a.show_result(&uninstall_outcomes("Haze")[3]);
-            let from = a.done_trash_center(&a.page);
-            assert!(a.moving_done_trash().is_none());
-            a.start_recycle();
-            a.recycle_done(recycle_results().remove(1));
-            let to = a.done_trash_center(&a.page);
-            if let (Some(from), Some(to)) = (from, to) {
-                assert_eq!(a.moving_done_trash(), Some(from), "{aspect:?}");
-                a.fade.x = 1.0;
-                assert_eq!(a.moving_done_trash(), Some(to), "{aspect:?}");
+            for (n, o) in uninstall_outcomes("Haze").iter().enumerate() {
+                let mut a = make(screen(), Some(1.0));
+                a.show_result(o);
+                // 前四種是完成頁，其餘是未完成、失敗和使用中等結果頁
+                check(
+                    &a,
+                    matches!(o, Outcome::Uninstalled { .. }),
+                    &format!("結果 {n}"),
+                );
+            }
+            for (n, result) in recycle_results().into_iter().enumerate() {
+                let mut a = make(screen(), Some(1.0));
+                a.show_result(&uninstall_outcomes("Haze")[1]);
+                a.start_recycle();
+                a.recycle_done(result);
+                check(&a, true, &format!("移動結果 {n}"));
             }
         }
         // 拖曳頁的回收筒是空的，收下之後裝滿，失敗頁換回空的
@@ -9421,6 +9396,73 @@ mod background_tests {
         a.work_done(Outcome::UninstallFailed { removed: false });
         settle(&mut a);
         assert_eq!(full(&a), 0.0);
+    }
+
+    #[test]
+    fn 解除安裝_完成時圖片區的淡出比一般換頁慢() {
+        let mut a = make(
+            uninstall_screen(Lang::ZhTw, Aspect::Standard, "Haze"),
+            Some(1.0),
+        );
+        let failed = Outcome::UninstallFailed { removed: false };
+        for (outcome, expected) in [
+            (uninstall_outcomes("Haze").remove(0), [1.0, 0.65, 0.0]),
+            (failed, [1.0, 0.0, 0.0]),
+        ] {
+            a.show_result(&outcome);
+            for (f, alpha) in [0.0, 0.35, 1.0].into_iter().zip(expected) {
+                let got = a.stage_out(f);
+                assert!((got - alpha).abs() < 0.001, "{outcome:?} {f} {got}");
+            }
+        }
+    }
+
+    #[test]
+    fn 安裝_完成時圖片區的淡出不變() {
+        let mut a = make(screen(Lang::ZhTw, Aspect::Standard, "Haze"), Some(1.0));
+        a.show_result(&long_done());
+        assert_eq!(a.stage_out(0.35), 0.0);
+    }
+
+    #[test]
+    fn 解除安裝_完成頁的像素和背景圖相同() {
+        /// `TINY_PNG` 唯一的像素，順序是 BGRA。
+        const COLOR: [u8; 4] = [0x80, 0x40, 0x20, 0xff];
+        let shooter = Shooter::new(Lang::ZhTw, 1.0).unwrap();
+        for aspect in Aspect::ALL {
+            let mut s = uninstall_screen(Lang::ZhTw, aspect, "Haze");
+            s.background = Some(Background {
+                image: TINY_PNG.to_vec(),
+                dark: None,
+            });
+            let done = uninstall_outcomes("Haze").remove(0);
+            let shot = shooter
+                .render(&s, &Scene::Result(done.clone()), false)
+                .unwrap();
+
+            let mut a = make(s, Some(0.0));
+            a.show_result(&done);
+            let Page::Info(i) = &a.page else {
+                panic!("應該是結果頁");
+            };
+            let top = a.info_bar(i).top.floor() as u32;
+            let (cx, cy) = a.layout.close;
+            assert!(top > 0 && top < shot.height, "{aspect:?}");
+            for y in 0..top {
+                for x in 0..shot.width {
+                    // 關閉按鈕和它的光暈
+                    if (x as f32 - cx).abs() <= 32.0 && (y as f32 - cy).abs() <= 32.0 {
+                        continue;
+                    }
+                    let at = ((y * shot.width + x) * 4) as usize;
+                    let pixel = &shot.pixels[at..at + 4];
+                    assert!(
+                        pixel.iter().zip(COLOR).all(|(&p, c)| p.abs_diff(c) <= 1),
+                        "{aspect:?} ({x}, {y}) {pixel:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
