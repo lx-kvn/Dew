@@ -75,6 +75,24 @@ Dew 可以將 Windows 應用程式打包成單一安裝檔。安裝時，只要�
   <tr>
     <td width="50%">
       <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/packager-background-zh-TW-dark.png">
+        <img src="docs/images/packager-background-zh-TW-light.png" alt="Dew 的「安裝畫面」分頁，已選擇背景圖並顯示預覽">
+      </picture>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/background-zh-TW-dark.png">
+        <img src="docs/images/background-zh-TW-light.png" alt="「My App」的安裝畫面，背景是霧中的山和湖">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">加入背景圖</td>
+    <td align="center">加入背景圖的安裝畫面</td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/icon-original-zh-TW-dark.png">
         <img src="docs/images/icon-original-zh-TW-light.png" alt="安裝檔的畫面，方形圖示比旁邊的資料夾大">
       </picture>

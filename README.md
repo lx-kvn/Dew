@@ -75,6 +75,24 @@ Dew packages a Windows app into a single setup file. To install the app, people 
   <tr>
     <td width="50%">
       <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/packager-background-en-dark.png">
+        <img src="docs/images/packager-background-en-light.png" alt="The Installer tab in Dew, with a background image selected and a preview of the installer">
+      </picture>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/background-en-dark.png">
+        <img src="docs/images/background-en-light.png" alt="The installer for My App with a background image of misty mountains and a lake">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">Add a background image</td>
+    <td align="center">Installer with a background image</td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/icon-original-en-dark.png">
         <img src="docs/images/icon-original-en-light.png" alt="The installer showing a square icon that is larger than the folder next to it">
       </picture>

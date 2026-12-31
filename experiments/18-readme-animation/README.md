@@ -29,6 +29,10 @@ python -X utf8 post.py zh-light.raw lossless.webp light 50 1100 1 webp 100
 
 圓角對比圖的圖示由 `roundicon.rs` 產生。它放在 `src/crates/builder/examples/`，呼叫正式的圓角功能。`ui_shots` 以兩種圖示畫出安裝畫面，再由 `still.py` 加上外框。
 
+背景圖的三種截圖在 2027-01-01 新增，在 `../實驗/25-自訂背景/README圖/` 產生。`background.py` 以程式畫出淺色和夜晚的湖景，沒有使用他人的圖片。測試時使用的桌布是 Windows 內建的圖片，不可以放進公開的 README。`background_frame.py` 替截圖加上和其他圖片相同的外框。
+
+打包工具的「安裝畫面」分頁會在預覽中顯示這台電腦真正的安裝路徑，其中包含使用者名稱。拍攝時要在 repo 外的副本把 `stage.rs` 的 `install_path` 改成固定的假路徑，不可以直接使用正式的 `Dew.exe`。
+
 ## 結果
 
 所有檔案都是 1100×805、8 秒、無限重複。
