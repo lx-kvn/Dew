@@ -1,5 +1,6 @@
-//! 安裝畫面的設定：填資料頁的縮圖、選圖子頁的版面和畫畫，以及使用者的選擇和預覽的要求
-//! （任務單 199、203）。換頁和鍵盤焦點的規則在 `view.rs`，系統選單和對話方塊在 `window.rs`。
+//! 安裝畫面的設定：「安裝畫面」分頁的版面和畫畫，以及使用者的選擇和預覽的要求
+//! （任務單 199、203、206）。分頁和鍵盤焦點的規則在 `view.rs`，系統選單和對話方塊在
+//! `window.rs`。切換鈕的畫法和動畫也在這裡，分頁列和預覽的兩組切換鈕共用。
 
 use std::path::{Path, PathBuf};
 
@@ -18,9 +19,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use crate::form::StageSettings;
 use crate::stage::{self, StageDone, StageError, StageReq};
 use crate::texts;
-use crate::view::{
-    App, DropdownDraw, Fonts, Gfx, Hit, Page, W, est_text_w, shade, text_button_width,
-};
+use crate::view::{App, DropdownDraw, Fonts, FormTab, Gfx, Hit, Page, W, shade};
 
 // ---------- 狀態 ----------
 
@@ -81,9 +80,9 @@ pub struct StageState {
     pub error: Option<String>,
     /// 已經儲存在表單的設定無法使用。
     pub broken: Option<String>,
-    /// 子頁的預覽是不是深色。
+    /// 預覽是不是深色。
     pub dark_view: bool,
-    /// 子頁的預覽是不是解除安裝畫面。
+    /// 預覽是不是解除安裝畫面。
     pub uninstall_view: bool,
 }
 
@@ -98,36 +97,35 @@ impl StageState {
     }
 }
 
-/// 一組切換鈕的動畫。
-pub struct ToggleAnim {
-    /// 選取的底色的位置。0 是左半，1 是右半。
+/// 一組切換鈕的動畫。`N` 是選項的數量。
+pub struct ToggleAnim<const N: usize = 2> {
+    /// 選取的底色的位置，單位是選項的索引。
     pub thumb: Spring,
-    /// 左右兩半的游標回應，0 到 1。
-    pub hot: [Spring; 2],
+    /// 各個選項的游標回應，0 到 1。
+    pub hot: [Spring; N],
 }
 
-impl ToggleAnim {
-    /// 底色直接放在選取的一半，沒有游標回應。`right` 代表選取右半。
-    pub fn new(right: bool) -> Self {
+impl<const N: usize> ToggleAnim<N> {
+    /// 底色直接放在第 `selected` 個選項，沒有游標回應。
+    pub fn new(selected: usize) -> Self {
         Self {
-            thumb: Spring::new(if right { 1.0 } else { 0.0 }, 0.3, 1.0),
-            hot: [Spring::new(0.0, 0.15, 1.0); 2],
+            thumb: Spring::new(selected as f32, 0.3, 1.0),
+            hot: [Spring::new(0.0, 0.15, 1.0); N],
         }
     }
 
-    /// 依照選取的一半和游標停在哪一半設定目標，傳回目標有沒有改變。選取的一半按下去沒有
-    /// 作用，所以沒有游標回應。
-    fn aim(&mut self, right: bool, hovered: Option<usize>) -> bool {
-        let selected = usize::from(right);
+    /// 依照選取的選項和游標停在哪一個選項設定目標，傳回目標有沒有改變。選取的選項按下去
+    /// 沒有作用，所以沒有游標回應。
+    fn aim(&mut self, selected: usize, hovered: Option<usize>) -> bool {
         let mut changed = false;
-        let mut set = |spring: &mut Spring, on: bool| {
-            let target = if on { 1.0 } else { 0.0 };
+        let mut set = |spring: &mut Spring, target: f32| {
             changed |= spring.target != target;
             spring.target = target;
         };
-        set(&mut self.thumb, right);
+        set(&mut self.thumb, selected as f32);
         for (i, hot) in self.hot.iter_mut().enumerate() {
-            set(hot, i != selected && hovered == Some(i));
+            let on = i != selected && hovered == Some(i);
+            set(hot, if on { 1.0 } else { 0.0 });
         }
         changed
     }
@@ -135,6 +133,12 @@ impl ToggleAnim {
     fn settle(&mut self) {
         self.thumb.settle();
         self.hot.iter_mut().for_each(Spring::settle);
+    }
+
+    /// 底色直接到位，游標回應歸零。換頁時使用。
+    pub(crate) fn calm(&mut self) {
+        self.thumb.settle();
+        self.hot = [Spring::new(0.0, 0.15, 1.0); N];
     }
 
     /// 推進一格，傳回還在不在動。
@@ -309,36 +313,57 @@ impl App {
         self.sync_toggles();
     }
 
-    /// 切換子頁的預覽是安裝畫面還是解除安裝畫面。
+    /// 切換預覽是安裝畫面還是解除安裝畫面。
     pub fn set_uninstall_view(&mut self, uninstall: bool) {
         self.stage.uninstall_view = uninstall;
         self.sync_toggles();
     }
 
-    /// 切換子頁的預覽是淺色還是深色。
+    /// 切換預覽是淺色還是深色。
     pub fn set_dark_view(&mut self, dark: bool) {
         self.stage.dark_view = dark;
         self.sync_toggles();
     }
 
-    /// 依照目前的選取和游標位置設定兩組切換鈕的動畫目標。
+    /// 系統的深淺色改變。預覽原本和 App 的深淺色相同時跟著改變，切換鈕直接到位。使用者
+    /// 已經把預覽切到另一種時不變。
+    pub fn set_system_dark(&mut self, dark: bool) {
+        if dark == self.dark {
+            return;
+        }
+        let follow = self.stage.dark_view == self.dark;
+        self.dark = dark;
+        if follow {
+            self.set_dark_view(dark);
+            self.theme_toggle.thumb.settle();
+        }
+    }
+
+    /// 依照目前的選取和游標位置設定分頁列和兩組切換鈕的動畫目標。
     pub fn sync_toggles(&mut self) {
-        let hover = self.hover.filter(|_| self.page == Page::Stage);
-        let half = |hits: [Hit; 2]| hits.iter().position(|h| hover == Some(*h));
-        let view = half([Hit::StageInstallView, Hit::StageUninstallView]);
-        let theme = half([Hit::StageLightView, Hit::StageDarkView]);
-        let mut changed = self.view_toggle.aim(self.stage.uninstall_view, view);
-        changed |= self.theme_toggle.aim(self.stage.dark_view, theme);
+        let hover = self.hover.filter(|_| self.page == Page::Form);
+        let index = |hits: &[Hit]| hits.iter().position(|h| hover == Some(*h));
+        let tab = index(&FormTab::ALL.map(Hit::Tab));
+        let view = index(&[Hit::StageInstallView, Hit::StageUninstallView]);
+        let theme = index(&[Hit::StageLightView, Hit::StageDarkView]);
+        let mut changed = self.tab_toggle.aim(self.tab as usize, tab);
+        changed |= self
+            .view_toggle
+            .aim(usize::from(self.stage.uninstall_view), view);
+        changed |= self
+            .theme_toggle
+            .aim(usize::from(self.stage.dark_view), theme);
         if changed {
             self.kick();
             if self.reduced {
+                self.tab_toggle.settle();
                 self.view_toggle.settle();
                 self.theme_toggle.settle();
             }
         }
     }
 
-    /// 把拖到子頁的圖片當作背景圖。預覽解除安裝畫面而且有背景圖時，當作解除安裝畫面的
+    /// 把拖到「安裝畫面」分頁的圖片當作背景圖。預覽解除安裝畫面而且有背景圖時，當作解除安裝畫面的
     /// 背景圖。
     pub fn drop_on_stage(&mut self, path: PathBuf) {
         let target = if self.stage.uninstall_view && self.stage_has_background() {
@@ -441,20 +466,18 @@ impl App {
         Some(Menu { items, checked })
     }
 
-    /// 目前頁面的預覽圖最大的寬和高（像素）。
+    /// 預覽圖最大的寬和高（像素）。
     fn stage_fit(&self) -> (u32, u32) {
-        let area = if self.page == Page::Stage {
-            preview_area()
-        } else {
-            thumb_area()
-        };
+        let area = preview_area();
         let px = |v: f32| (v * self.dpi / 96.0).round() as u32;
         (px(area.right - area.left), px(area.bottom - area.top))
     }
 
     /// 需要新的預覽時傳回要求，不需要時傳回 `None`。
     pub fn stage_request(&mut self) -> Option<StageReq> {
-        if !matches!(self.page, Page::Form | Page::Stage) {
+        // 在其他分頁也要求預覽。切換到「安裝畫面」時可以立刻看到，不能使用的圖片也能在
+        // 其他分頁發現
+        if self.page != Page::Form {
             return None;
         }
         // 圖示還沒有算好時不要求，才不會先出現錯誤的圖示
@@ -462,11 +485,7 @@ impl App {
         let form = self.form.as_ref()?;
         let key = StageKey {
             lang: self.lang,
-            dark: if self.page == Page::Stage {
-                self.stage.dark_view
-            } else {
-                self.dark
-            },
+            dark: self.stage.dark_view,
             name: form.name.trim().to_string(),
             version: form.version.clone(),
             folder: form.folder_name(),
@@ -474,8 +493,7 @@ impl App {
             machine: form.scope_default() == payload::InstallScope::Machine,
             changeable: !form.scope_locked(),
             settings: self.stage_shown()?,
-            // 填資料頁的縮圖一律是安裝畫面
-            uninstall: self.page == Page::Stage && self.stage.uninstall_view,
+            uninstall: self.stage.uninstall_view,
             scale: self.dpi / 96.0,
             fit: self.stage_fit(),
         };
@@ -558,90 +576,68 @@ impl App {
 
 // ---------- 版面 ----------
 
-/// 縮圖放置的範圍。
-pub fn thumb_area() -> D2D_RECT_F {
-    rect(32.0, 292.0, 160.0, 382.0)
-}
+/// 左欄五個選單的左緣和右緣。
+const LIST_X: f32 = 32.0;
+const LIST_R: f32 = 200.0;
+/// 右欄預覽的左緣和右緣。
+const PREVIEW_X: f32 = 224.0;
+const PREVIEW_R: f32 = W - 32.0;
 
-/// 子頁的預覽放置的範圍。
+/// 預覽放置的範圍。
 pub fn preview_area() -> D2D_RECT_F {
-    rect(32.0, 28.0, 336.0, 274.0)
+    rect(PREVIEW_X, 88.0, PREVIEW_R, 334.0)
 }
 
-/// 填資料頁的標籤「安裝畫面」。
-pub fn entry_label_rect() -> D2D_RECT_F {
-    rect(32.0, 272.0, 160.0, 288.0)
-}
-
-/// 「變更…」的點擊範圍：估計的文字範圍上下左右各加 4。
-pub fn change_rect(lang: Lang) -> D2D_RECT_F {
-    let w = est_text_w(texts::STAGE_CHANGE.get(lang));
-    rect(160.0 - w - 4.0, 268.0, 164.0, 292.0)
-}
-
-/// 填資料頁上開啟子頁的兩個範圍。「變更…」要放在前面，捲動到可見時使用第一個。
-pub fn entry_layout(lang: Lang) -> [(Hit, D2D_RECT_F); 2] {
-    [
-        (Hit::StageEdit, change_rect(lang)),
-        (Hit::StageEdit, thumb_area()),
-    ]
-}
-
-/// 子頁右欄各項的標籤和標籤的 y。
+/// 左欄各項的標籤和標籤的 y。
 const LABELS: [(Text, f32); 5] = [
-    (texts::STAGE_BACKGROUND, 28.0),
-    (texts::STAGE_DARK, 98.0),
-    (texts::STAGE_UNINSTALL, 168.0),
-    (texts::STAGE_ASPECT, 238.0),
-    (texts::STAGE_ARROW, 308.0),
+    (texts::STAGE_BACKGROUND, 68.0),
+    (texts::STAGE_DARK, 142.0),
+    (texts::STAGE_UNINSTALL, 216.0),
+    (texts::STAGE_ASPECT, 290.0),
+    (texts::STAGE_ARROW, 364.0),
 ];
-const SIDE_X: f32 = 360.0;
-const SIDE_R: f32 = W - 32.0;
 
 fn label_rect(y: f32) -> D2D_RECT_F {
-    rect(SIDE_X, y, SIDE_R, y + 16.0)
+    rect(LIST_X, y, LIST_R, y + 16.0)
 }
 
 fn box_rect(label_y: f32) -> D2D_RECT_F {
-    rect(SIDE_X, label_y + 20.0, SIDE_R, label_y + 50.0)
+    rect(LIST_X, label_y + 20.0, LIST_R, label_y + 50.0)
+}
+
+/// 右欄的標籤「預覽」。
+fn preview_label_rect() -> D2D_RECT_F {
+    rect(PREVIEW_X, 68.0, PREVIEW_R, 84.0)
+}
+
+/// 沒有背景圖時顯示拖放提示的範圍。這時預覽是 10:7，下緣在提示的上面。
+fn drop_hint_rect() -> D2D_RECT_F {
+    rect(PREVIEW_X, 308.0, PREVIEW_R, 324.0)
 }
 
 /// 「安裝」和「解除安裝」的切換鈕整體。寬度和預覽的範圍相同。
 fn view_toggle_rect() -> D2D_RECT_F {
-    rect(32.0, 290.0, 336.0, 320.0)
+    rect(PREVIEW_X, 346.0, PREVIEW_R, 376.0)
 }
 
 /// 「淺色」和「深色」的切換鈕整體。
 fn theme_toggle_rect() -> D2D_RECT_F {
-    rect(32.0, 328.0, 336.0, 358.0)
+    rect(PREVIEW_X, 384.0, PREVIEW_R, 414.0)
 }
 
-/// 切換鈕的左右兩半。
-fn halves(r: D2D_RECT_F) -> [D2D_RECT_F; 2] {
-    let middle = (r.left + r.right) / 2.0;
-    [
-        rect(r.left, r.top, middle, r.bottom),
-        rect(middle, r.top, r.right, r.bottom),
-    ]
+/// 把切換鈕由左到右分成 `N` 等分。
+pub(crate) fn segments<const N: usize>(r: D2D_RECT_F) -> [D2D_RECT_F; N] {
+    let step = (r.right - r.left) / N as f32;
+    std::array::from_fn(|i| {
+        let left = r.left + step * i as f32;
+        rect(left, r.top, left + step, r.bottom)
+    })
 }
 
-/// 「完成」。`dy` 和填資料頁底部那一排的位移相同。
-pub fn done_rect(lang: Lang, dy: f32) -> D2D_RECT_F {
-    let w = text_button_width(texts::DONE.get(lang), 80.0);
-    rect(SIDE_R - w, 398.0 + dy, SIDE_R, 430.0 + dy)
-}
-
-/// 提示或錯誤的範圍，最多兩行。
-pub fn hint_rect(lang: Lang, dy: f32) -> D2D_RECT_F {
-    let done = done_rect(lang, dy);
-    let center = (done.top + done.bottom) / 2.0;
-    rect(32.0, center - 18.0, done.left - 16.0, center + 18.0)
-}
-
-/// 子頁上可以點的東西，順序就是 Tab 的順序。
-pub fn layout(lang: Lang, dy: f32) -> Vec<(Hit, D2D_RECT_F)> {
-    let [install_view, uninstall_view] = halves(view_toggle_rect());
-    let [light_view, dark_view] = halves(theme_toggle_rect());
+/// 「安裝畫面」分頁上可以點的東西，順序就是 Tab 的順序。
+pub fn layout() -> Vec<(Hit, D2D_RECT_F)> {
+    let [install_view, uninstall_view] = segments(view_toggle_rect());
+    let [light_view, dark_view] = segments(theme_toggle_rect());
     vec![
         (Hit::StageBackground, box_rect(LABELS[0].1)),
         (Hit::StageDark, box_rect(LABELS[1].1)),
@@ -652,19 +648,12 @@ pub fn layout(lang: Lang, dy: f32) -> Vec<(Hit, D2D_RECT_F)> {
         (Hit::StageUninstallView, uninstall_view),
         (Hit::StageLightView, light_view),
         (Hit::StageDarkView, dark_view),
-        (Hit::StageDone, done_rect(lang, dy)),
     ]
 }
 
 /// 預覽圖在 `area` 中的位置。圖片是依照 `fit` 畫的時候，一個圖片像素對一個螢幕像素。
 /// 大小不符時（新的圖片還沒有畫好）等比例縮放到 `area`。
-pub fn place(
-    area: D2D_RECT_F,
-    shot: (u32, u32),
-    fit: (u32, u32),
-    dpi: f32,
-    center: bool,
-) -> D2D_RECT_F {
+pub fn place(area: D2D_RECT_F, shot: (u32, u32), fit: (u32, u32), dpi: f32) -> D2D_RECT_F {
     let k = dpi / 96.0;
     let (area_w, area_h) = (area.right - area.left, area.bottom - area.top);
     let (w, h) = shot;
@@ -676,12 +665,8 @@ pub fn place(
         (w as f32 * s, h as f32 * s)
     };
     let snap = |v: f32| (v * k).round() / k;
-    let left = if center {
-        area.left + (area_w - w) / 2.0
-    } else {
-        area.left
-    };
-    let (left, top) = (snap(left), snap(area.top));
+    // 左右置中，上緣對齊
+    let (left, top) = (snap(area.left + (area_w - w) / 2.0), snap(area.top));
     rect(left, top, left + w, top + h)
 }
 
@@ -758,17 +743,11 @@ fn ring(g: &Gfx, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
 }
 
 /// 畫預覽圖和外圍的細線。
-fn draw_shot(app: &App, g: &Gfx, shot: &Shot, area: D2D_RECT_F, center: bool) {
+fn draw_shot(app: &App, g: &Gfx, shot: &Shot, area: D2D_RECT_F) {
     let Some(bmp) = &g.stage else {
         return;
     };
-    let to = place(
-        area,
-        (shot.width, shot.height),
-        app.stage_fit(),
-        app.dpi,
-        center,
-    );
+    let to = place(area, (shot.width, shot.height), app.stage_fit(), app.dpi);
     let line = D2D1_COLOR_F {
         r: 128.0 / 255.0,
         g: 128.0 / 255.0,
@@ -789,66 +768,29 @@ fn draw_shot(app: &App, g: &Gfx, shot: &Shot, area: D2D_RECT_F, center: bool) {
     }
 }
 
-/// 填資料頁左下方的標籤、「變更…」和縮圖。
-pub fn draw_entry(app: &App, g: &Gfx, fonts: &Fonts) {
-    let t = app.theme();
-    let lang = app.lang;
-    let change = texts::STAGE_CHANGE.get(lang);
-    let label = entry_label_rect();
-    let left = label.right - fonts.width(change, &fonts.label);
-    // 標籤和「變更…」在同一列。標籤太長時由字型格式加上「…」，兩者才不會疊在一起
-    draw_text(
-        g,
-        texts::STAGE_TITLE.get(lang),
-        &fonts.label,
-        rect(label.left, label.top, left - 4.0, label.bottom),
-        t.sub,
-    );
-    let color = if app.hover == Some(Hit::StageEdit) {
-        t.accent_hover
-    } else {
-        t.accent
-    };
-    // 右邊多留 1 DIP，寬度的進位誤差才不會讓文字被截斷
-    draw_text(
-        g,
-        change,
-        &fonts.label,
-        rect(left, label.top, label.right + 1.0, label.bottom),
-        color,
-    );
-    match &app.stage.shot {
-        Some(shot) => draw_shot(app, g, shot, thumb_area(), true),
-        None => {
-            // SAFETY: 一般 COM 呼叫
-            unsafe { g.rt.FillRectangle(&thumb_area(), solid(g, t.track)) };
-        }
-    }
-    if app.kfocus == Some(Hit::StageEdit) {
-        ring(g, change_rect(lang), 6.0, t.accent);
-    }
-}
-
-/// 兩個選項的切換鈕。`options` 是左右兩半的作用、文字和是否選取。
-fn draw_toggle(
+/// 兩個或三個選項的切換鈕。`options` 是由左到右各個選項的作用、文字，以及文字要不要使用
+/// 紅色。`selected` 是選取的選項。
+pub(crate) fn draw_toggle<const N: usize>(
     app: &App,
     g: &Gfx,
     fonts: &Fonts,
-    anim: &ToggleAnim,
+    anim: &ToggleAnim<N>,
     all: D2D_RECT_F,
-    options: [(Hit, Text, bool); 2],
+    selected: usize,
+    options: [(Hit, Text, bool); N],
 ) {
     let t = app.theme();
     fill_rounded(g, all, 8.0, t.btn2);
-    let selected = if app.dark {
+    let thumb_color = if app.dark {
         hex(0x636366, 1.0)
     } else {
         hex(0xffffff, 1.0)
     };
     let inner = |r: D2D_RECT_F| rect(r.left + 2.0, r.top + 2.0, r.right - 2.0, r.bottom - 2.0);
+    let parts: [D2D_RECT_F; N] = segments(all);
     // 游標回應畫在選取的底色下面
-    for (((hit, _, on), r), hot) in options.into_iter().zip(halves(all)).zip(anim.hot) {
-        let down = !on && app.pressed == Some(hit) && app.hover == Some(hit);
+    for (i, (((hit, ..), r), hot)) in options.iter().zip(parts).zip(&anim.hot).enumerate() {
+        let down = i != selected && app.pressed == Some(*hit) && app.hover == Some(*hit);
         // 按住時直接使用加強的顏色，不經過彈簧，按下的當下就看得到
         let fill = if down {
             shade(t.btn2_hover, app.dark)
@@ -862,24 +804,38 @@ fn draw_toggle(
             fill_rounded(g, inner(r), 6.0, fill);
         }
     }
-    let [left, right] = halves(all).map(inner);
-    let shift = (right.left - left.left) * anim.thumb.x.clamp(0.0, 1.0);
-    let thumb = rect(left.left + shift, left.top, left.right + shift, left.bottom);
-    fill_rounded(g, thumb, 6.0, selected);
-    for ((hit, label, _), r) in options.into_iter().zip(halves(all)) {
-        draw_text(g, label.get(app.lang), &fonts.button, r, t.text);
+    let first = inner(parts[0]);
+    let step = (all.right - all.left) / N as f32;
+    let shift = step * anim.thumb.x.clamp(0.0, (N - 1) as f32);
+    let thumb = rect(
+        first.left + shift,
+        first.top,
+        first.right + shift,
+        first.bottom,
+    );
+    fill_rounded(g, thumb, 6.0, thumb_color);
+    for ((hit, label, bad), r) in options.into_iter().zip(parts) {
+        let color = if bad { t.danger_text } else { t.text };
+        draw_text(g, label.get(app.lang), &fonts.button, r, color);
         if app.kfocus == Some(hit) {
             ring(g, r, 8.0, t.accent);
         }
     }
 }
 
-/// 子頁。
-pub fn draw(app: &App, g: &Gfx, fonts: &Fonts, button: &dyn Fn(Hit, &str, bool)) {
+/// 「安裝畫面」分頁。
+pub fn draw(app: &App, g: &Gfx, fonts: &Fonts) {
     let t = app.theme();
     let lang = app.lang;
+    draw_text(
+        g,
+        texts::STAGE_PREVIEW.get(lang),
+        &fonts.label,
+        preview_label_rect(),
+        t.sub,
+    );
     if let Some(shot) = &app.stage.shot {
-        draw_shot(app, g, shot, preview_area(), true);
+        draw_shot(app, g, shot, preview_area());
     }
     let Some(shown) = app.stage_shown() else {
         return;
@@ -950,60 +906,41 @@ pub fn draw(app: &App, g: &Gfx, fonts: &Fonts, button: &dyn Fn(Hit, &str, bool))
         );
     }
 
-    let uninstall = app.stage.uninstall_view;
     draw_toggle(
         app,
         g,
         fonts,
         &app.view_toggle,
         view_toggle_rect(),
+        usize::from(app.stage.uninstall_view),
         [
-            (Hit::StageInstallView, texts::STAGE_VIEW_INSTALL, !uninstall),
-            (
-                Hit::StageUninstallView,
-                texts::STAGE_VIEW_UNINSTALL,
-                uninstall,
-            ),
+            (Hit::StageInstallView, texts::STAGE_VIEW_INSTALL, false),
+            (Hit::StageUninstallView, texts::STAGE_VIEW_UNINSTALL, false),
         ],
     );
-    let dark = app.stage.dark_view;
     draw_toggle(
         app,
         g,
         fonts,
         &app.theme_toggle,
         theme_toggle_rect(),
+        usize::from(app.stage.dark_view),
         [
-            (Hit::StageLightView, texts::STAGE_LIGHT, !dark),
-            (Hit::StageDarkView, texts::STAGE_NIGHT, dark),
+            (Hit::StageLightView, texts::STAGE_LIGHT, false),
+            (Hit::StageDarkView, texts::STAGE_NIGHT, false),
         ],
     );
 
-    button(Hit::StageDone, texts::DONE.get(lang), true);
-
-    let error = app.stage.error.as_ref().or(app.stage.broken.as_ref());
-    let (hint, color) = match error {
-        Some(e) => (e.as_str(), t.danger_text),
-        None if !has_background => (texts::STAGE_DROP_HINT.get(lang), t.sub),
-        None => return,
-    };
-    let area = hint_rect(lang, app.stage_dy());
-    let width = area.right - area.left;
-    let shown = fonts.fit(hint, &fonts.hint, width, 2);
-    // `hint` 格式從上面開始排，所以依照行數決定上緣，整段才會和「完成」垂直置中
-    let half = if fonts.fits_one_line(&shown, &fonts.hint, width) {
-        8.0
-    } else {
-        16.0
-    };
-    let center = (area.top + area.bottom) / 2.0;
-    draw_text(
-        g,
-        &shown,
-        &fonts.hint,
-        rect(area.left, center - half, area.right, center + half + 2.0),
-        color,
-    );
+    // 錯誤顯示在底部的紅字，這裡只有拖放的提示
+    if !has_background {
+        draw_text(
+            g,
+            texts::STAGE_DROP_HINT.get(lang),
+            &fonts.hint,
+            drop_hint_rect(),
+            t.sub,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1013,10 +950,7 @@ mod tests {
     use ui::text;
 
     use super::*;
-    use crate::view::{
-        FIELD_X, Loaded, Stop, adv_toggle_rect, change_folder_rect, field_box, form_dy,
-        form_error_rect, form_height, info_rect, make_rect, page_height, reset_rect,
-    };
+    use crate::view::{FormTab, Loaded, Stop, form_height};
 
     fn scan(folder: &str) -> Scan {
         Scan {
@@ -1046,7 +980,7 @@ mod tests {
                 config.map(|c| (PathBuf::from("Nope").join("app.dew.json"), c)),
             )),
         });
-        app.view_h = page_height(app.page, app.adv_open);
+        app.view_h = form_height();
         give_icon(&mut app, 1);
         app
     }
@@ -1090,6 +1024,16 @@ mod tests {
         app.form.as_ref().unwrap().stage()
     }
 
+    /// 切換到「安裝畫面」分頁。
+    fn open_stage(app: &mut App) {
+        app.set_tab(FormTab::Stage, false);
+    }
+
+    /// 切換回「程式」分頁。
+    fn leave_stage(app: &mut App) {
+        app.set_tab(FormTab::App, false);
+    }
+
     fn can_fill(app: &mut App) {
         app.user_typed(1, "1.0");
         app.user_typed(3, "com.example.app");
@@ -1099,7 +1043,7 @@ mod tests {
     fn 選擇背景圖之後收到成功的結果才寫進表單() {
         let mut app = app();
         answer(&mut app, Aspect::Standard);
-        app.open_stage(false);
+        open_stage(&mut app);
         let before = form_stage(&app);
         app.choose_stage(background("a.jpg"), false);
         let req = app.stage_request().unwrap();
@@ -1118,8 +1062,8 @@ mod tests {
     fn 選擇失敗時表單和預覽不變並以原本的設定重新要求一次() {
         let mut app = app();
         answer(&mut app, Aspect::Standard);
-        app.open_stage(false);
-        answer(&mut app, Aspect::Standard);
+        open_stage(&mut app);
+        assert!(app.stage_request().is_none());
         let (before, shot, version) = (form_stage(&app), app.stage.shot.clone(), app.stage.version);
         app.choose_stage(background("掃描檔.png"), true);
         let req = app.stage_request().unwrap();
@@ -1141,27 +1085,27 @@ mod tests {
     }
 
     #[test]
-    fn 回到填資料頁時清除沒有套用的選擇的錯誤() {
+    fn 切換分頁時清除沒有套用的選擇的錯誤() {
         let mut app = app();
         answer(&mut app, Aspect::Standard);
-        app.open_stage(false);
+        open_stage(&mut app);
         app.choose_stage(background("a.jpg"), true);
         let req = app.stage_request().unwrap();
         app.finish_stage(req.gen_id, Err(bad_picture("a.jpg", false)));
         assert!(app.stage.error.is_some());
-        app.close_stage(false);
+        leave_stage(&mut app);
         assert_eq!(app.stage.error, None);
         assert_eq!(app.form_error(), None);
     }
 
     #[test]
-    fn 離開子頁之後才失敗的選擇在填資料頁顯示錯誤() {
+    fn 離開安裝畫面分頁之後才失敗的選擇仍然顯示錯誤() {
         let mut app = app();
         answer(&mut app, Aspect::Standard);
-        app.open_stage(false);
+        open_stage(&mut app);
         app.choose_stage(background("a.jpg"), true);
         let before = form_stage(&app);
-        app.close_stage(false);
+        leave_stage(&mut app);
         let req = app.stage_request().unwrap();
         app.finish_stage(req.gen_id, Err(bad_picture("a.jpg", false)));
         assert_eq!(app.page, Page::Form);
@@ -1174,7 +1118,7 @@ mod tests {
     #[test]
     fn 連續選擇兩次時忽略第一次的結果() {
         let mut app = app();
-        app.open_stage(false);
+        open_stage(&mut app);
         app.choose_stage(background("a.jpg"), false);
         let first = app.stage_request().unwrap();
         app.choose_stage(Choice::Arrow(ArrowSource::Hidden), false);
@@ -1191,7 +1135,7 @@ mod tests {
     #[test]
     fn 重新選擇相同的檔案仍然產生新的要求() {
         let mut app = app();
-        app.open_stage(false);
+        open_stage(&mut app);
         app.choose_stage(background("a.jpg"), true);
         answer(&mut app, Aspect::Wide);
         assert!(app.stage_request().is_none());
@@ -1207,7 +1151,7 @@ mod tests {
     #[test]
     fn 從選單選擇目前的項目時不做任何事() {
         let mut app = app();
-        app.open_stage(false);
+        open_stage(&mut app);
         for choice in [
             Choice::Background(None),
             Choice::Arrow(ArrowSource::Builtin),
@@ -1222,7 +1166,7 @@ mod tests {
     #[test]
     fn 移除背景圖之後沒有深色背景圖而且比例是_10_7() {
         let mut app = app();
-        app.open_stage(false);
+        open_stage(&mut app);
         app.choose_stage(background("a.jpg"), true);
         answer(&mut app, Aspect::Wide);
         app.choose_stage(Choice::Dark(Some("dark.jpg".into())), true);
@@ -1238,17 +1182,17 @@ mod tests {
     }
 
     #[test]
-    fn 選擇還沒確認時不能製作_離開子頁之後的結果仍然寫進表單() {
+    fn 選擇還沒確認時不能製作_切換分頁之後的結果仍然寫進表單() {
         let mut app = app();
         can_fill(&mut app);
         assert!(app.enabled(Hit::Make));
-        app.open_stage(false);
+        open_stage(&mut app);
         app.choose_stage(background("a.jpg"), false);
         assert!(!app.enabled(Hit::Make));
-        app.close_stage(false);
+        leave_stage(&mut app);
         assert!(!app.enabled(Hit::Make));
         let req = answer(&mut app, Aspect::Square);
-        assert_eq!(req.fit, (128, 90), "填資料頁以縮圖的大小重新要求");
+        assert_eq!(req.fit, (304, 246), "在其他分頁以相同的大小要求預覽");
         assert!(app.enabled(Hit::Make));
         assert_eq!(form_stage(&app).aspect, Aspect::Square);
     }
@@ -1265,7 +1209,7 @@ mod tests {
             App::toggle_scope_machine,
             App::toggle_scope_changeable,
             |a| give_icon(a, 2),
-            |a| a.dark = true,
+            |a| a.set_dark_view(true),
             |a| a.dpi = 144.0,
             |a| a.lang = Lang::En,
             |a| {
@@ -1279,7 +1223,7 @@ mod tests {
         }
         app.user_typed(0, "New Name");
         assert!(app.stage_request().is_none(), "只差頭尾空白");
-        app.open_stage(false);
+        app.stage.last = None;
         let req = app.stage_request().unwrap();
         assert_eq!(req.fit, (456, 369));
         assert_eq!(req.scale, 1.5);
@@ -1297,11 +1241,33 @@ mod tests {
         }
     }
 
-    /// 把游標移到子頁某個項目的中心。
+    /// 把游標移到目前分頁某個項目的中心。
     fn point_at(app: &mut App, hit: Hit) {
         let r = app.layout().into_iter().find(|(h, _)| *h == hit).unwrap().1;
         app.mouse_move((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         assert_eq!(app.hover, Some(hit));
+    }
+
+    #[test]
+    fn 切換分頁不要求新的預覽() {
+        let mut app = app();
+        answer(&mut app, Aspect::Standard);
+        for tab in [FormTab::Stage, FormTab::Advanced, FormTab::App] {
+            app.set_tab(tab, false);
+            assert!(app.stage_request().is_none(), "{tab:?}");
+        }
+    }
+
+    #[test]
+    fn 不在安裝畫面分頁也會發現不能使用的圖片() {
+        let mut cfg = config();
+        cfg.background = Some("missing.jpg".into());
+        let mut app = app_with_config(Some(cfg));
+        assert_eq!(app.tab, FormTab::App);
+        let req = app.stage_request().unwrap();
+        app.finish_stage(req.gen_id, Err(bad_picture("missing.jpg", false)));
+        assert!(app.stage.broken.as_ref().unwrap().contains("missing.jpg"));
+        assert_eq!(app.form_error(), app.stage.broken);
     }
 
     fn hot_targets(app: &App) -> [[f32; 2]; 2] {
@@ -1311,7 +1277,7 @@ mod tests {
     #[test]
     fn 游標移到沒有選取的一半才有回應() {
         let mut app = app();
-        app.open_stage(false);
+        open_stage(&mut app);
         let none = [[0.0, 0.0], [0.0, 0.0]];
         // 依序是游標所在的項目和預期的目標。一開始兩組都選取左半
         let left_selected = [
@@ -1343,7 +1309,7 @@ mod tests {
     #[test]
     fn 切換時選取的底色滑到另一半() {
         let mut app = app();
-        app.open_stage(false);
+        open_stage(&mut app);
         app.set_uninstall_view(true);
         assert_eq!(app.view_toggle.thumb.target, 1.0);
         assert_eq!(app.view_toggle.thumb.x, 0.0);
@@ -1362,7 +1328,7 @@ mod tests {
     #[test]
     fn 切換途中再切換回來時從目前的位置返回() {
         let mut app = app();
-        app.open_stage(false);
+        open_stage(&mut app);
         app.set_uninstall_view(true);
         run_for(&mut app, 0.1);
         let x = app.view_toggle.thumb.x;
@@ -1386,17 +1352,14 @@ mod tests {
     }
 
     #[test]
-    fn 開啟子頁時底色直接在定位() {
-        let mut app = app();
-        app.dark = true;
-        app.open_stage(false);
+    fn 開啟資料夾時切換鈕的底色直接在定位() {
+        let mut app = App::new(96.0, true, Lang::ZhTw);
+        app.read_reduced = || false;
+        app.finish_loading(Loaded {
+            result: Ok((scan("app"), None)),
+        });
         assert_eq!(app.theme_toggle.thumb.x, 1.0);
         assert_eq!(app.theme_toggle.thumb.target, 1.0);
-        // 上一次停在解除安裝畫面，重新開啟時回到安裝畫面
-        app.set_uninstall_view(true);
-        run_for(&mut app, 1.0);
-        app.close_stage(false);
-        app.open_stage(false);
         assert_eq!(app.view_toggle.thumb.x, 0.0);
         assert_eq!(hot_targets(&app), [[0.0, 0.0], [0.0, 0.0]]);
     }
@@ -1404,7 +1367,7 @@ mod tests {
     #[test]
     fn 減少動態時底色直接到位() {
         let mut app = app();
-        app.open_stage(false);
+        open_stage(&mut app);
         app.read_reduced = || true;
         app.set_uninstall_view(true);
         app.set_dark_view(true);
@@ -1435,7 +1398,7 @@ mod tests {
         assert!(app.stage.shot.is_none());
         assert_eq!(app.form_error(), app.stage.broken);
         assert!(app.stage_request().is_none());
-        app.open_stage(false);
+        open_stage(&mut app);
         assert!(app.stage.broken.is_some());
         app.choose_stage(Choice::Background(None), false);
         answer(&mut app, Aspect::Standard);
@@ -1445,8 +1408,15 @@ mod tests {
     #[test]
     fn 沒有背景圖時三個選單不能按() {
         let mut app = app();
-        app.open_stage(false);
-        let stops = |hits: &[Hit]| -> Vec<Stop> { hits.iter().map(|h| Stop::Btn(*h)).collect() };
+        open_stage(&mut app);
+        // 中間是傳入的項目，前面是分頁列，後面是底部的按鈕。製作是灰的，不走
+        let stops = |hits: &[Hit]| -> Vec<Stop> {
+            std::iter::once(Hit::Tab(FormTab::Stage))
+                .chain(hits.iter().copied())
+                .chain([Hit::Reset, Hit::ChangeFolder])
+                .map(Stop::Btn)
+                .collect()
+        };
         assert_eq!(
             app.tab_stops(),
             stops(&[
@@ -1456,7 +1426,6 @@ mod tests {
                 Hit::StageUninstallView,
                 Hit::StageLightView,
                 Hit::StageDarkView,
-                Hit::StageDone,
             ])
         );
         assert!(app.stage_menu(Hit::StageDark).is_none());
@@ -1479,7 +1448,6 @@ mod tests {
                 Hit::StageUninstallView,
                 Hit::StageLightView,
                 Hit::StageDarkView,
-                Hit::StageDone,
             ])
         );
     }
@@ -1487,7 +1455,7 @@ mod tests {
     #[test]
     fn 安裝畫面的四個選單的項目和打勾的項目() {
         let mut app = app();
-        app.open_stage(false);
+        open_stage(&mut app);
         let labels = |app: &App, hit| {
             let menu = app.stage_menu(hit).unwrap();
             let labels: Vec<String> = menu.items.into_iter().map(|(l, _)| l).collect();
@@ -1531,10 +1499,10 @@ mod tests {
         Choice::Uninstall(UninstallBackground::Image(name.into()))
     }
 
-    /// 停在子頁、已經選好背景圖的 App。
+    /// 停在「安裝畫面」分頁、已經選好背景圖的 App。
     fn app_with_background() -> App {
         let mut app = app();
-        app.open_stage(false);
+        open_stage(&mut app);
         app.choose_stage(background("a.jpg"), true);
         answer(&mut app, Aspect::Wide);
         app
@@ -1606,17 +1574,17 @@ mod tests {
     }
 
     #[test]
-    fn 切換預覽的畫面時各要求一次_回到填資料頁的縮圖是安裝畫面() {
+    fn 切換預覽的畫面時各要求一次_切換分頁之後維持() {
         let mut app = app_with_background();
         for uninstall in [true, false, true] {
             app.stage.uninstall_view = uninstall;
             assert_eq!(answer(&mut app, Aspect::Wide).uninstall, uninstall);
             assert!(app.stage_request().is_none());
         }
-        app.close_stage(false);
-        assert!(!app.stage_request().unwrap().uninstall);
-        app.open_stage(false);
-        assert!(!app.stage.uninstall_view);
+        leave_stage(&mut app);
+        assert!(app.stage_request().is_none());
+        open_stage(&mut app);
+        assert!(app.stage.uninstall_view);
     }
 
     #[test]
@@ -1636,7 +1604,7 @@ mod tests {
     }
 
     #[test]
-    fn 拖到子頁的圖片依照預覽的畫面和有無背景圖決定用途() {
+    fn 拖到安裝畫面的圖片依照預覽的畫面和有無背景圖決定用途() {
         for (has_background, uninstall) in
             [(false, false), (false, true), (true, false), (true, true)]
         {
@@ -1644,7 +1612,7 @@ mod tests {
                 app_with_background()
             } else {
                 let mut app = app();
-                app.open_stage(false);
+                open_stage(&mut app);
                 app
             };
             app.stage.uninstall_view = uninstall;
@@ -1682,69 +1650,14 @@ mod tests {
     }
 
     #[test]
-    fn 進出子頁保留資料和進階狀態_焦點依照操作方式() {
+    fn 切換分頁保留資料_焦點依照操作方式() {
         let mut app = app();
-        app.open_stage(false);
-        app.close_stage(false);
-        app.toggle_advanced();
-        app.view_h = 600.0;
         app.user_typed(2, "Lai");
-        assert!(app.wheel(-240.0, 96.0));
-        for _ in 0..100 {
-            app.step();
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            if !app.scrolling() {
-                break;
-            }
-        }
-        let scroll = app.scroll_x();
-        assert!(scroll > 0.0);
-        app.open_stage(true);
-        assert_eq!(app.kfocus, Some(Hit::StageBackground));
-        app.set_client_height(480);
-        app.close_stage(true);
-        assert_eq!(app.kfocus, Some(Hit::StageEdit));
-        app.set_client_height(600);
-        assert!(app.adv_open);
+        app.set_tab(FormTab::Stage, true);
+        assert_eq!(app.kfocus, Some(Hit::Tab(FormTab::Stage)));
+        app.set_tab(FormTab::App, false);
+        assert_eq!(app.kfocus, None);
         assert_eq!(app.field_text(2), "Lai");
-        assert_eq!(app.scroll_x(), scroll);
-        app.open_stage(false);
-        assert_eq!(app.kfocus, None);
-        app.close_stage(false);
-        assert_eq!(app.kfocus, None);
-    }
-
-    #[test]
-    fn 子頁的視窗高度和完成的位置和收起的填資料頁相同() {
-        assert_eq!(
-            page_height(Page::Stage, true),
-            page_height(Page::Form, false)
-        );
-        for view_h in [480.0, 450.0] {
-            for lang in Lang::ALL {
-                let mut app = app();
-                app.lang = lang;
-                can_fill(&mut app);
-                app.view_h = view_h;
-                let rect_of = |app: &App, hit| {
-                    let r = app.layout().into_iter().find(|(h, _)| *h == hit).unwrap().1;
-                    (r.top, r.bottom)
-                };
-                let make = rect_of(&app, Hit::Make);
-                app.open_stage(false);
-                // 視窗放得下時兩者完全相同；放不下時填資料頁改用捲動的底部區域，相差 4 DIP
-                let done = rect_of(&app, Hit::StageDone);
-                let slack = if view_h < 480.0 { 4.0 } else { 0.0 };
-                assert!(
-                    (done.0 - make.0).abs() <= slack,
-                    "{view_h} {done:?} {make:?}"
-                );
-                assert!(
-                    (done.1 - make.1).abs() <= slack,
-                    "{view_h} {done:?} {make:?}"
-                );
-            }
-        }
     }
 
     #[test]
@@ -1796,7 +1709,7 @@ mod tests {
     fn 從設定檔開啟之後修改的值寫進打包設定() {
         let mut app = app_with_config(Some(config()));
         can_fill(&mut app);
-        app.open_stage(false);
+        open_stage(&mut app);
         app.choose_stage(background("a.jpg"), true);
         app.choose_stage(Choice::Arrow(ArrowSource::Hidden), false);
         answer(&mut app, Aspect::Portrait);
@@ -1823,45 +1736,22 @@ mod tests {
     }
 
     #[test]
-    fn 兩頁的項目在四種語言都不重疊也不超出視窗() {
-        for lang in Lang::ALL {
-            for adv in [false, true] {
-                let dy = form_dy(adv);
-                let mut items = vec![
-                    // 標籤和「變更…」在同一列，標籤畫到「變更…」的左邊為止
-                    ("安裝畫面", rect(32.0, 272.0, change_rect(lang).left, 288.0)),
-                    ("變更", change_rect(lang)),
-                    ("縮圖", thumb_area()),
-                    ("圖示按鈕", rect(32.0, 230.0, 160.0, 258.0)),
-                    ("資料夾資訊", info_rect(dy, lang)),
-                    ("返回", reset_rect(dy, lang)),
-                    ("變更資料夾", change_folder_rect(dy, lang)),
-                    ("製作", make_rect(dy, lang)),
-                    ("紅字", form_error_rect(dy)),
-                    ("主程式", field_box(crate::view::MAIN_Y)),
-                    ("進階", adv_toggle_rect(lang)),
-                ];
-                assert!(thumb_area().right < FIELD_X);
-                // 資料夾資訊和紅字的範圍上下相接，紅字在按鈕下面
-                items.retain(|(n, _)| *n != "資料夾資訊" || adv);
-                check(&format!("{lang:?} 填資料頁"), &items, form_height(adv));
-            }
-            let dy = form_dy(false);
-            let mut items = vec![
-                ("預覽", preview_area()),
-                ("提示", hint_rect(lang, dy)),
-                ("畫面切換", view_toggle_rect()),
-                ("深淺色切換", theme_toggle_rect()),
-                ("完成", done_rect(lang, dy)),
-            ];
-            for (_, y) in LABELS {
-                items.push(("標籤", label_rect(y)));
-            }
-            for (_, y) in &LABELS {
-                items.push(("框", box_rect(*y)));
-            }
-            check(&format!("{lang:?} 子頁"), &items, form_height(false));
+    fn 安裝畫面分頁的標籤和預覽不重疊() {
+        let mut items = vec![
+            ("預覽標籤", preview_label_rect()),
+            ("預覽", preview_area()),
+            ("畫面切換", view_toggle_rect()),
+            ("深淺色切換", theme_toggle_rect()),
+        ];
+        for (_, y) in LABELS {
+            items.push(("標籤", label_rect(y)));
+            items.push(("框", box_rect(y)));
         }
+        check("安裝畫面", &items, form_height());
+        // 提示在預覽的範圍內。沒有背景圖時預覽是 10:7，下緣在提示的上面
+        let shot = place(preview_area(), (304, 213), (304, 246), 96.0);
+        assert!(shot.bottom <= drop_hint_rect().top);
+        assert!(drop_hint_rect().bottom <= view_toggle_rect().top);
     }
 
     #[test]
@@ -1879,22 +1769,16 @@ mod tests {
                     bad.push(format!("{lang:?} {s}：需要 {n}，只有 {room}"));
                 }
             };
-            // 標籤和「變更…」在同一列，兩者之間至少留 4
-            let change = texts::STAGE_CHANGE.get(lang);
-            let link = need(change, &fonts.label);
-            one(
-                texts::STAGE_TITLE.get(lang),
-                &fonts.label,
-                160.0 - 32.0 - link - 4.0,
-            );
-            one(
-                change,
-                &fonts.label,
-                change_rect(lang).right - change_rect(lang).left - 8.0,
-            );
-            for (label, _) in LABELS {
-                one(label.get(lang), &fonts.label, SIDE_R - SIDE_X);
+            for (label, y) in LABELS {
+                let r = label_rect(y);
+                one(label.get(lang), &fonts.label, r.right - r.left);
             }
+            let r = preview_label_rect();
+            one(
+                texts::STAGE_PREVIEW.get(lang),
+                &fonts.label,
+                r.right - r.left,
+            );
             for value in [
                 texts::STAGE_NONE,
                 texts::STAGE_SAME,
@@ -1902,7 +1786,7 @@ mod tests {
                 texts::STAGE_ARROW_DEFAULT,
                 texts::STAGE_ARROW_HIDDEN,
             ] {
-                one(value.get(lang), &fonts.field, SIDE_R - SIDE_X - 42.0);
+                one(value.get(lang), &fonts.field, LIST_R - LIST_X - 42.0);
             }
             for (half, all) in [
                 (texts::STAGE_VIEW_INSTALL, view_toggle_rect()),
@@ -1910,56 +1794,31 @@ mod tests {
                 (texts::STAGE_LIGHT, theme_toggle_rect()),
                 (texts::STAGE_NIGHT, theme_toggle_rect()),
             ] {
-                let [left, _] = halves(all);
+                let [left, _] = segments(all);
                 one(half.get(lang), &fonts.button, left.right - left.left - 4.0);
             }
-            let done = done_rect(lang, 0.0);
+            let r = drop_hint_rect();
             one(
-                texts::DONE.get(lang),
-                &fonts.button,
-                done.right - done.left - 16.0,
+                texts::STAGE_DROP_HINT.get(lang),
+                &fonts.hint,
+                r.right - r.left,
             );
-            let hint = hint_rect(lang, 0.0);
-            let width = hint.right - hint.left;
-            let long = "Screenshot 2026-01-01 120000.png";
-            for s in [
-                texts::STAGE_DROP_HINT.get(lang).to_string(),
-                texts::STAGE_DRAW_FAILED.get(lang).to_string(),
-                builder::build_message(
-                    &match bad_picture(long, false) {
-                        StageError::Picture(e) => e,
-                        StageError::Draw(_) => unreachable!(),
-                    },
-                    lang,
-                ),
-                builder::build_message(
-                    &match bad_picture(long, true) {
-                        StageError::Picture(e) => e,
-                        StageError::Draw(_) => unreachable!(),
-                    },
-                    lang,
-                ),
-            ] {
-                if fonts.fit(&s, &fonts.hint, width, 2) != s {
-                    bad.push(format!("{lang:?} {s}：兩行放不下"));
-                }
-            }
         }
         assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]
     fn 預覽圖大小相符時一個圖片像素對一個螢幕像素() {
-        let r = place(thumb_area(), (192, 134), (192, 135), 144.0, true);
-        assert!((r.right - r.left - 128.0).abs() < 0.001);
-        assert!((r.bottom - r.top - 134.0 / 1.5).abs() < 0.001);
-        assert_eq!(r.left, 32.0);
+        let r = place(preview_area(), (456, 368), (456, 369), 144.0);
+        assert!((r.right - r.left - 304.0).abs() < 0.001);
+        assert!((r.bottom - r.top - 368.0 / 1.5).abs() < 0.001);
+        assert_eq!(r.left, 224.0);
         assert_eq!((r.top * 1.5).fract(), 0.0);
-        // 還在使用另一頁大小的圖片時，等比例放進目前的範圍
-        let r = place(preview_area(), (128, 90), (304, 246), 96.0, true);
-        assert_eq!((r.left, r.top, r.right), (32.0, 28.0, 336.0));
+        // 大小不符時（新的圖片還沒有畫好）等比例放進目前的範圍
+        let r = place(preview_area(), (128, 90), (304, 246), 96.0);
+        assert_eq!((r.left, r.top, r.right), (224.0, 88.0, 528.0));
         // 直式的預覽圖在範圍中左右置中，上緣對齊
-        let r = place(preview_area(), (185, 246), (304, 246), 96.0, true);
-        assert_eq!((r.left, r.top, r.bottom), (92.0, 28.0, 274.0));
+        let r = place(preview_area(), (185, 246), (304, 246), 96.0);
+        assert_eq!((r.left, r.top, r.bottom), (284.0, 88.0, 334.0));
     }
 }

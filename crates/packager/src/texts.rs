@@ -637,11 +637,17 @@ ui::texts! {
         en: "Installer",
         ja: "インストール画面",
     }
-    STAGE_CHANGE {
-        tw: "變更…",
-        cn: "更改…",
-        en: "Change…",
-        ja: "変更…",
+    TAB_APP {
+        tw: "程式",
+        cn: "程序",
+        en: "App",
+        ja: "アプリ",
+    }
+    STAGE_PREVIEW {
+        tw: "預覽",
+        cn: "预览",
+        en: "Preview",
+        ja: "プレビュー",
     }
     STAGE_BACKGROUND {
         tw: "背景圖",

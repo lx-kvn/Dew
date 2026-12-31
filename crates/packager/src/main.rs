@@ -4,7 +4,7 @@
 
 //! 打包工具 `Dew.exe`：把一個程式的資料夾打包成安裝檔的畫面。
 //!
-//! 檔案拆法：`window` 是視窗和訊息迴圈，`form` 是填資料頁的欄位和規則，`view` 是狀態、版面和畫畫，`welcome` 是歡迎頁和設定面板的版面和畫畫，`update_panel` 是更新面板的版面和畫畫，`stage_page` 是安裝畫面的縮圖和選圖子頁，`stage` 是背景畫出預覽圖，`update_window` 是安裝更新時的小視窗，`make` 是背景製作和存設定檔，`settings` 是打包工具自己的設定，`dialog` 是系統的檔案對話框。
+//! 檔案拆法：`window` 是視窗和訊息迴圈，`form` 是填資料頁的欄位和規則，`view` 是狀態、版面和畫畫，`welcome` 是歡迎頁和設定面板的版面和畫畫，`update_panel` 是更新面板的版面和畫畫，`stage_page` 是「安裝畫面」分頁和切換鈕，`stage` 是背景畫出預覽圖，`update_window` 是安裝更新時的小視窗，`make` 是背景製作和存設定檔，`settings` 是打包工具自己的設定，`dialog` 是系統的檔案對話框。
 
 mod dialog;
 mod form;

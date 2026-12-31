@@ -39,7 +39,7 @@ use crate::texts;
 use crate::update::{self, CheckError, Checked};
 use crate::update_panel::{self, Start};
 use crate::view::{
-    App, EDITS, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop,
+    App, EDITS, Fonts, FormTab, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop,
     UpdateState, W, field_box, page_height, path_box,
 };
 use crate::welcome;
@@ -824,10 +824,10 @@ fn render(hwnd: HWND) {
         }
         let g = r.gfx.as_mut().unwrap();
         // 預覽內容換了就重做圖（跟 DPI 有關，所以放在畫圖資源裡）
-        let ver = with_app(|a| a.preview_version).unwrap_or(0);
+        let ver = with_app(|a| (a.preview_version, a.icon_side())).unwrap_or((0, 0));
         if g.icon_ver != Some(ver) {
             let src = with_app(|a| a.preview_source()).unwrap_or(PreviewSource::Nothing);
-            g.icon = icon_bitmap(&r.wic, g, dpi, src);
+            g.icon = icon_bitmap(&r.wic, g, dpi, ver.1, src);
             g.icon_ver = Some(ver);
         }
         let ver = with_app(|a| a.stage.version).unwrap_or(0);
@@ -978,11 +978,12 @@ fn hide_edit_text() {
     }
 }
 
-/// 把預覽的 PNG（或 Windows 一般的程式圖示）縮成剛好 96 DIP 的圖。
+/// 把預覽的 PNG（或 Windows 一般的程式圖示）縮成剛好邊長 `side` DIP 的圖。
 fn icon_bitmap(
     wic: &IWICImagingFactory,
     g: &Gfx,
     dpi: f32,
+    side: u32,
     src: PreviewSource,
 ) -> Option<ID2D1Bitmap> {
     let rt: ID2D1RenderTarget = g.rt.cast().ok()?;
@@ -992,8 +993,9 @@ fn icon_bitmap(
         PreviewSource::Stock => None,
     }
     .or_else(|| image::stock_icon(wic, SIID_APPLICATION))?;
-    // 96 DIP 換成螢幕上的像素，縮到剛好才銳利
-    image::to_d2d(wic, &rt, &bmp, dpi.round() as u32, dpi).ok()
+    // 換成螢幕上的像素，從原圖直接縮到剛好的大小才銳利
+    let px = (side as f32 * dpi / 96.0).round() as u32;
+    image::to_d2d(wic, &rt, &bmp, px, dpi).ok()
 }
 
 /// 歡迎頁用的圖：Dew 的圖示做一次，清單的圖示在內容換了才重做。
@@ -1177,7 +1179,8 @@ fn invalidate_file_types_edit() {
     }
 }
 
-/// 輸入框只在填資料頁出現，位置對齊自己畫的框；第 5 個和第 6 個輸入框都只在展開「進階」時出現。
+/// 輸入框只在填資料頁出現，位置對齊自己畫的框；前 4 個在「程式」分頁，第 5 個和第 6 個在
+/// 「進階」分頁。
 /// DPI 變了字型也跟著換。藏起有焦點的輸入框之前先把焦點移走，不然會留著焦點框。
 fn place_edits(hwnd: HWND) {
     let Some((dpi, scrolling, boxes, scroll, area)) = with_app(|a| {
@@ -1497,10 +1500,9 @@ fn do_action(hwnd: HWND, hit: Hit) {
         }
         Hit::MainExe => pick_main(hwnd),
         Hit::PathExe => pick_path(hwnd),
-        Hit::Advanced => {
-            with_app(|a| a.toggle_advanced());
-            fit_window(hwnd);
-            place_edits(hwnd);
+        Hit::Tab(tab) => {
+            with_app(|a| a.set_tab(tab, false));
+            show_tab(hwnd);
         }
         Hit::Make => make_installer(hwnd),
         Hit::Reset | Hit::Again => {
@@ -1541,8 +1543,6 @@ fn do_action(hwnd: HWND, hit: Hit) {
                 reveal(&path);
             }
         }
-        Hit::StageEdit => turn_stage_page(hwnd, true, false),
-        Hit::StageDone => turn_stage_page(hwnd, false, false),
         Hit::StageBackground
         | Hit::StageDark
         | Hit::StageUninstall
@@ -1564,36 +1564,33 @@ fn do_action(hwnd: HWND, hit: Hit) {
     run_deferred_check(hwnd);
 }
 
-/// 開啟或離開選圖子頁。`by_keyboard` 決定換頁之後有沒有焦點框。
-fn turn_stage_page(hwnd: HWND, open: bool, by_keyboard: bool) {
-    with_app(|a| {
-        if open {
-            a.open_stage(by_keyboard);
-        } else {
-            a.close_stage(by_keyboard);
-        }
-    });
-    fit_window(hwnd);
+/// 切換分頁之後重新擺放輸入框並立刻重畫，輸入框和畫面才會在同一格更換。藏起有焦點的
+/// 輸入框時，`place_edits` 把焦點交回主視窗。
+fn show_tab(hwnd: HWND) {
     place_edits(hwnd);
-    invalidate(hwnd);
+    redraw_scroll(hwnd);
 }
 
-/// 子頁的五個下拉選單。選單和對話方塊開著時會處理訊息，所以呼叫時不能借著狀態，
-/// 關閉之後要重新確認仍然在子頁。
+/// 是不是停在填資料頁的「安裝畫面」分頁。
+fn on_stage_tab() -> bool {
+    with_app(|a| a.page == Page::Form && a.tab == FormTab::Stage).unwrap_or(false)
+}
+
+/// 「安裝畫面」的五個下拉選單。選單和對話方塊開著時會處理訊息，所以呼叫時不能借著狀態，
+/// 關閉之後要重新確認仍然在這個分頁。
 fn pick_stage(hwnd: HWND, hit: Hit, lang: Lang) {
-    let Some(Some((menu, anchor, dpi))) = with_app(|a| {
-        let menu = a.stage_menu(hit)?;
-        let anchor = a.layout().into_iter().find(|(h, _)| *h == hit)?.1;
-        Some((menu, anchor, a.dpi))
-    }) else {
+    let Some(Some((menu, dpi))) = with_app(|a| Some((a.stage_menu(hit)?, a.dpi))) else {
         return;
     };
+    let Some((_, field)) = stage_page::layout().into_iter().find(|(h, _)| *h == hit) else {
+        return;
+    };
+    let anchor = menu_anchor(hwnd, hit, field);
     let labels: Vec<&str> = menu.items.iter().map(|(label, _)| label.as_str()).collect();
-    let on_stage = || with_app(|a| a.page == Page::Stage).unwrap_or(false);
     let Some(picked) = popup_menu(hwnd, anchor, dpi, &labels, Some(menu.checked)) else {
         return;
     };
-    if !on_stage() {
+    if !on_stage_tab() {
         return;
     }
     match menu.items.get(picked).map(|(_, action)| action.clone()) {
@@ -1602,7 +1599,7 @@ fn pick_stage(hwnd: HWND, hit: Hit, lang: Lang) {
         }
         Some(MenuAction::Pick(target)) => {
             if let Some(path) = dialog::pick_picture(hwnd, lang, target.png_only())
-                && on_stage()
+                && on_stage_tab()
             {
                 with_app(|a| a.choose_stage(target.choice(path), true));
             }
@@ -1613,7 +1610,8 @@ fn pick_stage(hwnd: HWND, hit: Hit, lang: Lang) {
 
 /// 鍵盤：Tab／Shift+Tab 依序走過輸入框和自己畫的元件；空白鍵按下有焦點的元件；
 /// Enter 按有焦點的按鈕（下拉也是），其他情況等於按主要按鈕；Alt+↓ 打開下拉；
-/// Esc 在完成頁等於「製作另一個」，在選圖子頁等於「完成」。
+/// Esc 在完成頁等於「製作另一個」。填資料頁的左右方向鍵在分頁列上切換分頁，Ctrl+Tab 和
+/// Ctrl+Shift+Tab 在任何焦點上都切換分頁。
 /// 輸入框會自己吃掉這些鍵，所以在訊息送出去之前先看。回傳 `true` 就是處理掉了。
 fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
     // 滾輪訊息會傳給輸入框，所以也要在送出去之前先看
@@ -1627,7 +1625,17 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
     let key = VIRTUAL_KEY(msg.wParam.0 as u16);
     if !matches!(
         key,
-        VK_TAB | VK_RETURN | VK_ESCAPE | VK_SPACE | VK_UP | VK_DOWN | VK_A | VK_PRIOR | VK_NEXT
+        VK_TAB
+            | VK_RETURN
+            | VK_ESCAPE
+            | VK_SPACE
+            | VK_LEFT
+            | VK_RIGHT
+            | VK_UP
+            | VK_DOWN
+            | VK_A
+            | VK_PRIOR
+            | VK_NEXT
     ) {
         return false;
     }
@@ -1653,7 +1661,14 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
         }
         return false;
     }
-    // Alt 只有 Alt+↓ 要管；Ctrl 的組合鍵都不碰
+    if key == VK_TAB && down(VK_CONTROL) && !alt {
+        let handled = with_app(|a| a.cycle_tab(down(VK_SHIFT))).unwrap_or(false);
+        if handled {
+            show_tab(hwnd);
+        }
+        return handled;
+    }
+    // Alt 只有 Alt+↓ 要管；其他 Ctrl 的組合鍵都不碰
     if down(VK_CONTROL) || (alt && key != VK_DOWN) {
         return false;
     }
@@ -1708,12 +1723,18 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             if h == Hit::Done {
                 with_app(|a| a.close_settings(true));
                 invalidate(hwnd);
-            } else if matches!(h, Hit::StageEdit | Hit::StageDone) {
-                turn_stage_page(hwnd, h == Hit::StageEdit, true);
             } else if with_app(|a| a.enabled(h)).unwrap_or(false) {
                 do_action(hwnd, h);
             }
             true
+        }
+        VK_LEFT | VK_RIGHT => {
+            // 輸入框裡的左右方向鍵是移動游標
+            let handled = !in_edit && with_app(|a| a.arrow_tab(key == VK_LEFT)).unwrap_or(false);
+            if handled {
+                show_tab(hwnd);
+            }
+            handled
         }
         VK_UP | VK_DOWN => {
             if !alt && !in_edit && with_app(|a| a.arrow(key == VK_UP)).unwrap_or(false) {
@@ -1747,8 +1768,6 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             if hit == Some(Hit::Done) {
                 with_app(|a| a.close_settings(true));
                 invalidate(hwnd);
-            } else if let Some(h @ (Hit::StageEdit | Hit::StageDone)) = hit {
-                turn_stage_page(hwnd, h == Hit::StageEdit, true);
             } else if let Some(h) = hit {
                 do_action(hwnd, h);
             }
@@ -1763,9 +1782,6 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             } else if with_app(|a| a.settings_open).unwrap_or(false) {
                 with_app(|a| a.close_settings(true));
                 invalidate(hwnd);
-                true
-            } else if page == Page::Stage {
-                turn_stage_page(hwnd, false, true);
                 true
             } else if page == Page::Done {
                 do_action(hwnd, Hit::Again);
@@ -2055,13 +2071,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         WM_DROPFILES => {
             let first = first_dropped(HDROP(wp.0 as _));
-            // 子頁把拖進來的第一個項目當作背景圖或解除安裝畫面的背景圖。不能使用時由預覽的
-            // 結果顯示錯誤
-            if with_app(|a| a.page == Page::Stage).unwrap_or(false) {
-                if let Some(path) = first {
-                    with_app(|a| a.drop_on_stage(path));
-                    invalidate(hwnd);
-                }
+            // 「安裝畫面」分頁把資料夾和設定檔以外的項目當作背景圖或解除安裝畫面的背景圖。
+            // 不能使用時由預覽的結果顯示錯誤
+            if on_stage_tab()
+                && let Some(path) = &first
+                && classify(path) == Dropped::Other
+            {
+                with_app(|a| a.drop_on_stage(path.clone()));
+                invalidate(hwnd);
             }
             // 讀取中不收新的
             else if with_app(|a| a.accepts_input()).unwrap_or(false)
@@ -2264,7 +2281,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             // 使用者切了系統的深淺色。命令列強制的就不理
             if with_res(|r| r.forced_dark).flatten().is_none() {
                 let dark = system_dark();
-                with_app(|a| a.dark = dark);
+                with_app(|a| a.set_system_dark(dark));
                 set_dark_titlebar(hwnd, dark);
                 apply_theme(dark);
                 invalidate(hwnd);
@@ -2618,7 +2635,7 @@ fn outer_size(style: WINDOW_STYLE, dpi: u32, height: f32) -> (i32, i32) {
     (rc.right - rc.left, rc.bottom - rc.top)
 }
 
-/// 外框高度跟著現在這一頁（`page_height`）。填資料頁和選圖子頁不超過螢幕工作區能容納的高度。
+/// 外框高度跟著現在這一頁（`page_height`）。填資料頁不超過螢幕工作區能容納的高度。
 /// 左上角不動。長高後底邊超出螢幕工作區時，整個視窗往上移。結束時更新 `view_h`。
 fn fit_window(hwnd: HWND) {
     // SAFETY: hwnd 是本程式的視窗
@@ -2635,7 +2652,7 @@ fn fit_window(hwnd: HWND) {
 }
 
 fn resize_window(hwnd: HWND) {
-    let Some((page, adv_open)) = with_app(|a| (a.page, a.adv_open)) else {
+    let Some(page) = with_app(|a| a.page) else {
         return;
     };
     let max_height = with_res(|r| r.max_height).flatten();
@@ -2657,8 +2674,8 @@ fn resize_window(hwnd: HWND) {
         let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         GetMonitorInfoW(mon, &mut mi).as_bool().then_some(mi.rcWork)
     };
-    let mut height = page_height(page, adv_open);
-    if matches!(page, Page::Form | Page::Stage) {
+    let mut height = page_height(page);
+    if page == Page::Form {
         if let Some(work) = work {
             let frame = outer_size(style, dpi, 0.0).1;
             let room = (work.bottom - work.top - frame) as f32 * 96.0 / dpi as f32;
