@@ -229,6 +229,24 @@ ui::texts! {
         en: "Cancel",
         ja: "キャンセル",
     }
+    DISCARD_TITLE {
+        tw: "要捨棄變更嗎？",
+        cn: "要放弃更改吗？",
+        en: "Discard your changes?",
+        ja: "変更を破棄しますか？",
+    }
+    DISCARD_NOTE {
+        tw: "離開後無法復原已變更的設定。",
+        cn: "离开后无法恢复已更改的设置。",
+        en: "Your changes can’t be restored.",
+        ja: "移動すると、変更した設定は元に戻せません。",
+    }
+    DISCARD {
+        tw: "捨棄變更",
+        cn: "放弃更改",
+        en: "Discard Changes",
+        ja: "変更を破棄",
+    }
     CLOSE {
         tw: "關閉",
         cn: "关闭",

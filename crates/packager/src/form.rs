@@ -113,7 +113,7 @@ impl IdField {
 }
 
 /// 五個要使用者看的欄位加上圖示選項。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Form {
     pub name: String,
     pub version: String,

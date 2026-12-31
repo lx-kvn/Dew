@@ -390,9 +390,10 @@ impl Pen<'_> {
         };
     }
 
-    /// 面板後面的變暗背景，以及面板的底色和外框。
-    fn surface(&self, p: D2D_RECT_F, t: &Theme) {
-        self.fill(rect(0.0, 0.0, W, H), 0.0, hex(0x000000, 0.35));
+    /// 面板後面的變暗背景，以及面板的底色和外框。`height` 是要變暗的視窗高度。
+    /// 捨棄變更的警示也使用這個畫法。
+    pub(crate) fn surface(&self, p: D2D_RECT_F, t: &Theme, height: f32) {
+        self.fill(rect(0.0, 0.0, W, height), 0.0, hex(0x000000, 0.35));
         self.fill(p, 10.0, t.box_bg);
         self.stroke(p, 10.0, t.box_border, 1.0);
     }
@@ -454,7 +455,7 @@ impl Welcome<'_> {
                 g,
                 alpha: self.surface.clamp(0.0, 1.0),
             };
-            pen.surface(self.frame, &self.theme);
+            pen.surface(self.frame, &self.theme, H);
         }
         if self.panel > 0.0 {
             let pen = Pen {

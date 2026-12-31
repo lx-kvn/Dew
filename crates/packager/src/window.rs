@@ -19,6 +19,9 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{EM_GETRECT, EM_SETSEL, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::Ime::{
+    CPS_COMPLETE, ImmGetContext, ImmNotifyIME, ImmReleaseContext, NI_COMPOSITIONSTR,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
@@ -31,6 +34,7 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 use builder::Scan;
 
 use crate::dialog;
+use crate::discard::Leave;
 use crate::make;
 use crate::settings::{LangChoice, Store};
 use crate::stage::{Stage, StageDone, StageError};
@@ -39,7 +43,7 @@ use crate::texts;
 use crate::update::{self, CheckError, Checked};
 use crate::update_panel::{self, Start};
 use crate::view::{
-    App, EDITS, Fonts, FormTab, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop,
+    App, EDITS, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop,
     UpdateState, W, field_box, page_height, path_box,
 };
 use crate::welcome;
@@ -583,6 +587,9 @@ fn begin(hwnd: HWND, path: PathBuf) {
         invalidate(hwnd);
         return;
     }
+    if ask_leave(hwnd, Leave::Open(path)) {
+        return;
+    }
     start(hwnd, target);
 }
 
@@ -633,7 +640,9 @@ fn change_folder(hwnd: HWND, lang: Lang) {
     };
     // 對話框開著時會處理訊息，所以要重新確認畫面還是原本那一個資料夾的填資料頁
     let unchanged = with_app(|a| {
-        a.page == Page::Form && a.source.as_ref().is_some_and(|s| s.source == current)
+        a.page == Page::Form
+            && a.discard.is_none()
+            && a.source.as_ref().is_some_and(|s| s.source == current)
     })
     .unwrap_or(false);
     if !unchanged || with_app(|a| a.begin_change(last_name(&path))).is_none() {
@@ -767,10 +776,10 @@ pub(crate) fn make_round(d2d: &ID2D1Factory) -> Result<ID2D1StrokeStyle> {
 }
 
 fn render(hwnd: HWND) {
-    let Some((dpi, scrolling, on_form)) = with_app(|a| {
+    let Some((dpi, scrolling, imaged, on_form)) = with_app(|a| {
         // 紅字出現或消失會改變捲動區的高度
         a.clamp_scroll();
-        (a.dpi, a.scrolling(), a.page == Page::Form)
+        (a.dpi, a.scrolling(), a.edits_imaged(), a.page == Page::Form)
     }) else {
         return;
     };
@@ -792,12 +801,11 @@ fn render(hwnd: HWND) {
     }
     let imaging = with_res(|r| r.imaging).unwrap_or(false);
     // 停下來的這一格仍然用圖片畫好，之後才放回系統的輸入框
-    let stopping = imaging && !scrolling && on_form;
-    let images = (scrolling || stopping)
-        .then(|| capture_edits(dpi))
-        .flatten();
+    let stopping = imaging && !imaged && on_form;
+    let images = (imaged || stopping).then(|| capture_edits(dpi)).flatten();
     if !stopping {
-        if scrolling && images.is_some() {
+        // 警示顯示時不可以放回輸入框，擷取失敗就直接隱藏。只是在捲動時改用移動輸入框
+        if imaged && (images.is_some() || !scrolling) {
             if !imaging {
                 hide_edit_text();
             }
@@ -1183,10 +1191,11 @@ fn invalidate_file_types_edit() {
 /// 「進階」分頁。
 /// DPI 變了字型也跟著換。藏起有焦點的輸入框之前先把焦點移走，不然會留著焦點框。
 fn place_edits(hwnd: HWND) {
-    let Some((dpi, scrolling, boxes, scroll, area)) = with_app(|a| {
+    let Some((dpi, scrolling, imaged, boxes, scroll, area)) = with_app(|a| {
         (
             a.dpi,
             a.scrolling(),
+            a.edits_imaged(),
             a.edit_boxes(),
             a.scroll_x(),
             a.scroll_area_h(),
@@ -1216,8 +1225,22 @@ fn place_edits(hwnd: HWND) {
             }
         }
     }
-    // 捲動中輸入框留在原位，停下來之後才移動
-    if scrolling && with_res(|r| r.imaging).unwrap_or(false) {
+    // 用圖片畫的期間，輸入框的區域是空的。捲動中輸入框留在原位，停下來之後才移動。警示
+    // 顯示時視窗大小和 DPI 可能改變，擷取的圖片需要新的大小，所以仍然要移動，區域維持空的
+    if imaged && with_res(|r| r.imaging).unwrap_or(false) {
+        if !scrolling {
+            let px = |v: f32| (v * dpi / 96.0).round() as i32;
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+            for (e, r) in edits.iter().zip(boxes) {
+                if let Some(r) = r {
+                    let (w, h) = (px(r.right - r.left), px(r.bottom - r.top));
+                    // SAFETY: e 是本視窗的子視窗
+                    let _ = unsafe {
+                        SetWindowPos(*e, None, px(r.left), px(r.top) - px(scroll), w, h, flags)
+                    };
+                }
+            }
+        }
         return;
     }
     let Some(old) = with_res(|r| {
@@ -1391,6 +1414,9 @@ fn make_installer(hwnd: HWND) {
     else {
         return;
     };
+    if discard_open() {
+        return;
+    }
     let out = std::path::absolute(&out).unwrap_or(out);
     with_app(|a| a.begin_build(req.config.clone(), req.version.clone()));
     fit_window(hwnd);
@@ -1489,7 +1515,9 @@ fn do_action(hwnd: HWND, hit: Hit) {
             with_app(|a| a.toggle_scope_changeable());
         }
         Hit::IconPng => {
-            if let Some(path) = dialog::pick_png(hwnd, lang) {
+            if let Some(path) = dialog::pick_png(hwnd, lang)
+                && !discard_open()
+            {
                 with_app(|a| a.set_png_icon(&path));
                 request_preview(hwnd);
             }
@@ -1505,12 +1533,23 @@ fn do_action(hwnd: HWND, hit: Hit) {
             show_tab(hwnd);
         }
         Hit::Make => make_installer(hwnd),
-        Hit::Reset | Hit::Again => {
-            with_app(|a| a.reset());
-            // 剛才開啟或製作的設定檔要出現在清單裡
-            refresh_recent(hwnd);
-            fit_window(hwnd);
-            place_edits(hwnd);
+        Hit::Reset => {
+            if !ask_leave(hwnd, Leave::Back) {
+                leave_now(hwnd, Leave::Back);
+            }
+        }
+        // 製作完成時設定檔已經儲存，所以不詢問
+        Hit::Again => leave_now(hwnd, Leave::Back),
+        Hit::DiscardCancel => cancel_discard(hwnd),
+        Hit::Discard => {
+            if let Some(leave) = with_app(|a| a.confirm_discard()).flatten() {
+                leave_now(hwnd, leave);
+                // 視窗可能已經銷毀
+                // SAFETY: 只查詢視窗是否存在
+                if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+                    return;
+                }
+            }
         }
         Hit::Settings => {
             with_app(|a| a.open_settings());
@@ -1564,6 +1603,108 @@ fn do_action(hwnd: HWND, hit: Hit) {
     run_deferred_check(hwnd);
 }
 
+/// 警示是否開著。系統的對話框和選單開著時仍然可以要求關閉視窗，所以它們關閉之後要先
+/// 檢查，不可以在警示後面套用選擇。
+fn discard_open() -> bool {
+    with_app(|a| a.discard.is_some()).unwrap_or(false)
+}
+
+/// 讓有焦點的輸入框完成輸入法的組字，組字中的文字才會算在變更裡，也不會遺失。
+fn finish_composition() {
+    let Some(edits) = with_res(|r| r.edits) else {
+        return;
+    };
+    // SAFETY: 取得目前焦點
+    let focus = unsafe { GetFocus() };
+    if !edits.contains(&focus) {
+        return;
+    }
+    // 完成組字會同步通知主視窗，所以呼叫時不能借著狀態
+    // SAFETY: focus 是本視窗的輸入框；取得的輸入法內容用完就釋放
+    unsafe {
+        let context = ImmGetContext(focus);
+        if !context.is_invalid() {
+            let _ = ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
+            let _ = ImmReleaseContext(focus, context);
+        }
+    }
+}
+
+/// 要執行會清除資料的動作。需要先詢問時開啟警示並傳回 `true`。
+fn ask_leave(hwnd: HWND, leave: Leave) -> bool {
+    finish_composition();
+    let edits = with_res(|r| r.edits).unwrap_or_default();
+    // SAFETY: 取得目前焦點
+    let focus = unsafe { GetFocus() };
+    let stop = match edits.iter().position(|e| !e.0.is_null() && *e == focus) {
+        Some(i) => Some(Stop::Edit(i)),
+        None => with_app(|a| a.kfocus).flatten().map(Stop::Btn),
+    };
+    if !with_app(|a| a.ask_discard(leave, stop)).unwrap_or(false) {
+        return false;
+    }
+    // SAFETY: hwnd 是本程式的視窗。這些呼叫會同步送訊息回來，這裡沒有借用狀態
+    unsafe {
+        // 最小化時看不到警示
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        // 拖曳捲動條時滑鼠仍然被抓著
+        if GetCapture() == hwnd {
+            let _ = ReleaseCapture();
+        }
+        let _ = SetFocus(Some(hwnd));
+    }
+    invalidate(hwnd);
+    true
+}
+
+/// 按「取消」或 Esc：關閉警示，焦點回到開啟之前的位置。
+fn cancel_discard(hwnd: HWND) {
+    if let Some(Stop::Edit(i)) = with_app(|a| a.cancel_discard()).flatten()
+        && let Some(edit) = with_res(|r| r.edits[i])
+    {
+        // SAFETY: edit 是本視窗的輸入框。不重新選取，原本的選取範圍保留
+        unsafe {
+            let _ = SetFocus(Some(edit));
+        }
+    }
+    invalidate(hwnd);
+}
+
+/// 執行會清除資料的動作。呼叫端已經確認不需要詢問，或使用者已經確認。
+fn leave_now(hwnd: HWND, leave: Leave) {
+    match leave {
+        Leave::Back => {
+            with_app(|a| a.reset());
+            // 剛才開啟或製作的設定檔要出現在清單裡
+            refresh_recent(hwnd);
+            fit_window(hwnd);
+            place_edits(hwnd);
+        }
+        Leave::Close => {
+            if with_app(|a| a.block_close()).unwrap_or(false) {
+                invalidate(hwnd);
+                return;
+            }
+            // SAFETY: hwnd 是本程式的視窗
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+        Leave::Open(path) => {
+            // 等待確認期間檔案可能已經改變，所以重新判斷
+            let target = classify(&path);
+            if target == Dropped::Other {
+                with_app(|a| a.reject(texts::DROP_REJECTED.get(a.lang)));
+                invalidate(hwnd);
+            } else {
+                start(hwnd, target);
+            }
+        }
+    }
+}
+
 /// 切換分頁之後重新擺放輸入框並立刻重畫，輸入框和畫面才會在同一格更換。藏起有焦點的
 /// 輸入框時，`place_edits` 把焦點交回主視窗。
 fn show_tab(hwnd: HWND) {
@@ -1571,9 +1712,9 @@ fn show_tab(hwnd: HWND) {
     redraw_scroll(hwnd);
 }
 
-/// 是不是停在填資料頁的「安裝畫面」分頁。
+/// 是不是停在填資料頁的「安裝畫面」分頁，而且沒有警示蓋在上面。
 fn on_stage_tab() -> bool {
-    with_app(|a| a.page == Page::Form && a.tab == FormTab::Stage).unwrap_or(false)
+    with_app(|a| a.takes_stage_drop()).unwrap_or(false)
 }
 
 /// 「安裝畫面」的五個下拉選單。選單和對話方塊開著時會處理訊息，所以呼叫時不能借著狀態，
@@ -1651,8 +1792,13 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
     let alt = down(VK_MENU);
     // 系統的單行輸入框不認 Ctrl+A：自己全選。這裡回 true 就不會送 TranslateMessage，
     // 所以不會產生 WM_CHAR 0x01，也就不會叮一聲
+    // Esc 等於警示的「取消」
+    if key == VK_ESCAPE && discard_open() {
+        cancel_discard(hwnd);
+        return true;
+    }
     if key == VK_A {
-        if down(VK_CONTROL) && !alt && edits.contains(&msg.hwnd) {
+        if !discard_open() && down(VK_CONTROL) && !alt && edits.contains(&msg.hwnd) {
             // SAFETY: msg.hwnd 是本視窗的輸入框（上面檢查過）
             unsafe {
                 SendMessageW(msg.hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
@@ -1837,7 +1983,9 @@ fn pick_main(hwnd: HWND) {
     }
     let labels: Vec<&str> = exes.iter().map(String::as_str).collect();
     let anchor = menu_anchor(hwnd, Hit::MainExe, field_box(MAIN_Y));
-    if let Some(picked) = popup_menu(hwnd, anchor, dpi, &labels, cur) {
+    if let Some(picked) = popup_menu(hwnd, anchor, dpi, &labels, cur)
+        && !discard_open()
+    {
         with_app(|a| a.choose_main(picked));
         sync_edits(hwnd);
         request_preview(hwnd);
@@ -1872,7 +2020,9 @@ fn pick_path(hwnd: HWND) {
         .chain(exes.iter().map(String::as_str))
         .collect();
     let anchor = menu_anchor(hwnd, Hit::PathExe, path_box());
-    if let Some(picked) = popup_menu(hwnd, anchor, dpi, &labels, cur) {
+    if let Some(picked) = popup_menu(hwnd, anchor, dpi, &labels, cur)
+        && !discard_open()
+    {
         with_app(|a| a.choose_path(picked));
     }
 }
@@ -2208,6 +2358,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_CLOSE => {
             if with_app(|a| a.block_close()).unwrap_or(false) {
                 invalidate(hwnd);
+                return LRESULT(0);
+            }
+            // 有變更時先詢問。關機和登出使用 `WM_QUERYENDSESSION`，不受影響
+            if ask_leave(hwnd, Leave::Close) {
                 return LRESULT(0);
             }
             // SAFETY: 其他處理交給系統

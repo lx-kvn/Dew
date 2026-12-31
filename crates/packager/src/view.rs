@@ -21,6 +21,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
+use crate::discard::{self, Discard, Leave};
 use crate::form::Form;
 use crate::make::Built;
 use crate::settings::{LangChoice, Recent};
@@ -179,6 +180,10 @@ pub enum Hit {
     Again,
     /// 失敗頁的返回（回填資料頁）
     Back,
+    /// 捨棄變更警示的「取消」
+    DiscardCancel,
+    /// 捨棄變更警示的「捨棄變更」
+    Discard,
     /// 「安裝畫面」的「背景圖」
     StageBackground,
     /// 「安裝畫面」的「深色模式的背景圖」
@@ -887,6 +892,12 @@ pub struct App {
     pub config: Option<(PathBuf, BuildConfig)>,
     /// 填資料頁的欄位，掃描成功才有
     pub form: Option<Form>,
+    /// 開啟資料夾或設定檔時的 `form`，用來判斷有沒有變更。更換資料夾時不更新。
+    baseline: Option<Form>,
+    /// 開著的捨棄變更警示。
+    pub discard: Option<Discard>,
+    /// 警示和它後面遮罩的透明度。關閉之後仍然大於 0 時，警示正在消失。
+    discard_alpha: f32,
     /// 哪個打字欄位有焦點（畫藍框用）
     pub focus_field: Option<usize>,
     /// 用鍵盤（Tab）移到哪個自己畫的元件上；只有 Tab 會設，滑鼠點了就清掉，所以有值才畫焦點框
@@ -1073,6 +1084,9 @@ impl App {
             lang_choice: LangChoice::System,
             settings_open: false,
             panel: 0.0,
+            baseline: None,
+            discard: None,
+            discard_alpha: 0.0,
             save_failed: false,
             open_failed: false,
             auto_update: false,
@@ -1094,6 +1108,7 @@ impl App {
     /// 可不可以接新的拖放或選資料夾（只有歡迎頁和填資料頁收，設定面板開著時不收）。
     pub fn accepts_input(&self) -> bool {
         matches!(self.page, Page::Empty | Page::Form)
+            && self.discard.is_none()
             && !self.settings_open
             && self.update_panel.is_none()
     }
@@ -1122,6 +1137,7 @@ impl App {
             Hit::UpdateNow => {
                 self.can_install.is_some() && matches!(self.update, UpdateState::Newer(_))
             }
+            Hit::DiscardCancel | Hit::Discard => self.discard.is_some(),
             Hit::UpdateCancel | Hit::UpdateClose | Hit::UpdateRetry | Hit::UpdatePage => self
                 .update_panel
                 .as_ref()
@@ -1130,8 +1146,19 @@ impl App {
         }
     }
 
-    /// 這一頁現在可以點的東西和位置（完成頁有沒有提醒會影響位置）。
+    /// 現在可以點的東西和位置。警示開著時只有它的兩個按鈕，消失期間沒有可以點的東西。
     pub fn layout(&self) -> Vec<(Hit, D2D_RECT_F)> {
+        if self.discard.is_some() {
+            return discard::layout(self.view_h, self.lang).buttons().to_vec();
+        }
+        if self.discard_shown() {
+            return Vec::new();
+        }
+        self.page_layout()
+    }
+
+    /// 這一頁的東西和位置（完成頁有沒有提醒會影響位置）。畫畫時使用，不受警示影響。
+    fn page_layout(&self) -> Vec<(Hit, D2D_RECT_F)> {
         if let Some(panel) = &self.update_panel {
             return panel.layout(self.lang);
         }
@@ -1221,6 +1248,17 @@ impl App {
             && (self.bar_drag.is_some()
                 || self.scroll.x != self.scroll.target
                 || self.scroll.v != 0.0)
+    }
+
+    /// 警示開著或正在消失。
+    fn discard_shown(&self) -> bool {
+        self.discard.is_some() || self.discard_alpha > 0.0
+    }
+
+    /// 系統的輸入框要不要換成擷取的圖片。系統的輸入框永遠顯示在自己畫的內容上方，所以
+    /// 捲動中和警示顯示時都要換掉。
+    pub fn edits_imaged(&self) -> bool {
+        self.scrolling() || self.discard_shown()
     }
 
     /// 捲動中按下滑鼠時直接停在目前的位置。按在捲動條上時不處理。回傳有沒有停下來。
@@ -1329,7 +1367,11 @@ impl App {
 
     /// 滑鼠滾輪。`notch` 是滾一格的距離，不超過一頁。回傳有沒有處理。
     pub fn wheel(&mut self, delta: f32, notch: f32) -> bool {
-        if self.max_scroll() <= 0.0 || self.pressed.is_some() || self.bar_drag.is_some() {
+        if self.discard_shown()
+            || self.max_scroll() <= 0.0
+            || self.pressed.is_some()
+            || self.bar_drag.is_some()
+        {
             return false;
         }
         let notch = notch.min(self.page_step());
@@ -1339,7 +1381,7 @@ impl App {
 
     /// Page Up、Page Down。回傳有沒有處理。
     pub fn page_scroll(&mut self, up: bool) -> bool {
-        if self.max_scroll() <= 0.0 {
+        if self.discard_shown() || self.max_scroll() <= 0.0 {
             return false;
         }
         let step = self.page_step();
@@ -1411,7 +1453,8 @@ impl App {
     }
 
     fn on_bar(&self, x: f32, y: f32) -> bool {
-        self.max_scroll() > 0.0
+        !self.discard_shown()
+            && self.max_scroll() > 0.0
             && (W - BAR_HIT_W..W).contains(&x)
             && (0.0..self.scroll_area_h()).contains(&y)
     }
@@ -1449,6 +1492,9 @@ impl App {
                 .map(|h| Stop::Btn(*h))
                 .collect::<Vec<_>>()
         };
+        if self.discard.is_some() {
+            return btns(&[Hit::DiscardCancel, Hit::Discard]);
+        }
         if let Some(panel) = &self.update_panel {
             return panel
                 .layout(self.lang)
@@ -1572,7 +1618,7 @@ impl App {
     /// 切換填資料頁的分頁。`by_keyboard` 決定切換之後有沒有焦點框。不在填資料頁或已經是這個
     /// 分頁時不處理。
     pub fn set_tab(&mut self, tab: FormTab, by_keyboard: bool) {
-        if self.page != Page::Form || self.tab == tab {
+        if self.page != Page::Form || self.discard.is_some() || self.tab == tab {
             return;
         }
         self.tab = tab;
@@ -1596,7 +1642,7 @@ impl App {
 
     /// Ctrl+Tab 和 Ctrl+Shift+Tab（`back`），到頭尾時循環。回傳有沒有處理。
     pub fn cycle_tab(&mut self, back: bool) -> bool {
-        if self.page != Page::Form {
+        if self.page != Page::Form || self.discard.is_some() {
             return false;
         }
         self.set_tab(self.tab.beside(back, true), true);
@@ -2018,6 +2064,14 @@ impl App {
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        // 警示開著時只有它的按鈕，點其他地方沒有作用。消失期間 `layout` 是空的
+        if self.discard_shown() {
+            return self
+                .layout()
+                .into_iter()
+                .find(|(_, r)| inside(r, x, y))
+                .map(|(h, _)| h);
+        }
         // 更新面板開著時只有它的按鈕，點面板以外的地方沒有作用
         if self.page == Page::Empty && self.settings_open && !inside(&welcome::panel_rect(), x, y) {
             return Some(Hit::Backdrop);
@@ -2162,7 +2216,10 @@ impl App {
     /// 換頁時把滑鼠和鍵盤的暫時狀態清掉。
     fn leave_page(&mut self) {
         self.clear_pointer();
-        self.kfocus = None;
+        // 警示開著時換頁，焦點仍然留在警示的按鈕上
+        if self.discard.is_none() {
+            self.kfocus = None;
+        }
         self.tab_toggle.calm();
         self.view_toggle.calm();
         self.theme_toggle.calm();
@@ -2201,6 +2258,7 @@ impl App {
                 self.knob_machine = Spring::new(machine, 0.25, 1.0);
                 let changeable = if form.scope_locked() { 0.0 } else { 1.0 };
                 self.knob_changeable = Spring::new(changeable, 0.25, 1.0);
+                self.baseline = Some(form.clone());
                 self.form = Some(form);
                 self.stage.reset();
                 self.stage.dark_view = self.dark;
@@ -2268,6 +2326,7 @@ impl App {
         self.source = None;
         self.config = None;
         self.form = None;
+        self.baseline = None;
         self.stage.reset();
         self.pending = None;
         self.finishing = None;
@@ -2285,6 +2344,80 @@ impl App {
         self.page = Page::Empty;
         self.error = None;
         self.leave_page();
+    }
+
+    // ---------- 捨棄變更 ----------
+
+    /// 離開目前的資料夾會不會遺失使用者的變更。只有填資料頁、失敗頁和更換資料夾的讀取中
+    /// 可能是 `true`。更換資料夾本身就是變更。
+    pub fn has_changes(&self) -> bool {
+        match self.page {
+            Page::Form | Page::Failed => self.form != self.baseline || self.stage.pick.is_some(),
+            Page::Loading => self.changing,
+            Page::Empty | Page::Working | Page::Done => false,
+        }
+    }
+
+    /// 要執行會清除資料的動作 `leave`。沒有變更時傳回 `false`，呼叫的人直接執行。有變更時
+    /// 開啟警示並傳回 `true`。警示已經開啟時不更換動作。`focus` 是現在的焦點。
+    pub fn ask_discard(&mut self, leave: Leave, focus: Option<Stop>) -> bool {
+        if self.discard.is_some() {
+            return true;
+        }
+        if !self.has_changes() {
+            return false;
+        }
+        // 捲動停在目前的位置。其他頁的 `scroll_x` 是 0，不可以覆蓋填資料頁的位置
+        if self.page == Page::Form {
+            let at = self.scroll_x();
+            self.scroll.x = at;
+            self.scroll.target = at;
+            self.scroll.v = 0.0;
+        }
+        self.clear_pointer();
+        self.sync_toggles();
+        self.kfocus = None;
+        self.discard = Some(Discard { leave, focus });
+        self.fade_discard();
+        true
+    }
+
+    /// 按「取消」或 Esc：關閉警示，警示淡出。傳回開啟之前的焦點，自己畫的元件的焦點框在
+    /// 這裡放回。
+    pub fn cancel_discard(&mut self) -> Option<Stop> {
+        let focus = self.discard.take()?.focus;
+        self.hover = None;
+        self.pressed = None;
+        self.kfocus = None;
+        if let Some(Stop::Btn(hit)) = focus {
+            self.kfocus = Some(hit);
+        }
+        self.fade_discard();
+        focus
+    }
+
+    /// 按「捨棄變更」：關閉警示，傳回要執行的動作。執行動作時頁面和視窗高度會同時改變，
+    /// 淡出中的警示會跟著跳動，所以警示和遮罩立即消失。
+    pub fn confirm_discard(&mut self) -> Option<Leave> {
+        let leave = self.discard.take()?.leave;
+        self.hover = None;
+        self.pressed = None;
+        self.kfocus = None;
+        self.discard_alpha = 0.0;
+        Some(leave)
+    }
+
+    /// 警示開啟或關閉之後開始淡入淡出。減少動態時直接到位。
+    fn fade_discard(&mut self) {
+        self.kick();
+        if self.reduced {
+            self.discard_alpha = if self.discard.is_some() { 1.0 } else { 0.0 };
+        }
+    }
+
+    /// 拖進來的檔案要不要交給「安裝畫面」分頁當作背景圖。
+    pub fn takes_stage_drop(&self) -> bool {
+        self.page == Page::Form && self.tab == FormTab::Stage && self.discard.is_none()
     }
 
     /// 拖進來的東西不能用：不換頁，只顯示紅字。
@@ -2571,6 +2704,21 @@ impl App {
             self.update_alpha = (self.update_alpha + dt / PANEL_FADE).min(1.0);
             moving |= self.update_alpha < 1.0;
         }
+        let discard_target = if self.discard.is_some() { 1.0 } else { 0.0 };
+        if self.discard_alpha != discard_target {
+            self.discard_alpha = if self.reduced {
+                discard_target
+            } else if self.discard.is_some() {
+                (self.discard_alpha + dt / PANEL_FADE).min(1.0)
+            } else {
+                (self.discard_alpha - dt / PANEL_FADE).max(0.0)
+            };
+            moving |= self.discard_alpha != discard_target;
+            // 消失完成之後，依照滑鼠現在的位置重新判斷反白
+            if self.discard_alpha <= 0.0 {
+                self.rehover();
+            }
+        }
         moving |= self.morph.run(dt, 0.002, self.reduced);
         if let Some(panel) = self.update_panel.as_mut() {
             moving |= panel.bar.run(dt, 0.0005, self.reduced);
@@ -2730,6 +2878,10 @@ impl App {
 
     /// 現在這一頁的主要按鈕（按 Enter 等於按它）。
     pub fn primary(&self) -> Option<Hit> {
+        // 警示沒有預設按鈕
+        if self.discard.is_some() {
+            return None;
+        }
         if let Some(panel) = &self.update_panel {
             return panel.primary();
         }
@@ -2797,8 +2949,8 @@ impl App {
             radiusY: radius,
         };
         let alpha = |c: D2D1_COLOR_F, a: f32| D2D1_COLOR_F { a, ..c };
-        let mut hits = self.layout();
-        // 捲動區是在平移過的座標系畫的，所以這裡把 `layout` 減掉的捲動距離加回去
+        let mut hits = self.page_layout();
+        // 捲動區是在平移過的座標系畫的，所以這裡把 `page_layout` 減掉的捲動距離加回去
         if self.page == Page::Form {
             let scroll = self.scroll_x();
             for (_, r) in hits.iter_mut().filter(|(h, _)| !is_footer(*h)) {
@@ -3049,6 +3201,24 @@ impl App {
                     button(Hit::Back, LABEL_BACK.get(self.lang), true);
                 }
             }
+        }
+        // 警示蓋在任何一頁的上面
+        if self.discard_alpha > 0.0 {
+            discard::View {
+                theme: t,
+                lang: self.lang,
+                view_h: self.view_h,
+                hover: self.hover,
+                pressed: self.pressed,
+                kfocus: self.kfocus,
+            }
+            .draw(
+                &welcome::Pen {
+                    g,
+                    alpha: self.discard_alpha.clamp(0.0, 1.0),
+                },
+                fonts,
+            );
         }
     }
 
@@ -3879,6 +4049,7 @@ impl Fonts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stage_page::Choice;
 
     /// 沒有提醒、在「程式」分頁時這一頁的按鈕。
     fn layout(page: Page) -> Vec<(Hit, D2D_RECT_F)> {
@@ -7366,6 +7537,376 @@ mod tests {
             ] {
                 let (_, h) = text::measure(&dw, &s, &fonts.error, width(&r));
                 assert!(h <= r.bottom - r.top, "{s}: {h}");
+            }
+        }
+    }
+
+    // ---------- 捨棄變更 ----------
+
+    /// 回答目前的預覽要求，讓選擇的圖片寫進表單。
+    fn answer_stage(app: &mut App) {
+        // 圖示算好之後才會要求安裝畫面的預覽
+        if app.icon_png().is_none() {
+            let req = app.preview_request().expect("應該有表單");
+            app.finish_preview(req.gen_id, Ok(Some(vec![1])));
+        }
+        let req = app.stage_request().expect("應該有要求");
+        app.finish_stage(
+            req.gen_id,
+            Ok(crate::stage::StageDone {
+                gen_id: req.gen_id,
+                // 沒有指定比例時，比例由背景圖決定
+                aspect: req.aspect.unwrap_or(builder::Aspect::Wide),
+                shot: stub::ui::Shot {
+                    width: 2,
+                    height: 1,
+                    pixels: vec![0; 8],
+                },
+            }),
+        );
+    }
+
+    /// 改過發行者的 App，離開時需要詢問。
+    fn changed_app() -> App {
+        let mut app = app_with_form();
+        app.user_typed(2, "Lai");
+        app
+    }
+
+    fn leaves() -> [Leave; 3] {
+        [
+            Leave::Back,
+            Leave::Close,
+            Leave::Open(PathBuf::from("Nope").join("other")),
+        ]
+    }
+
+    #[test]
+    fn 剛開啟時沒有變更() {
+        let exes = ["App.exe"];
+        for mut app in [
+            app_with_path(&exes, None),
+            app_with_path(&exes, Some("App.exe")),
+        ] {
+            assert!(!app.has_changes());
+            let req = app.preview_request().unwrap();
+            app.finish_preview(req.gen_id, Ok(Some(vec![1])));
+            answer_stage(&mut app);
+            // 同步輸入框時，輸入框會回頭通知目前的文字
+            for i in 0..EDITS {
+                let text = app.field_text(i);
+                app.user_typed(i, &text);
+            }
+            assert!(!app.has_changes());
+        }
+    }
+
+    #[test]
+    fn 每一種設定變更之後都算有變更() {
+        let fresh = || app_with_path(&["App.exe", "Tool.exe"], None);
+        type Change = fn(&mut App);
+        let changes: [(&str, Change); 14] = [
+            ("名稱", |a| {
+                a.user_typed(0, "新名稱");
+            }),
+            ("版本", |a| {
+                a.user_typed(1, "9.9");
+            }),
+            ("發行者", |a| {
+                a.user_typed(2, "Lai");
+            }),
+            ("ID", |a| {
+                a.user_typed(3, "com.new.id");
+            }),
+            ("主程式", |a| a.choose_main(1)),
+            ("PATH", |a| a.choose_path(1)),
+            ("備用資料夾", |a| {
+                a.user_typed(4, "Other");
+            }),
+            ("檔案類型", |a| {
+                a.user_typed(5, "abc");
+            }),
+            ("圖示", |a| a.set_png_icon(Path::new("icon.png"))),
+            ("圓角", |a| a.toggle_round()),
+            ("桌面捷徑", |a| a.toggle_desktop()),
+            ("所有使用者", |a| a.toggle_scope_machine()),
+            ("變更範圍", |a| a.toggle_scope_changeable()),
+            ("更換資料夾", |a| {
+                a.begin_change("moved".into());
+                assert!(a.has_changes(), "讀取中");
+                a.finish_change(Ok(moved_scan()));
+            }),
+        ];
+        for (name, change) in changes {
+            let mut app = fresh();
+            assert!(!app.has_changes(), "{name}");
+            change(&mut app);
+            assert!(app.has_changes(), "{name}");
+        }
+
+        use builder::{ArrowSource, Aspect, UninstallBackground};
+        let stage: [(&str, Choice); 5] = [
+            ("背景圖", Choice::Background(Some("a.jpg".into()))),
+            ("深色背景圖", Choice::Dark(Some("b.jpg".into()))),
+            (
+                "解除安裝背景圖",
+                Choice::Uninstall(UninstallBackground::Plain),
+            ),
+            ("比例", Choice::Aspect(Aspect::Square)),
+            ("箭頭", Choice::Arrow(ArrowSource::Hidden)),
+        ];
+        for (name, choice) in stage {
+            let mut app = fresh();
+            answer_stage(&mut app);
+            // 深色背景圖、解除安裝背景圖和比例要先有背景圖才能選
+            if name != "背景圖" {
+                app.choose_stage(Choice::Background(Some("a.jpg".into())), false);
+                answer_stage(&mut app);
+                app.baseline = app.form.clone();
+            }
+            assert!(!app.has_changes(), "{name}");
+            app.choose_stage(choice, false);
+            answer_stage(&mut app);
+            assert_eq!(app.stage.pick, None, "{name}");
+            assert!(app.has_changes(), "{name}");
+        }
+    }
+
+    #[test]
+    fn 確認中的圖片算有變更() {
+        let mut app = app_with_form();
+        answer_stage(&mut app);
+        app.choose_stage(Choice::Background(Some("a.jpg".into())), false);
+        assert!(app.stage.pick.is_some());
+        assert_eq!(app.form, app.baseline);
+        assert!(app.has_changes());
+    }
+
+    #[test]
+    fn 沒有變更時直接離開() {
+        for leave in leaves() {
+            let mut app = app_with_form();
+            assert!(!app.ask_discard(leave.clone(), None), "{leave:?}");
+            assert_eq!(app.discard, None, "{leave:?}");
+        }
+    }
+
+    #[test]
+    fn 有變更時先詢問() {
+        for leave in leaves() {
+            let mut app = changed_app();
+            let form = app.form.clone();
+            assert!(app.ask_discard(leave.clone(), None), "{leave:?}");
+            assert_eq!(app.page, Page::Form);
+            assert_eq!(app.form, form);
+            assert!(app.source.is_some());
+            assert_eq!(app.confirm_discard(), Some(leave));
+            // 確認本身不清除資料，由呼叫的人執行動作
+            assert_eq!(app.form, form);
+            assert_eq!(app.discard, None);
+        }
+    }
+
+    #[test]
+    fn 製作完成之後不詢問() {
+        let mut app = changed_app();
+        app.page = Page::Done;
+        assert!(!app.has_changes());
+        assert!(!app.ask_discard(Leave::Close, None));
+    }
+
+    #[test]
+    fn 失敗頁關閉時詢問() {
+        let mut app = changed_app();
+        app.begin_build(crate_config(), "1.0".into());
+        assert!(!app.has_changes(), "製作中由 `block_close` 處理");
+        app.build_finished(Err("失敗".into()));
+        assert_eq!(app.page, Page::Failed);
+        assert!(app.ask_discard(Leave::Close, None));
+    }
+
+    #[test]
+    fn 取消之後資料和分頁不變() {
+        for focus in [None, Some(Stop::Btn(Hit::Reset)), Some(Stop::Edit(4))] {
+            let mut app = short_app();
+            app.user_typed(4, "Other");
+            scroll_to_bottom(&mut app);
+            let (form, at) = (app.form.clone(), app.scroll_x());
+            assert!(app.ask_discard(Leave::Back, focus));
+            assert_eq!(app.kfocus, None, "開啟時沒有焦點框");
+            assert_eq!(app.cancel_discard(), focus);
+            assert_eq!(app.form, form);
+            assert_eq!((app.page, app.tab), (Page::Form, FormTab::Advanced));
+            assert_eq!(app.scroll_x(), at);
+            let ring = match focus {
+                Some(Stop::Btn(hit)) => Some(hit),
+                _ => None,
+            };
+            assert_eq!(app.kfocus, ring);
+        }
+    }
+
+    #[test]
+    fn 警示開著時只能操作兩個按鈕() {
+        let mut app = short_app();
+        app.user_typed(4, "Other");
+        let make = center(&hit_rect(&app.layout(), Hit::Make));
+        let desktop = center(&hit_rect(&app.layout(), Hit::Desktop));
+        assert!(app.ask_discard(Leave::Back, None));
+
+        let hits: Vec<Hit> = app.layout().iter().map(|(h, _)| *h).collect();
+        assert_eq!(hits, [Hit::DiscardCancel, Hit::Discard]);
+        for (x, y) in [make, desktop, (5.0, 5.0), (W - 4.0, 100.0)] {
+            assert_eq!(app.hit(x, y), None, "{x} {y}");
+            app.mouse_down(x, y);
+            assert!(!app.dragging_bar());
+            assert_eq!(app.mouse_up(x, y), None, "{x} {y}");
+        }
+        for (hit, r) in app.layout() {
+            let (x, y) = center(&r);
+            app.mouse_down(x, y);
+            assert_eq!(app.mouse_up(x, y), Some(hit));
+        }
+
+        // Tab 和 Enter
+        assert_eq!(app.primary(), None);
+        let cancel = Some(Stop::Btn(Hit::DiscardCancel));
+        let discard = Some(Stop::Btn(Hit::Discard));
+        assert_eq!(app.next_stop(None, false), cancel);
+        assert_eq!(app.next_stop(cancel, false), discard);
+        assert_eq!(app.next_stop(discard, false), cancel);
+        assert_eq!(app.next_stop(cancel, true), discard);
+
+        // 滾輪、翻頁、拖放和分頁
+        assert!(!app.wheel(-120.0, 48.0));
+        assert!(!app.page_scroll(false));
+        assert!(!app.accepts_input());
+        assert!(!app.cycle_tab(false));
+        app.set_tab(FormTab::Stage, false);
+        app.kfocus = Some(Hit::Tab(FormTab::Advanced));
+        app.arrow_tab(true);
+        assert_eq!(app.tab, FormTab::Advanced);
+        app.confirm_discard();
+        app.tab = FormTab::Stage;
+        assert!(app.takes_stage_drop());
+        assert!(app.ask_discard(Leave::Back, None));
+        assert!(!app.takes_stage_drop());
+    }
+
+    #[test]
+    fn 警示開著時再次關閉不更換動作() {
+        let mut app = changed_app();
+        assert!(app.ask_discard(Leave::Back, Some(Stop::Edit(0))));
+        assert!(app.ask_discard(Leave::Close, None));
+        let discard = app.discard.clone().unwrap();
+        assert_eq!(
+            (discard.leave, discard.focus),
+            (Leave::Back, Some(Stop::Edit(0)))
+        );
+    }
+
+    #[test]
+    fn 警示開著時收到背景結果仍然保留警示() {
+        let mut app = changed_app();
+        app.begin_change("moved".into());
+        assert!(app.ask_discard(Leave::Close, None));
+        app.kfocus = Some(Hit::DiscardCancel);
+        app.finish_change(Ok(moved_scan()));
+        assert_eq!(app.page, Page::Form);
+        assert!(app.discard.is_some());
+        assert_eq!(app.kfocus, Some(Hit::DiscardCancel));
+    }
+
+    #[test]
+    fn 警示淡入淡出期間輸入框使用圖片() {
+        let mut app = changed_app();
+        let now = Instant::now();
+        assert!(!app.edits_imaged());
+        app.ask_discard(Leave::Back, None);
+        assert!(app.edits_imaged() && app.animating());
+        app.step_dt(PANEL_FADE / 3.0, now);
+        assert!(app.discard_alpha > 0.0 && app.discard_alpha < 1.0);
+        run_for(&mut app, 1.0);
+        assert_eq!(app.discard_alpha, 1.0);
+        assert!(app.edits_imaged() && !app.animating());
+        app.cancel_discard();
+        app.step_dt(PANEL_FADE / 3.0, now);
+        // 消失期間不接受點擊，輸入框仍然使用圖片
+        assert!(app.edits_imaged() && app.layout().is_empty());
+        let (x, y) = center(&hit_rect(&app.page_layout(), Hit::Reset));
+        assert_eq!(app.hit(x, y), None);
+        run_for(&mut app, 1.0);
+        assert!(!app.edits_imaged() && !app.animating());
+        assert_eq!(app.hit(x, y), Some(Hit::Reset));
+
+        // 減少動態時直接到位
+        app.read_reduced = || true;
+        app.ask_discard(Leave::Back, None);
+        assert_eq!(app.discard_alpha, 1.0);
+        app.cancel_discard();
+        assert_eq!(app.discard_alpha, 0.0);
+        assert!(!app.edits_imaged());
+    }
+
+    #[test]
+    fn 確認之後警示立即消失() {
+        let mut app = changed_app();
+        app.ask_discard(Leave::Back, None);
+        run_for(&mut app, 1.0);
+        assert_eq!(app.confirm_discard(), Some(Leave::Back));
+        assert!(!app.discard_shown());
+        assert!(!app.edits_imaged());
+        app.reset();
+        assert!(!app.discard_shown() && !app.edits_imaged());
+        assert!(app.edit_boxes().iter().all(Option::is_none));
+
+        // 重新開啟資料夾之後，輸入框照常顯示
+        app.start_loading("app".into());
+        app.finish_loading(Loaded {
+            result: Ok((moved_scan(), None)),
+        });
+        assert!(!app.edits_imaged());
+        assert!(app.edit_boxes()[..FIELDS.len()].iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn 警示的文字和按鈕放得下() {
+        let dw = factory();
+        for lang in Lang::ALL {
+            let fonts = Fonts::new(&dw, lang).unwrap();
+            for view_h in [500.0, 400.0] {
+                let l = discard::layout(view_h, lang);
+                let frame = l.frame;
+                assert!(frame.top >= 0.0 && frame.bottom <= view_h, "{lang:?}");
+                assert!(frame.left >= 0.0 && frame.right <= W, "{lang:?}");
+                assert!(l.title.bottom <= l.note.top && l.note.bottom <= l.cancel.top);
+                assert!(l.cancel.right <= l.discard.left, "{lang:?}");
+                assert!(l.cancel.left >= l.title.left, "{lang:?}");
+                assert_eq!(l.discard.right, l.title.right);
+                assert!(l.discard.bottom <= frame.bottom);
+
+                let title = texts::DISCARD_TITLE.get(lang);
+                let need = text::measure(&dw, title, &fonts.heading, 10_000.0).0;
+                assert!(need <= width(&l.title), "{lang:?} 標題 {need}");
+
+                // 四種語言的說明都只有一行
+                assert_eq!(l.note.bottom - l.note.top, 18.0, "{lang:?}");
+
+                let note = texts::DISCARD_NOTE.get(lang);
+                let (_, height) = text::measure(&dw, note, &fonts.hint, width(&l.note));
+                let room = l.note.bottom - l.note.top;
+                assert!(
+                    height <= room + 0.5,
+                    "{lang:?} 說明高 {height}，只有 {room}"
+                );
+
+                for (s, r) in [
+                    (texts::CANCEL.get(lang), l.cancel),
+                    (texts::DISCARD.get(lang), l.discard),
+                ] {
+                    let need = text::measure(&dw, s, &fonts.button, 10_000.0).0;
+                    assert!(need <= width(&r), "{lang:?} {s} {need}");
+                }
             }
         }
     }
