@@ -56,6 +56,8 @@ pub enum Scene {
     DesktopFocus(Outcome),
     /// 拖曳頁，鍵盤焦點在安裝範圍的勾選框
     ScopeFocus,
+    /// 解除安裝畫面，鍵盤焦點在 App 圖示
+    IconFocus,
     /// 解除安裝完成畫面按過「移到資源回收筒」之後。`None` 是等待結果中，`Some` 是收到結果
     /// （裡面的 `None` 代表無法得知結果）。
     Recycle(Outcome, Option<Option<Recycled>>),
@@ -193,6 +195,7 @@ impl Shooter {
             Scene::Conflict => app.shot_conflict(),
             Scene::ScopeHover => app.shot_scope_hover(),
             Scene::ScopeFocus => app.shot_scope_focus(),
+            Scene::IconFocus => app.shot_icon_focus(),
             Scene::Moved(path) => app.shot_moved(path),
             Scene::ChangeHover => app.shot_change_hover(),
             Scene::Unusable(reason, suggested) => app.shot_unusable(reason, suggested.as_deref()),

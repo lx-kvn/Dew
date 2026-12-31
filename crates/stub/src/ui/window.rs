@@ -474,6 +474,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             invalidate(hwnd);
             LRESULT(0)
         }
+        // 這些按下的訊息不會走到 `mouse_down`，在這裡清掉鍵盤焦點
+        WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+            with_app(|a| a.clear_focus());
+            invalidate(hwnd);
+            // SAFETY: 原樣交給系統處理
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
         WM_MOUSEMOVE => {
             let need_track = with_app(|a| {
                 let (x, y) = dip(lp, a.dpi);
@@ -545,6 +552,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_KEYDOWN => {
             with_app(|a| match VIRTUAL_KEY(wp.0 as u16) {
                 VK_ESCAPE => a.request_close(),
+                // 按住不放不可以連續按下按鈕，否則下一個畫面的按鈕在使用者看到之前就被按下
+                VK_RETURN | VK_SPACE if is_repeat(lp) => {}
                 VK_RETURN => a.enter(),
                 VK_TAB => {
                     // SAFETY: 只讀取目前執行緒的按鍵狀態
@@ -985,9 +994,21 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
     }
 }
 
+/// 這次的按鍵訊息是不是按住不放產生的重複訊息。
+fn is_repeat(lp: LPARAM) -> bool {
+    // 第 30 位元是 1 代表送出這個訊息之前按鍵已經是按下的
+    lp.0 & (1 << 30) != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 按住按鍵的重複訊息() {
+        assert!(!is_repeat(LPARAM(0x001C_0001)));
+        assert!(is_repeat(LPARAM(0x401C_0001)));
+    }
 
     #[test]
     fn 放不下工作區時降低_dpi() {

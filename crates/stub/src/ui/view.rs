@@ -188,6 +188,11 @@ const ARROW_W: f32 = 2.0;
 const CLOSE_W: f32 = 1.5;
 /// 圖示靜止時陰影的拿起程度。資料夾一直是這個值。
 const REST_LIFT: f32 = 0.0;
+/// 解除安裝畫面 App 圖示的焦點框：往圖示外擴的距離、圓角、線寬，以及有背景圖時外側白線的寬度。
+const ICON_RING_GROW: f32 = 5.0;
+const ICON_RING_RADIUS: f32 = 34.0;
+const ICON_RING_W: f32 = 2.5;
+const ICON_RING_EDGE_W: f32 = 1.0;
 /// 圖片上的名稱寬度上限。
 const NAME_MAX_W: f32 = 160.0;
 /// 資訊區以上至少要有這麼高，結果頁才顯示 App 圖示。
@@ -615,6 +620,8 @@ enum Stop {
     Change,
     /// 拖曳頁的安裝範圍勾選框
     Scope,
+    /// 解除安裝畫面的 App 圖示
+    AppIcon,
 }
 
 pub enum Page {
@@ -2292,6 +2299,11 @@ impl App {
         self.focus = Some(Stop::Scope);
     }
 
+    /// 截圖用：用 Tab 把焦點移到解除安裝畫面的 App 圖示。
+    pub fn shot_icon_focus(&mut self) {
+        self.tab(false);
+    }
+
     /// 截圖用：完成畫面的桌面捷徑勾選框是未勾選。
     pub fn shot_desktop_off(&mut self) {
         self.toggle_desktop();
@@ -3197,8 +3209,9 @@ impl App {
     }
 
     /// Enter：焦點在「變更…」、「復原」或結果頁的按鈕時按下它。焦點在勾選框或沒有焦點時
-    /// 執行主要的動作，也就是拖曳頁開始安裝或解除安裝，結果頁按主要按鈕。焦點在勾選框時
-    /// 的做法和 Windows 的對話框相同。
+    /// 執行主要的動作，也就是安裝畫面開始安裝，結果頁按主要按鈕。焦點在勾選框時的做法和
+    /// Windows 的對話框相同。解除安裝是破壞性動作，不可以是預設動作，所以解除安裝畫面
+    /// 只有焦點在 App 圖示時才開始。
     pub fn enter(&mut self) {
         if self.picking {
             return;
@@ -3208,7 +3221,11 @@ impl App {
             return;
         }
         match &self.page {
-            Page::Drag(d) if d.phase == Phase::Idle => self.start_absorb((0.0, 0.0)),
+            Page::Drag(d) if d.phase == Phase::Idle => {
+                if self.mode == Mode::Install || self.focus == Some(Stop::AppIcon) {
+                    self.start_absorb((0.0, 0.0));
+                }
+            }
             // 倒數中：只有用 Tab 移到「復原」才會被按下去
             Page::Drag(_) => {
                 if self.focus == Some(Stop::Undo) {
@@ -3227,7 +3244,7 @@ impl App {
         }
     }
 
-    /// 空白鍵：按有焦點的按鈕，或切換有焦點的勾選框。
+    /// 空白鍵：按有焦點的按鈕，切換有焦點的勾選框，或在焦點是 App 圖示時開始解除安裝。
     pub fn space(&mut self) {
         if self.picking {
             return;
@@ -3238,6 +3255,11 @@ impl App {
             Some(Stop::Undo) => self.undo_grace(),
             Some(Stop::Change) => self.pick_location(),
             Some(Stop::Scope) => self.toggle_scope(),
+            Some(Stop::AppIcon) => {
+                if matches!(&self.page, Page::Drag(d) if d.phase == Phase::Idle) {
+                    self.start_absorb((0.0, 0.0));
+                }
+            }
             None => {}
         }
     }
@@ -3249,6 +3271,11 @@ impl App {
         }
         match &self.page {
             Page::Drag(_) if self.undo_ready() => vec![Stop::Undo],
+            // 圖示要停在原位而且還沒有開始，才可以停留
+            Page::Drag(d) if self.mode == Mode::Uninstall => {
+                let ready = d.phase == Phase::Idle && !self.working && !self.waiting;
+                ready.then_some(Stop::AppIcon).into_iter().collect()
+            }
             Page::Drag(_) => {
                 let change = self.location_ready().then_some(Stop::Change);
                 let scope = self.scope_ready().then_some(Stop::Scope);
@@ -3280,6 +3307,11 @@ impl App {
             Some(n) if n == end => (!leaves).then(|| stops[first]),
             Some(n) => Some(stops[if back { n - 1 } else { n + 1 }]),
         };
+    }
+
+    /// 清掉鍵盤焦點。用在不會走到 [`Self::mouse_down`] 的滑鼠按下訊息。
+    pub fn clear_focus(&mut self) {
+        self.focus = None;
     }
 
     fn set_hover(&mut self, h: Hit) {
@@ -3842,6 +3874,45 @@ impl App {
             self.icon_shadow(g, &g.app_shadow, d.lift.x, (px, py), d.scale.x, ia);
             self.icon(g, g.app.as_ref(), px, py, d.scale.x, ia);
         }
+        self.draw_icon_focus(g, t);
+    }
+
+    /// 解除安裝畫面的 App 圖示焦點框。要在圖示畫完之後呼叫。
+    fn draw_icon_focus(&self, g: &Gfx, t: &Theme) {
+        if self.focus != Some(Stop::AppIcon)
+            || self.prev.is_some()
+            || !self.focus_stops().contains(&Stop::AppIcon)
+        {
+            return;
+        }
+        let (x, y) = self.layout.home;
+        let around = |grow: f32| {
+            let half = ICON / 2.0 + grow;
+            rect(x - half, y - half, x + half, y + half)
+        };
+        let ring = around(ICON_RING_GROW);
+        if self.backdrop.is_none() {
+            let brush = g.color(t.accent, 0.6);
+            self.stroke_smooth(g, ring, ICON_RING_RADIUS, brush, ICON_RING_W);
+            return;
+        }
+        let brush = g.color(t.accent, 1.0);
+        self.stroke_smooth(g, ring, ICON_RING_RADIUS, brush, ICON_RING_W);
+        // 背景圖可能和強調色相近，所以在外側緊鄰處再加一條白線
+        let outward = (ICON_RING_W + ICON_RING_EDGE_W) / 2.0;
+        let white = D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        };
+        self.stroke_smooth(
+            g,
+            around(ICON_RING_GROW + outward),
+            ICON_RING_RADIUS + outward,
+            g.color(white, 0.9),
+            ICON_RING_EDGE_W,
+        );
     }
 
     /// 圖示之間的箭頭。內建的箭頭左右排列時朝右，上下排列時朝下。
@@ -4653,6 +4724,7 @@ impl App {
             (None, Page::Info(_), Some(Page::Drag(d))) => self.draw_dragged(g, d, stage_out),
             _ => {}
         }
+        self.draw_icon_focus(g, t);
         self.draw_staged_close(g, t, stage);
     }
 
@@ -5919,6 +5991,179 @@ mod grace_tests {
             Page::Drag(d) => d,
             Page::Info(_) => panic!("不是拖曳頁"),
         }
+    }
+
+    /// 目前使用者、整台電腦、整台電腦而且畫面已經有系統管理員權限。
+    fn uninstall_variants() -> [App; 3] {
+        let mut elevated = app_uninstall_machine();
+        elevated.s.elevated = true;
+        [
+            app(Mode::Uninstall, false),
+            app_uninstall_machine(),
+            elevated,
+        ]
+    }
+
+    /// 移到圖示後以 `key` 開始解除安裝，目前使用者和整台電腦各驗證一次。
+    fn start_from_icon(key: fn(&mut App)) {
+        let mut a = app(Mode::Uninstall, false);
+        a.tab(false);
+        assert_eq!(a.focus, Some(Stop::AppIcon));
+        key(&mut a);
+        assert_eq!(a.actions, [Action::Check(a.check_gen)]);
+        assert_eq!(a.focus, None);
+        run(&mut a, 3.9);
+        assert_eq!(starts(&a), 0, "不到 4 秒不能開始");
+        run(&mut a, 0.3);
+        assert_eq!(starts(&a), 1);
+
+        for elevated in [false, true] {
+            let mut a = app_uninstall_machine();
+            a.s.elevated = elevated;
+            a.tab(false);
+            key(&mut a);
+            assert_eq!(a.actions, [Action::Start], "{elevated}");
+            assert!(a.waiting && drag(&a).grace.is_none(), "{elevated}");
+            assert_eq!(a.focus, None);
+        }
+    }
+
+    #[test]
+    fn 解除安裝_沒有焦點時按_enter_和空白鍵都沒有作用() {
+        for mut a in uninstall_variants() {
+            for _ in 0..20 {
+                a.enter();
+                a.space();
+            }
+            run(&mut a, 5.0);
+            assert_eq!(drag(&a).phase, Phase::Idle);
+            assert!(a.actions.is_empty() && !a.working);
+        }
+    }
+
+    #[test]
+    fn 解除安裝_移到圖示後按_enter_開始() {
+        start_from_icon(App::enter);
+    }
+
+    #[test]
+    fn 解除安裝_移到圖示後按空白鍵開始() {
+        start_from_icon(App::space);
+    }
+
+    #[test]
+    fn 解除安裝_shift_tab_也移到圖示() {
+        for mut a in uninstall_variants() {
+            assert_eq!(a.focus_stops(), [Stop::AppIcon]);
+            for back in [true, true, false, false, true] {
+                a.tab(back);
+                assert_eq!(a.focus, Some(Stop::AppIcon), "{back}");
+            }
+        }
+    }
+
+    #[test]
+    fn 解除安裝_開始之後再按_enter_不會復原() {
+        let mut a = app(Mode::Uninstall, false);
+        a.tab(false);
+        a.enter();
+        run(&mut a, 1.0);
+        assert!(a.undo_ready(), "「復原」應該已經出現");
+        a.enter();
+        a.space();
+        assert_eq!(a.focus, None);
+        assert!(drag(&a).grace.is_some());
+        run(&mut a, 3.5);
+        assert_eq!(starts(&a), 1);
+    }
+
+    #[test]
+    fn 解除安裝_復原之後要重新移動焦點() {
+        let mut a = app(Mode::Uninstall, false);
+        a.tab(false);
+        a.enter();
+        run(&mut a, 1.0);
+        a.tab(false);
+        a.enter();
+        assert!(drag(&a).grace.is_none());
+        assert_eq!(a.focus, None);
+        run(&mut a, 1.0);
+        assert_eq!(drag(&a).phase, Phase::Idle);
+        a.actions.clear();
+        a.enter();
+        a.space();
+        assert!(a.actions.is_empty());
+        assert_eq!(drag(&a).phase, Phase::Idle);
+        a.tab(false);
+        a.enter();
+        assert_eq!(a.actions, [Action::Check(a.check_gen)]);
+        assert!(drag(&a).grace.is_some());
+    }
+
+    #[test]
+    fn 解除安裝_彈回原位的期間不能移到圖示() {
+        let mut a = app(Mode::Uninstall, false);
+        a.mouse_down(HOME.0, HOME.1);
+        a.mouse_move(HOME.0 + 80.0, HOME.1);
+        a.mouse_up(HOME.0 + 80.0, HOME.1, false);
+        assert_eq!(drag(&a).phase, Phase::Returning);
+        for back in [false, true] {
+            a.tab(back);
+            assert_eq!(a.focus, None, "{back}");
+        }
+        a.enter();
+        a.space();
+        assert!(a.actions.is_empty());
+        run(&mut a, 2.0);
+        assert_eq!(drag(&a).phase, Phase::Idle);
+        a.tab(false);
+        assert_eq!(a.focus, Some(Stop::AppIcon));
+    }
+
+    #[test]
+    fn 解除安裝_按否之後按_enter_沒有作用() {
+        let mut a = app_uninstall_machine();
+        a.tab(false);
+        a.enter();
+        a.work_done(Outcome::ElevationDenied);
+        a.actions.clear();
+        // 換頁期間和換頁結束之後都不能開始
+        for secs in [0.0, 1.0] {
+            run(&mut a, secs);
+            a.enter();
+            a.space();
+            assert_eq!(a.focus, None);
+            assert!(a.actions.is_empty(), "{secs}");
+        }
+        assert_eq!(drag(&a).phase, Phase::Idle);
+    }
+
+    #[test]
+    fn 滑鼠按下時清除圖示的焦點() {
+        let blank = (20.0, 300.0);
+        let mut a = app(Mode::Uninstall, false);
+        assert_eq!(a.hit(blank.0, blank.1), Hit::None);
+        a.tab(false);
+        a.mouse_down(blank.0, blank.1);
+        a.mouse_up(blank.0, blank.1, false);
+        assert_eq!(a.focus, None);
+        a.enter();
+        a.space();
+        assert!(a.actions.is_empty());
+
+        a.tab(false);
+        a.clear_focus();
+        a.enter();
+        a.space();
+        assert!(a.actions.is_empty());
+    }
+
+    #[test]
+    fn 安裝_沒有焦點時按_enter_仍然開始() {
+        let mut a = app(Mode::Install, false);
+        a.enter();
+        assert_eq!(a.actions, [Action::Start]);
+        assert_eq!(drag(&a).phase, Phase::Absorbing);
     }
 
     fn click_undo(a: &mut App) {
@@ -9402,6 +9647,7 @@ mod background_tests {
             for x in (20..a.layout.w as u32 - 20).step_by(20) {
                 assert_eq!(a.hit(x as f32, mid), Hit::None, "{aspect:?}");
             }
+            a.tab(false);
             a.enter();
             assert_eq!(a.actions, [Action::Start]);
             for _ in 0..120 {

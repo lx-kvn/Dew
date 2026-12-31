@@ -274,9 +274,11 @@ fn uninstall_shots(
         ("13-denied", &machine, Scene::Denied, false),
         ("15-no-arrow", &no_arrow, Scene::Initial, false),
         ("16-long-path", &long, Scene::Initial, false),
+        ("17-icon-focus", &plain, Scene::IconFocus, false),
         ("20-dark-initial", &plain, Scene::Initial, true),
         ("21-dark-kept", &plain, Scene::Result(uninstalled(4)), true),
         ("22-dark-failed", &plain, Scene::Result(failed), true),
+        ("23-dark-icon-focus", &plain, Scene::IconFocus, true),
     ];
     if let Some(screen) = &custom {
         scenes.push(("14-arrow", screen, Scene::Initial, false));
