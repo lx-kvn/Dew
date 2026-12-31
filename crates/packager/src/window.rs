@@ -1549,10 +1549,10 @@ fn do_action(hwnd: HWND, hit: Hit) {
         | Hit::StageAspect
         | Hit::StageArrow => pick_stage(hwnd, hit, lang),
         Hit::StageInstallView | Hit::StageUninstallView => {
-            with_app(|a| a.stage.uninstall_view = hit == Hit::StageUninstallView);
+            with_app(|a| a.set_uninstall_view(hit == Hit::StageUninstallView));
         }
         Hit::StageLightView | Hit::StageDarkView => {
-            with_app(|a| a.stage.dark_view = hit == Hit::StageDarkView);
+            with_app(|a| a.set_dark_view(hit == Hit::StageDarkView));
         }
         Hit::Back => {
             with_app(|a| a.back());

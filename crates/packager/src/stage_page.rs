@@ -9,6 +9,7 @@ use stub::ui::Shot;
 use ui::color::hex;
 use ui::geom::{rect, wide};
 use ui::i18n::{Lang, Text};
+use ui::spring::Spring;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -17,7 +18,9 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use crate::form::StageSettings;
 use crate::stage::{self, StageDone, StageError, StageReq};
 use crate::texts;
-use crate::view::{App, DropdownDraw, Fonts, Gfx, Hit, Page, W, est_text_w, text_button_width};
+use crate::view::{
+    App, DropdownDraw, Fonts, Gfx, Hit, Page, W, est_text_w, shade, text_button_width,
+};
 
 // ---------- 狀態 ----------
 
@@ -92,6 +95,55 @@ impl StageState {
             version: self.version + 1,
             ..Self::default()
         };
+    }
+}
+
+/// 一組切換鈕的動畫。
+pub struct ToggleAnim {
+    /// 選取的底色的位置。0 是左半，1 是右半。
+    pub thumb: Spring,
+    /// 左右兩半的游標回應，0 到 1。
+    pub hot: [Spring; 2],
+}
+
+impl ToggleAnim {
+    /// 底色直接放在選取的一半，沒有游標回應。`right` 代表選取右半。
+    pub fn new(right: bool) -> Self {
+        Self {
+            thumb: Spring::new(if right { 1.0 } else { 0.0 }, 0.3, 1.0),
+            hot: [Spring::new(0.0, 0.15, 1.0); 2],
+        }
+    }
+
+    /// 依照選取的一半和游標停在哪一半設定目標，傳回目標有沒有改變。選取的一半按下去沒有
+    /// 作用，所以沒有游標回應。
+    fn aim(&mut self, right: bool, hovered: Option<usize>) -> bool {
+        let selected = usize::from(right);
+        let mut changed = false;
+        let mut set = |spring: &mut Spring, on: bool| {
+            let target = if on { 1.0 } else { 0.0 };
+            changed |= spring.target != target;
+            spring.target = target;
+        };
+        set(&mut self.thumb, right);
+        for (i, hot) in self.hot.iter_mut().enumerate() {
+            set(hot, i != selected && hovered == Some(i));
+        }
+        changed
+    }
+
+    fn settle(&mut self) {
+        self.thumb.settle();
+        self.hot.iter_mut().for_each(Spring::settle);
+    }
+
+    /// 推進一格，傳回還在不在動。
+    pub(crate) fn run(&mut self, dt: f32, instant: bool) -> bool {
+        let mut moving = self.thumb.run(dt, 0.002, instant);
+        for hot in &mut self.hot {
+            moving |= hot.run(dt, 0.002, instant);
+        }
+        moving
     }
 }
 
@@ -254,6 +306,36 @@ impl App {
         self.stage.error = None;
         // 不清除的話，重新選擇相同的檔案時不會有新的要求，`pick` 永遠不會結束
         self.stage.last = None;
+        self.sync_toggles();
+    }
+
+    /// 切換子頁的預覽是安裝畫面還是解除安裝畫面。
+    pub fn set_uninstall_view(&mut self, uninstall: bool) {
+        self.stage.uninstall_view = uninstall;
+        self.sync_toggles();
+    }
+
+    /// 切換子頁的預覽是淺色還是深色。
+    pub fn set_dark_view(&mut self, dark: bool) {
+        self.stage.dark_view = dark;
+        self.sync_toggles();
+    }
+
+    /// 依照目前的選取和游標位置設定兩組切換鈕的動畫目標。
+    pub fn sync_toggles(&mut self) {
+        let hover = self.hover.filter(|_| self.page == Page::Stage);
+        let half = |hits: [Hit; 2]| hits.iter().position(|h| hover == Some(*h));
+        let view = half([Hit::StageInstallView, Hit::StageUninstallView]);
+        let theme = half([Hit::StageLightView, Hit::StageDarkView]);
+        let mut changed = self.view_toggle.aim(self.stage.uninstall_view, view);
+        changed |= self.theme_toggle.aim(self.stage.dark_view, theme);
+        if changed {
+            self.kick();
+            if self.reduced {
+                self.view_toggle.settle();
+                self.theme_toggle.settle();
+            }
+        }
     }
 
     /// 把拖到子頁的圖片當作背景圖。預覽解除安裝畫面而且有背景圖時，當作解除安裝畫面的
@@ -752,6 +834,7 @@ fn draw_toggle(
     app: &App,
     g: &Gfx,
     fonts: &Fonts,
+    anim: &ToggleAnim,
     all: D2D_RECT_F,
     options: [(Hit, Text, bool); 2],
 ) {
@@ -762,11 +845,28 @@ fn draw_toggle(
     } else {
         hex(0xffffff, 1.0)
     };
-    for ((hit, label, on), r) in options.into_iter().zip(halves(all)) {
-        if on {
-            let inner = rect(r.left + 2.0, r.top + 2.0, r.right - 2.0, r.bottom - 2.0);
-            fill_rounded(g, inner, 6.0, selected);
+    let inner = |r: D2D_RECT_F| rect(r.left + 2.0, r.top + 2.0, r.right - 2.0, r.bottom - 2.0);
+    // 游標回應畫在選取的底色下面
+    for (((hit, _, on), r), hot) in options.into_iter().zip(halves(all)).zip(anim.hot) {
+        let down = !on && app.pressed == Some(hit) && app.hover == Some(hit);
+        // 按住時直接使用加強的顏色，不經過彈簧，按下的當下就看得到
+        let fill = if down {
+            shade(t.btn2_hover, app.dark)
+        } else {
+            D2D1_COLOR_F {
+                a: hot.x.clamp(0.0, 1.0),
+                ..t.btn2_hover
+            }
+        };
+        if fill.a > 0.0 {
+            fill_rounded(g, inner(r), 6.0, fill);
         }
+    }
+    let [left, right] = halves(all).map(inner);
+    let shift = (right.left - left.left) * anim.thumb.x.clamp(0.0, 1.0);
+    let thumb = rect(left.left + shift, left.top, left.right + shift, left.bottom);
+    fill_rounded(g, thumb, 6.0, selected);
+    for ((hit, label, _), r) in options.into_iter().zip(halves(all)) {
         draw_text(g, label.get(app.lang), &fonts.button, r, t.text);
         if app.kfocus == Some(hit) {
             ring(g, r, 8.0, t.accent);
@@ -855,6 +955,7 @@ pub fn draw(app: &App, g: &Gfx, fonts: &Fonts, button: &dyn Fn(Hit, &str, bool))
         app,
         g,
         fonts,
+        &app.view_toggle,
         view_toggle_rect(),
         [
             (Hit::StageInstallView, texts::STAGE_VIEW_INSTALL, !uninstall),
@@ -870,6 +971,7 @@ pub fn draw(app: &App, g: &Gfx, fonts: &Fonts, button: &dyn Fn(Hit, &str, bool))
         app,
         g,
         fonts,
+        &app.theme_toggle,
         theme_toggle_rect(),
         [
             (Hit::StageLightView, texts::STAGE_LIGHT, !dark),
@@ -936,6 +1038,8 @@ mod tests {
     /// 停在填資料頁、圖示已經算好的 App。
     fn app_with_config(config: Option<BuildConfig>) -> App {
         let mut app = App::new(96.0, false, Lang::ZhTw);
+        // 不讀取執行測試的電腦的「減少動態」設定
+        app.read_reduced = || false;
         app.finish_loading(Loaded {
             result: Ok((
                 scan("app"),
@@ -1184,6 +1288,128 @@ mod tests {
         assert!(req.machine && !req.scope_changeable);
         app.stage.dark_view = false;
         assert!(!app.stage_request().unwrap().dark);
+    }
+
+    /// 以每格 1/60 秒推進指定的秒數。
+    fn run_for(app: &mut App, seconds: f32) {
+        for _ in 0..(seconds * 60.0).round() as u32 {
+            app.step_dt(1.0 / 60.0, std::time::Instant::now());
+        }
+    }
+
+    /// 把游標移到子頁某個項目的中心。
+    fn point_at(app: &mut App, hit: Hit) {
+        let r = app.layout().into_iter().find(|(h, _)| *h == hit).unwrap().1;
+        app.mouse_move((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        assert_eq!(app.hover, Some(hit));
+    }
+
+    fn hot_targets(app: &App) -> [[f32; 2]; 2] {
+        [&app.view_toggle, &app.theme_toggle].map(|t| t.hot.map(|h| h.target))
+    }
+
+    #[test]
+    fn 游標移到沒有選取的一半才有回應() {
+        let mut app = app();
+        app.open_stage(false);
+        let none = [[0.0, 0.0], [0.0, 0.0]];
+        // 依序是游標所在的項目和預期的目標。一開始兩組都選取左半
+        let left_selected = [
+            (Hit::StageInstallView, none),
+            (Hit::StageUninstallView, [[0.0, 1.0], [0.0, 0.0]]),
+            (Hit::StageLightView, none),
+            (Hit::StageDarkView, [[0.0, 0.0], [0.0, 1.0]]),
+        ];
+        let right_selected = [
+            (Hit::StageInstallView, [[1.0, 0.0], [0.0, 0.0]]),
+            (Hit::StageUninstallView, none),
+            (Hit::StageLightView, [[0.0, 0.0], [1.0, 0.0]]),
+            (Hit::StageDarkView, none),
+        ];
+        for (right, cases) in [(false, left_selected), (true, right_selected)] {
+            app.set_uninstall_view(right);
+            app.set_dark_view(right);
+            for (hit, want) in cases {
+                point_at(&mut app, hit);
+                assert_eq!(hot_targets(&app), want, "{right} {hit:?}");
+                assert!(want == none || app.animating(), "{right} {hit:?}");
+            }
+        }
+        point_at(&mut app, Hit::StageInstallView);
+        app.mouse_leave();
+        assert_eq!(hot_targets(&app), none);
+    }
+
+    #[test]
+    fn 切換時選取的底色滑到另一半() {
+        let mut app = app();
+        app.open_stage(false);
+        app.set_uninstall_view(true);
+        assert_eq!(app.view_toggle.thumb.target, 1.0);
+        assert_eq!(app.view_toggle.thumb.x, 0.0);
+        assert!(app.animating());
+        run_for(&mut app, 1.0);
+        assert_eq!(app.view_toggle.thumb.x, 1.0);
+        assert!(!app.animating());
+        app.set_dark_view(true);
+        assert_eq!(app.theme_toggle.thumb.target, 1.0);
+        assert_eq!(app.theme_toggle.thumb.x, 0.0);
+        run_for(&mut app, 1.0);
+        assert_eq!(app.theme_toggle.thumb.x, 1.0);
+        assert!(!app.animating());
+    }
+
+    #[test]
+    fn 切換途中再切換回來時從目前的位置返回() {
+        let mut app = app();
+        app.open_stage(false);
+        app.set_uninstall_view(true);
+        run_for(&mut app, 0.1);
+        let x = app.view_toggle.thumb.x;
+        assert!(x > 0.0 && x < 1.0);
+        app.set_uninstall_view(false);
+        assert_eq!(app.view_toggle.thumb.x, x);
+        assert_eq!(app.view_toggle.thumb.target, 0.0);
+        run_for(&mut app, 1.0 / 60.0);
+        assert!((app.view_toggle.thumb.x - x).abs() < 0.15);
+        run_for(&mut app, 1.0);
+        assert_eq!(app.view_toggle.thumb.x, 0.0);
+    }
+
+    #[test]
+    fn 選擇解除安裝的背景圖時底色一起滑過去() {
+        let mut app = app_with_background();
+        assert_eq!(app.view_toggle.thumb.target, 0.0);
+        app.choose_stage(uninstall_image("u.jpg"), true);
+        assert_eq!(app.view_toggle.thumb.target, 1.0);
+        assert!(app.animating());
+    }
+
+    #[test]
+    fn 開啟子頁時底色直接在定位() {
+        let mut app = app();
+        app.dark = true;
+        app.open_stage(false);
+        assert_eq!(app.theme_toggle.thumb.x, 1.0);
+        assert_eq!(app.theme_toggle.thumb.target, 1.0);
+        // 上一次停在解除安裝畫面，重新開啟時回到安裝畫面
+        app.set_uninstall_view(true);
+        run_for(&mut app, 1.0);
+        app.close_stage(false);
+        app.open_stage(false);
+        assert_eq!(app.view_toggle.thumb.x, 0.0);
+        assert_eq!(hot_targets(&app), [[0.0, 0.0], [0.0, 0.0]]);
+    }
+
+    #[test]
+    fn 減少動態時底色直接到位() {
+        let mut app = app();
+        app.open_stage(false);
+        app.read_reduced = || true;
+        app.set_uninstall_view(true);
+        app.set_dark_view(true);
+        assert_eq!(app.view_toggle.thumb.x, 1.0);
+        assert_eq!(app.theme_toggle.thumb.x, 1.0);
     }
 
     #[test]

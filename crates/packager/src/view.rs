@@ -24,7 +24,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::form::Form;
 use crate::make::Built;
 use crate::settings::{LangChoice, Recent};
-use crate::stage_page::{self, StageState};
+use crate::stage_page::{self, StageState, ToggleAnim};
 use crate::texts;
 use crate::update::{CheckError, Checked, Control, Event, Failure, Outcome, Scope};
 use crate::update_panel::{self, Panel, State};
@@ -47,6 +47,8 @@ const ERROR_GAP: f32 = 6.0;
 const BUTTON_CENTER: f32 = 414.0;
 /// Page Up、Page Down 保留上一頁的多少內容。
 const PAGE_OVERLAP: f32 = 48.0;
+/// 按住開關超過這段時間（秒），圓鈕才拉長。快速按一下時圓鈕不變形。
+const LIFT_DELAY: f32 = 0.2;
 /// 打字欄位的系統輸入框數量。
 pub const EDITS: usize = 6;
 /// 捲動到看不見的項目時，上下各留的距離。
@@ -826,7 +828,7 @@ pub struct App {
     mouse: Option<(f32, f32)>,
     /// 滑鼠停在哪個按鈕上、按下去的是哪個
     pub(crate) hover: Option<Hit>,
-    pressed: Option<Hit>,
+    pub(crate) pressed: Option<Hit>,
     /// 已經叫系統在滑鼠離開時通知
     pub tracking: bool,
     /// 紅字訊息；換頁或掃描成功就清掉
@@ -855,6 +857,8 @@ pub struct App {
     lift: Spring,
     /// 最近一次拉長的是哪個開關。放開後 lift 縮回時仍然畫在這個開關上。
     lift_hit: Option<Hit>,
+    /// 按住開關之後還要等待幾秒才拉長。沒有在等待時是 `None`。
+    lift_wait: Option<f32>,
     /// 「套用圓角」開關的圓鈕位置（0～1）
     knob: Spring,
     /// 「建立桌面捷徑」開關的圓鈕位置（0～1）
@@ -871,6 +875,10 @@ pub struct App {
     pub preview_version: u64,
     /// 安裝畫面的預覽和選圖子頁
     pub stage: StageState,
+    /// 子頁「安裝／解除安裝」切換鈕的動畫
+    pub(crate) view_toggle: ToggleAnim,
+    /// 子頁「淺色／深色」切換鈕的動畫
+    pub(crate) theme_toggle: ToggleAnim,
     /// 製作中這一份的設定和版本（製作中頁的標題用）
     pub pending: Option<(BuildConfig, String)>,
     /// 進度條畫的位置（0～1），追著實際進度走
@@ -880,10 +888,10 @@ pub struct App {
     /// 還有動畫在跑（開關、進度條、關閉提示）；視窗迴圈看這個決定要不要一格一格推
     moving: bool,
     /// 系統要求減少動態：動畫直接到位
-    reduced: bool,
+    pub(crate) reduced: bool,
     /// 讀取系統是否要求減少動態的函式。正式執行時是 `system_reduced_motion`。
     /// 測試時換成回傳固定值的函式，讓結果不受執行測試的電腦的設定影響。
-    read_reduced: fn() -> bool,
+    pub(crate) read_reduced: fn() -> bool,
     /// 「做完才能關閉」顯示到什麼時候
     hint_until: Option<Instant>,
     /// 背景做完了，等進度條跑到底再換頁
@@ -956,10 +964,10 @@ struct SwitchDraw {
     track: D2D_RECT_F,
     /// 圓鈕的位置（0～1），1 是開著
     on: f32,
-    /// 彈簧的目標（0 或 1），決定按住時圓鈕往哪一邊拉長
-    target: f32,
     /// 滑鼠是不是停在這個開關上
     hot: bool,
+    /// 是不是按住這個開關，而且游標仍在上面
+    down: bool,
     /// 圓鈕拉長的程度（0～1）
     stretch: f32,
     /// 這個開關有沒有鍵盤焦點
@@ -998,6 +1006,7 @@ impl App {
             adv_t: None,
             lift: Spring::new(0.0, 0.15, 1.0),
             lift_hit: None,
+            lift_wait: None,
             knob: Spring::new(0.0, 0.25, 1.0),
             knob_desktop: Spring::new(0.0, 0.25, 1.0),
             knob_machine: Spring::new(0.0, 0.25, 1.0),
@@ -1007,6 +1016,8 @@ impl App {
             preview_gen: 0,
             preview_version: 0,
             stage: StageState::default(),
+            view_toggle: ToggleAnim::new(false),
+            theme_toggle: ToggleAnim::new(false),
             pending: None,
             bar: Spring::new(0.0, 0.3, 1.0),
             bytes: (0, 0),
@@ -1918,6 +1929,7 @@ impl App {
         let changed = h != self.hover;
         self.hover = h;
         self.sync_lift();
+        self.sync_toggles();
         changed || bar_changed
     }
 
@@ -1927,6 +1939,7 @@ impl App {
         self.bar_hover = false;
         self.tracking = false;
         self.sync_lift();
+        self.sync_toggles();
     }
 
     /// 按下：按在按鈕上才記住，按下去的當下就會變色。滑鼠接手後，鍵盤的焦點框就收掉。
@@ -1946,12 +1959,14 @@ impl App {
             self.kfocus = None;
             self.drag_bar(y);
             self.sync_lift();
+            self.sync_toggles();
             return;
         }
         self.pressed = self.hit(x, y);
         self.hover = self.pressed;
         self.kfocus = None;
         self.sync_lift();
+        self.sync_toggles();
     }
 
     /// 放開：還在同一個按鈕上才算點下去。
@@ -1964,6 +1979,7 @@ impl App {
         let up = self.hit(x, y);
         self.hover = up;
         self.sync_lift();
+        self.sync_toggles();
         if down.is_some() && down == up {
             down
         } else {
@@ -1976,24 +1992,34 @@ impl App {
         self.bar_drag = None;
         self.pressed = None;
         self.sync_lift();
+        self.sync_toggles();
     }
 
-    /// 按住開關（而且還在開關上）時圓鈕拉長，移開或放開就縮回去。
-    /// 五個開關共用同一個 `lift`，因為同一時間只能按住一個。
+    /// 按住開關，而且游標仍在這個開關上。
+    fn switch_held(&self) -> bool {
+        self.pressed == self.hover && self.pressed.is_some_and(Hit::is_switch)
+    }
+
+    /// 按住開關超過 [`LIFT_DELAY`] 之後圓鈕拉長，移開或放開就縮回去。這裡只開始或取消
+    /// 等待，時間到時由 `step_dt` 設定拉長。五個開關共用同一個 `lift`，因為同一時間只能
+    /// 按住一個。
     fn sync_lift(&mut self) {
-        let want = if self.pressed == self.hover && self.pressed.is_some_and(Hit::is_switch) {
-            1.0
+        if self.switch_held() {
+            if self.lift.target == 0.0 && self.lift_wait.is_none() {
+                self.kick();
+                // 減少動態時不拉長，所以也不需要等待
+                if !self.reduced {
+                    self.lift_wait = Some(LIFT_DELAY);
+                }
+            }
         } else {
-            0.0
-        };
-        if want == 1.0 {
-            self.lift_hit = self.pressed;
-        }
-        if (self.lift.target - want).abs() > f32::EPSILON {
-            self.lift.target = want;
-            self.kick();
-            if self.reduced {
-                self.lift.settle();
+            self.lift_wait = None;
+            if self.lift.target != 0.0 {
+                self.lift.target = 0.0;
+                self.kick();
+                if self.reduced {
+                    self.lift.settle();
+                }
             }
         }
     }
@@ -2009,6 +2035,9 @@ impl App {
         self.stage.dark_view = self.dark;
         self.stage.uninstall_view = false;
         self.stage.error = None;
+        // 開啟子頁時底色直接放在定位，不播放動畫
+        self.view_toggle = ToggleAnim::new(self.stage.uninstall_view);
+        self.theme_toggle = ToggleAnim::new(self.stage.dark_view);
         self.kfocus = by_keyboard.then_some(Hit::StageBackground);
     }
 
@@ -2041,6 +2070,7 @@ impl App {
         self.bar_drag = None;
         self.bar_hover = false;
         self.lift = Spring::new(0.0, 0.15, 1.0);
+        self.lift_wait = None;
         self.settings_open = false;
         self.panel = 0.0;
         self.surface = 0.0;
@@ -2370,7 +2400,7 @@ impl App {
     }
 
     /// 有動畫要開始跑了：從靜止開始的第一格不要把閒置的時間算進去。
-    fn kick(&mut self) {
+    pub(crate) fn kick(&mut self) {
         self.reduced = (self.read_reduced)();
         if !self.moving {
             self.last_tick = None;
@@ -2433,13 +2463,30 @@ impl App {
     }
 
     /// 動畫一格，`dt` 秒。測試直接給時間。
-    fn step_dt(&mut self, dt: f32, now: Instant) {
+    pub(crate) fn step_dt(&mut self, dt: f32, now: Instant) {
         let mut moving = self.knob.run(dt, 0.002, self.reduced);
         moving |= self.knob_desktop.run(dt, 0.002, self.reduced);
         moving |= self.knob_machine.run(dt, 0.002, self.reduced);
         moving |= self.knob_changeable.run(dt, 0.002, self.reduced);
         moving |= self.knob_update.run(dt, 0.002, self.reduced);
+        // 等待拉長。每一格都重新檢查條件，因為有些地方直接清除 `pressed`
+        if let Some(left) = self.lift_wait {
+            let left = left - dt;
+            if self.reduced || !self.switch_held() {
+                self.lift_wait = None;
+            } else if left <= 0.0 {
+                self.lift_wait = None;
+                self.lift_hit = self.pressed;
+                self.lift.target = 1.0;
+            } else {
+                self.lift_wait = Some(left);
+            }
+        }
+        // 等待期間要繼續推進，否則計時會停止
+        moving |= self.lift_wait.is_some();
         moving |= self.lift.run(dt, 0.002, self.reduced);
+        moving |= self.view_toggle.run(dt, self.reduced);
+        moving |= self.theme_toggle.run(dt, self.reduced);
         let scrolled_from = self.scroll_x();
         moving |= self.scroll.run(dt, 0.3, self.reduced);
         if self.scroll_x() != scrolled_from {
@@ -2879,8 +2926,8 @@ impl App {
                             &SwitchDraw {
                                 track: welcome::auto_update_track(),
                                 on: self.knob_update.x,
-                                target: self.knob_update.target,
                                 hot: self.hover == Some(Hit::AutoUpdate),
+                                down: self.pressed == Some(Hit::AutoUpdate) && self.switch_held(),
                                 stretch: self.switch_stretch(Hit::AutoUpdate),
                                 focus: self.kfocus == Some(Hit::AutoUpdate),
                                 focus_rect: welcome::auto_update_row(),
@@ -3086,13 +3133,14 @@ impl App {
             b: a.b + (b.b - a.b) * on,
             a: 1.0,
         };
-        // 滑過：軌道顏色變一點（淺色暗 6%、深色亮 8%）
+        // 滑過：軌道顏色變一點（淺色暗 6%、深色亮 8%）。按住時再變一次
         let mut track = mix(t.track, t.accent);
         if s.hot {
             track = shade(track, self.dark);
         }
-        // 按住：圓鈕往要移動的方向拉長 4 DIP（開著的往左、關著的往右），放開才切換
-        let stretch = 4.0 * s.stretch.clamp(0.0, 1.0);
+        if s.down {
+            track = shade(track, self.dark);
+        }
         // SAFETY: 一般 COM 呼叫
         unsafe {
             brush.SetColor(&D2D1_COLOR_F {
@@ -3101,13 +3149,8 @@ impl App {
             });
             rt.FillRoundedRectangle(&rounded(s.track, 12.0), brush);
             // 圓鈕：20 DIP 高、沒按時是正圓
-            let kx = s.track.left + 2.0 + on * 16.0;
             let ky = (s.track.top + s.track.bottom) / 2.0;
-            let (kl, kr) = if s.target >= 0.5 {
-                (kx - stretch, kx + 20.0)
-            } else {
-                (kx, kx + 20.0 + stretch)
-            };
+            let (kl, kr) = knob_span(s.track.left, on, s.stretch);
             brush.SetColor(&D2D1_COLOR_F {
                 a: s.alpha,
                 ..rgb_white()
@@ -3266,8 +3309,8 @@ impl App {
             &SwitchDraw {
                 track: sw,
                 on: self.knob.x,
-                target: self.knob.target,
                 hot: self.hover == Some(Hit::Round),
+                down: self.pressed == Some(Hit::Round) && self.switch_held(),
                 stretch: self.switch_stretch(Hit::Round),
                 focus: self.kfocus == Some(Hit::Round),
                 focus_rect: switch_row(lang),
@@ -3528,8 +3571,8 @@ impl App {
                 &SwitchDraw {
                     track: switch_track_in(desktop),
                     on: self.knob_desktop.x,
-                    target: self.knob_desktop.target,
                     hot: self.hover == Some(Hit::Desktop),
+                    down: self.pressed == Some(Hit::Desktop) && self.switch_held(),
                     stretch: self.switch_stretch(Hit::Desktop),
                     focus: self.kfocus == Some(Hit::Desktop),
                     focus_rect: desktop,
@@ -3549,8 +3592,8 @@ impl App {
                 &SwitchDraw {
                     track: switch_track_in(machine_row),
                     on: self.knob_machine.x,
-                    target: self.knob_machine.target,
                     hot: self.hover == Some(Hit::ScopeMachine),
+                    down: self.pressed == Some(Hit::ScopeMachine) && self.switch_held(),
                     stretch: self.switch_stretch(Hit::ScopeMachine),
                     focus: self.kfocus == Some(Hit::ScopeMachine),
                     focus_rect: machine_row,
@@ -3575,8 +3618,8 @@ impl App {
                 &SwitchDraw {
                     track: switch_track_in(changeable_row),
                     on: self.knob_changeable.x,
-                    target: self.knob_changeable.target,
                     hot: self.hover == Some(Hit::ScopeChangeable),
+                    down: self.pressed == Some(Hit::ScopeChangeable) && self.switch_held(),
                     stretch: self.switch_stretch(Hit::ScopeChangeable),
                     focus: self.kfocus == Some(Hit::ScopeChangeable),
                     focus_rect: changeable_row,
@@ -3697,8 +3740,18 @@ impl App {
     }
 }
 
+/// 開關圓鈕的左緣和右緣。`left` 是軌道的左緣，`on` 是圓鈕的位置（0～1），`stretch` 是
+/// 拉長的程度（0～1），最多拉長 4 DIP。關閉時向右拉長，開啟時向左拉長，兩者之間隨 `on`
+/// 連續變化，所以圓鈕不會跳動，也不會超出軌道。
+fn knob_span(left: f32, on: f32, stretch: f32) -> (f32, f32) {
+    let on = on.clamp(0.0, 1.0);
+    let stretch = 4.0 * stretch.clamp(0.0, 1.0);
+    let kx = left + 2.0 + on * 16.0;
+    (kx - stretch * on, kx + 20.0 + stretch * (1.0 - on))
+}
+
 /// 滑過時把顏色調一點：淺色暗 6%、深色亮 8%。
-fn shade(c: D2D1_COLOR_F, dark: bool) -> D2D1_COLOR_F {
+pub(crate) fn shade(c: D2D1_COLOR_F, dark: bool) -> D2D1_COLOR_F {
     let f = |v: f32| {
         if dark { v + (1.0 - v) * 0.08 } else { v * 0.94 }
     };
@@ -4441,13 +4494,145 @@ mod tests {
         assert_eq!(app.hover, Some(Hit::Round));
         assert_eq!(app.lift.target, 0.0, "只是滑過還不拉長");
         app.mouse_down(cx, cy);
+        assert_eq!(app.lift.target, 0.0, "按下的當下還不拉長");
+        run_for(&mut app, 0.3);
         assert_eq!(app.lift.target, 1.0);
         app.mouse_move(1.0, 1.0);
         assert_eq!(app.lift.target, 0.0, "移出開關就縮回去");
         app.mouse_move(cx, cy);
+        assert_eq!(app.lift.target, 0.0, "移回來要重新等待");
+        run_for(&mut app, 0.3);
         assert_eq!(app.lift.target, 1.0, "還按著，移回來又拉長");
         assert_eq!(app.mouse_up(cx, cy), Some(Hit::Round));
         assert_eq!(app.lift.target, 0.0);
+    }
+
+    /// 以每格 1/60 秒推進指定的秒數。
+    fn run_for(app: &mut App, seconds: f32) {
+        for _ in 0..(seconds * 60.0).round() as u32 {
+            app.step_dt(1.0 / 60.0, Instant::now());
+        }
+    }
+
+    /// 「套用圓角」開關可以按的範圍的中心。
+    fn round_center() -> (f32, f32) {
+        let r = layout(Page::Form)
+            .into_iter()
+            .find(|(h, _)| *h == Hit::Round)
+            .unwrap()
+            .1;
+        ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0)
+    }
+
+    #[test]
+    fn 快速按一下開關時圓鈕不拉長() {
+        let mut app = app_with_form();
+        let (cx, cy) = round_center();
+        app.mouse_down(cx, cy);
+        for _ in 0..6 {
+            run_for(&mut app, 1.0 / 60.0);
+            assert_eq!(app.lift.x, 0.0);
+        }
+        assert_eq!(app.mouse_up(cx, cy), Some(Hit::Round));
+        app.toggle_round();
+        for _ in 0..30 {
+            run_for(&mut app, 1.0 / 60.0);
+            assert_eq!(app.lift.x, 0.0);
+        }
+    }
+
+    #[test]
+    fn 按住開關一段時間後圓鈕才拉長() {
+        let mut app = app_with_form();
+        let (cx, cy) = round_center();
+        app.mouse_down(cx, cy);
+        run_for(&mut app, 0.1);
+        assert_eq!(app.lift.target, 0.0);
+        run_for(&mut app, LIFT_DELAY);
+        assert_eq!(app.lift.target, 1.0);
+        assert_eq!(app.lift_wait, None);
+        run_for(&mut app, 0.5);
+        assert_eq!(app.lift.x, 1.0);
+        assert!(!app.moving, "拉長到位之後停止推進");
+    }
+
+    #[test]
+    fn 等待拉長時移開就不拉長() {
+        let mut app = app_with_form();
+        let (cx, cy) = round_center();
+        app.mouse_down(cx, cy);
+        run_for(&mut app, 0.1);
+        app.mouse_move(1.0, 1.0);
+        assert_eq!(app.lift_wait, None);
+        run_for(&mut app, 0.5);
+        assert_eq!(app.lift.x, 0.0);
+        // 直接清除 `pressed` 的地方沒有呼叫 `sync_lift`，推進時也不可以拉長
+        app.mouse_down(cx, cy);
+        app.pressed = None;
+        run_for(&mut app, 0.5);
+        assert_eq!(app.lift.x, 0.0);
+        assert_eq!(app.lift_wait, None);
+        assert!(!app.moving);
+    }
+
+    #[test]
+    fn 等待拉長時moving是真() {
+        let mut app = app_with_form();
+        let (cx, cy) = round_center();
+        app.mouse_down(cx, cy);
+        run_for(&mut app, 1.0 / 60.0);
+        assert!(app.moving);
+    }
+
+    #[test]
+    fn 圓鈕的左右邊緣連續而且不超出軌道() {
+        let left = 100.0;
+        for j in 0..=20 {
+            let stretch = j as f32 * 0.05;
+            let mut last: Option<(f32, f32)> = None;
+            for i in 0..=20 {
+                let (l, r) = knob_span(left, i as f32 * 0.05, stretch);
+                assert!(l >= left && r <= left + 40.0, "{i} {j}");
+                if let Some((pl, pr)) = last {
+                    assert!((l - pl).abs() <= 1.1 && (r - pr).abs() <= 1.1, "{i} {j}");
+                }
+                last = Some((l, r));
+            }
+        }
+        assert_eq!(knob_span(left, 0.0, 1.0), (102.0, 126.0));
+        assert_eq!(knob_span(left, 1.0, 1.0), (114.0, 138.0));
+    }
+
+    #[test]
+    fn 長按後放開時圓鈕不跳動() {
+        let mut app = app_with_form();
+        let (cx, cy) = round_center();
+        let left = switch_track().left;
+        app.mouse_down(cx, cy);
+        run_for(&mut app, 0.8);
+        assert_eq!(app.lift.x, 1.0);
+        let before = knob_span(left, app.knob.x, app.lift.x);
+        assert_eq!(app.mouse_up(cx, cy), Some(Hit::Round));
+        app.toggle_round();
+        assert_eq!(knob_span(left, app.knob.x, app.lift.x), before);
+        run_for(&mut app, 1.0 / 60.0);
+        let after = knob_span(left, app.knob.x, app.lift.x);
+        assert!(
+            (after.0 - before.0).abs() < 1.5 && (after.1 - before.1).abs() < 1.5,
+            "{before:?} {after:?}"
+        );
+    }
+
+    #[test]
+    fn 減少動態時開關不拉長() {
+        let mut app = app_with_form();
+        app.read_reduced = || true;
+        let (cx, cy) = round_center();
+        app.mouse_down(cx, cy);
+        assert_eq!(app.lift_wait, None);
+        run_for(&mut app, 0.5);
+        assert_eq!(app.lift.x, 0.0);
+        assert_eq!(app.lift_wait, None);
     }
 
     #[test]
@@ -5206,6 +5391,7 @@ mod tests {
         assert_eq!(app.lift.target, 0.0, "只是滑過還不拉長");
         app.mouse_down(cx, cy);
         assert_eq!(app.pressed, Some(Hit::Desktop));
+        run_for(&mut app, 0.3);
         assert_eq!(app.lift.target, 1.0);
         app.lift.settle();
         assert_eq!(app.switch_stretch(Hit::Desktop), 1.0);
@@ -5235,6 +5421,7 @@ mod tests {
         assert_eq!(app.lift.target, 0.0, "只是滑過還不拉長");
         app.mouse_down(cx, cy);
         assert_eq!(app.pressed, Some(Hit::ScopeMachine));
+        run_for(&mut app, 0.3);
         assert_eq!(app.lift.target, 1.0);
         // 讓彈簧直接到位：只有按著的那一個有拉長量
         app.lift.settle();
@@ -5260,9 +5447,13 @@ mod tests {
         let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         app.mouse_down(cx, cy);
         assert_eq!(app.pressed, Some(Hit::ScopeMachine));
+        run_for(&mut app, 0.5);
         assert_eq!(app.mouse_up(cx, cy), Some(Hit::ScopeMachine));
         assert_eq!(app.lift_hit, Some(Hit::ScopeMachine));
         assert_eq!(app.lift.target, 0.0);
+        run_for(&mut app, 1.0 / 60.0);
+        let x = app.switch_stretch(Hit::ScopeMachine);
+        assert!(x > 0.0 && x < 1.0, "逐漸縮回：{x}");
     }
 
     #[test]
@@ -6328,6 +6519,7 @@ mod tests {
         let (x, y) = center(&row);
         app.mouse_move(x, y);
         app.mouse_down(x, y);
+        run_for(&mut app, 0.3);
         assert_eq!(app.lift.target, 1.0);
         app.step_dt(1.0, Instant::now());
         assert!(app.switch_stretch(Hit::AutoUpdate) > 0.0);
