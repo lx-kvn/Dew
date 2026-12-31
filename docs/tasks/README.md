@@ -330,9 +330,9 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [205](m8/205-uninstall-done.md) | 解除安裝完成時資源回收筒淡出 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
 | [206](m8/206-form-tabs.md) | 填資料頁分成三個分頁 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成，畫面待確認 |
 | [207](m8/207-confirm-discard.md) | 離開填資料頁之前確認要不要捨棄變更 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成，畫面待確認 |
-| [208](m8/208-keyboard-focus.md) | 安裝範圍的勾選框可以用鍵盤操作，Shift+Tab 反向移動 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成，操作待確認 |
-| [209](m8/209-uninstall-enter.md) | 解除安裝畫面按 Enter 不再直接開始 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成，操作待確認 |
-| [210](m8/210-force-end-cancel.md) | 強制結束程式的頁面加上「取消」 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成，畫面待確認 |
+| [208](m8/208-keyboard-focus.md) | 安裝範圍的勾選框可以用鍵盤操作，Shift+Tab 反向移動 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
+| [209](m8/209-uninstall-enter.md) | 解除安裝畫面按 Enter 不再直接開始 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
+| [210](m8/210-force-end-cancel.md) | 強制結束程式的頁面加上「取消」 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
 
 ## 全部單子共用的規定
 
