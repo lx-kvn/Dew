@@ -620,6 +620,8 @@ fn main() -> ExitCode {
             &uninstall,
             recycle(Some(None)),
         ),
+        ("74-scope-off-focus", &scope_off, Scene::ScopeFocus),
+        ("75-scope-on-focus", &scope_on, Scene::ScopeFocus),
     ];
 
     let shooter = match Shooter::new(lang, scale) {

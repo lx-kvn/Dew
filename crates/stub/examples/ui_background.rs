@@ -497,6 +497,7 @@ fn shots(
                 &install,
                 Scene::Unusable(LocationReason::Occupied("Haze".into()), None),
             ));
+            scenes.push(("23-scope-focus", &scoped, Scene::ScopeFocus));
             let (w, h) = aspect.size();
             for (name, screen, scene) in &scenes {
                 let path = out.join(format!("{stem}_{w}x{h}_{name}.png"));

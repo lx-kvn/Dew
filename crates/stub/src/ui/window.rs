@@ -546,7 +546,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             with_app(|a| match VIRTUAL_KEY(wp.0 as u16) {
                 VK_ESCAPE => a.request_close(),
                 VK_RETURN => a.enter(),
-                VK_TAB => a.tab(),
+                VK_TAB => {
+                    // SAFETY: 只讀取目前執行緒的按鍵狀態
+                    let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) };
+                    a.tab(shift < 0);
+                }
                 VK_SPACE => a.space(),
                 _ => {}
             });

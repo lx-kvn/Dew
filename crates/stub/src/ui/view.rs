@@ -602,6 +602,21 @@ struct HomeStage<'a> {
     dragged: Option<(&'a Drag, f32)>,
 }
 
+/// 鍵盤焦點可以停留的項目。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stop {
+    /// 結果頁的第幾個按鈕
+    Button(usize),
+    /// 完成畫面的桌面捷徑勾選框
+    Desktop,
+    /// 解除安裝倒數中的「復原」
+    Undo,
+    /// 拖曳頁的「變更…」
+    Change,
+    /// 拖曳頁的安裝範圍勾選框
+    Scope,
+}
+
 pub enum Page {
     Drag(Drag),
     Info(Info),
@@ -715,8 +730,8 @@ pub struct App {
     scope_hot: Spring,
     /// 勾選框被按住的程度，0 是沒按，1 是按住。和 `scope_hot` 一樣由兩個勾選框共用。
     scope_down: Spring,
-    /// 用 Tab 移到的按鈕（完成畫面上，等於按鈕數量時是桌面捷徑的勾選框）；用滑鼠就清掉（焦點框只在用鍵盤時出現）
-    focus: Option<usize>,
+    /// 用 Tab 或 Shift+Tab 移到的項目。用滑鼠就清掉（焦點框只在用鍵盤時出現）。
+    focus: Option<Stop>,
     pub tracking: bool,
     last_tick: Instant,
     pub s: Screen,
@@ -1175,7 +1190,7 @@ impl App {
             let (from, to) = (r.left + 1.0, r.right - 1.0);
             self.lines(g, &[[(from, y), (to, y)]], g.color(color, a), 1.0);
         }
-        if self.focus.is_some() && self.location_ready() {
+        if self.focus == Some(Stop::Change) && self.location_ready() {
             let ring = D2D1_ROUNDED_RECT {
                 rect: rect(r.left - 3.0, r.top - 1.0, r.right + 3.0, r.bottom + 1.0),
                 radiusX: 6.0,
@@ -1759,7 +1774,7 @@ impl App {
             return;
         }
         i.recycling = true;
-        if self.focus.is_some_and(|n| i.disabled(n)) {
+        if matches!(self.focus, Some(Stop::Button(n)) if i.disabled(n)) {
             self.focus = None;
         }
         self.actions.push(Action::RecycleKept);
@@ -2269,7 +2284,12 @@ impl App {
 
     /// 截圖用：用 Tab 把焦點移到第一個按鈕。
     pub fn shot_focus(&mut self) {
-        self.tab();
+        self.tab(false);
+    }
+
+    /// 截圖用：鍵盤焦點在拖曳頁的安裝範圍勾選框。
+    pub fn shot_scope_focus(&mut self) {
+        self.focus = Some(Stop::Scope);
     }
 
     /// 截圖用：完成畫面的桌面捷徑勾選框是未勾選。
@@ -2281,8 +2301,8 @@ impl App {
 
     /// 截圖用：鍵盤焦點在完成畫面的桌面捷徑勾選框。
     pub fn shot_desktop_focus(&mut self) {
-        if let Page::Info(i) = &self.page {
-            self.focus = Some(i.buttons.len());
+        if self.desktop_check().is_some() {
+            self.focus = Some(Stop::Desktop);
         }
     }
 
@@ -2636,6 +2656,8 @@ impl App {
         let Page::Drag(d) = &mut self.page else {
             return;
         };
+        // 開始之後不保留焦點，之後的畫面才不會誤用它
+        self.focus = None;
         d.phase = Phase::Absorbing;
         d.hovering = false;
         let (px, py) = d.pos(&layout);
@@ -2834,12 +2856,6 @@ impl App {
         self.prev.is_none() && self.desktop_check().is_some_and(|d| d.usable)
     }
 
-    /// 鍵盤焦點是不是在桌面捷徑的勾選框上。
-    fn desktop_focused(&self) -> bool {
-        matches!(&self.page, Page::Info(i)
-            if i.desktop.is_some() && self.focus == Some(i.buttons.len()))
-    }
-
     /// 切換桌面捷徑。畫面立即顯示新的狀態，結果由 [`Self::desktop_shortcut_done`] 修正。
     /// 前一次還沒有結果時不做任何事。
     pub fn toggle_desktop(&mut self) {
@@ -2859,7 +2875,7 @@ impl App {
 
     /// 收到桌面捷徑的操作結果。`None` 代表無法得知狀態，勾選框恢復原狀並停用。
     pub fn desktop_shortcut_done(&mut self, state: Option<bool>) {
-        let focused = self.desktop_focused();
+        let focused = self.focus == Some(Stop::Desktop);
         let Page::Info(i) = &mut self.page else {
             return;
         };
@@ -3180,27 +3196,31 @@ impl App {
         }
     }
 
-    /// Enter：拖曳頁等於拖進去；結果頁按有焦點的按鈕，沒有就按主要按鈕。
-    /// 焦點在勾選框時按主要按鈕，和 Windows 的對話框相同。
+    /// Enter：焦點在「變更…」、「復原」或結果頁的按鈕時按下它。焦點在勾選框或沒有焦點時
+    /// 執行主要的動作，也就是拖曳頁開始安裝或解除安裝，結果頁按主要按鈕。焦點在勾選框時
+    /// 的做法和 Windows 的對話框相同。
     pub fn enter(&mut self) {
         if self.picking {
             return;
         }
-        if self.focus.is_some() && self.location_ready() {
+        if self.focus == Some(Stop::Change) && self.location_ready() {
             self.pick_location();
             return;
         }
-        let focused_button = self.focus.filter(|_| !self.desktop_focused());
         match &self.page {
             Page::Drag(d) if d.phase == Phase::Idle => self.start_absorb((0.0, 0.0)),
             // 倒數中：只有用 Tab 移到「復原」才會被按下去
             Page::Drag(_) => {
-                if self.focus.is_some() {
-                    self.activate(Hit::Button(0));
+                if self.focus == Some(Stop::Undo) {
+                    self.undo_grace();
                 }
             }
             Page::Info(i) => {
-                if let Some(n) = focused_button.or(i.buttons.iter().position(|b| b.primary)) {
+                let focused = match self.focus {
+                    Some(Stop::Button(n)) => Some(n),
+                    _ => None,
+                };
+                if let Some(n) = focused.or(i.buttons.iter().position(|b| b.primary)) {
                     self.activate(Hit::Button(n));
                 }
             }
@@ -3212,43 +3232,54 @@ impl App {
         if self.picking {
             return;
         }
-        if self.focus.is_some() && self.location_ready() {
-            self.pick_location();
-        } else if self.desktop_focused() {
-            self.toggle_desktop();
-        } else if let Some(n) = self.focus {
-            self.activate(Hit::Button(n));
+        match self.focus {
+            Some(Stop::Button(n)) => self.activate(Hit::Button(n)),
+            Some(Stop::Desktop) => self.toggle_desktop(),
+            Some(Stop::Undo) => self.undo_grace(),
+            Some(Stop::Change) => self.pick_location(),
+            Some(Stop::Scope) => self.toggle_scope(),
+            None => {}
         }
     }
 
-    /// Tab：在結果頁的按鈕和勾選框之間移動；解除安裝倒數中移到「復原」。
-    pub fn tab(&mut self) {
-        if self.prev.is_some() {
-            return;
+    /// 依照順序傳回目前可以停留的項目。
+    fn focus_stops(&self) -> Vec<Stop> {
+        if self.prev.is_some() || self.picking {
+            return Vec::new();
         }
-        if self.undo_ready() {
-            self.focus = Some(0);
-            return;
-        }
-        if self.location_ready() {
-            self.focus = match self.focus {
-                Some(_) => None,
-                None => Some(0),
-            };
-            return;
-        }
-        let checkbox = usize::from(self.desktop_ready());
-        if let Page::Info(i) = &self.page
-            && !i.buttons.is_empty()
-        {
-            let stops = i.buttons.len() + checkbox;
-            let mut next = self.focus.map_or(0, |n| (n + 1) % stops);
-            // 最多只有一個按鈕不能按。
-            if i.disabled(next) {
-                next = (next + 1) % stops;
+        match &self.page {
+            Page::Drag(_) if self.undo_ready() => vec![Stop::Undo],
+            Page::Drag(_) => {
+                let change = self.location_ready().then_some(Stop::Change);
+                let scope = self.scope_ready().then_some(Stop::Scope);
+                change.into_iter().chain(scope).collect()
             }
-            self.focus = Some(next);
+            Page::Info(i) => {
+                let desktop = self.desktop_ready().then_some(Stop::Desktop);
+                (0..i.buttons.len())
+                    .filter(|&n| !i.disabled(n))
+                    .map(Stop::Button)
+                    .chain(desktop)
+                    .collect()
+            }
         }
+    }
+
+    /// Tab 移到下一個項目，`back` 是真時（Shift+Tab）移到上一個。
+    pub fn tab(&mut self, back: bool) {
+        let stops = self.focus_stops();
+        let Some(last) = stops.len().checked_sub(1) else {
+            return;
+        };
+        let (first, end) = if back { (last, 0) } else { (0, last) };
+        // 拖曳頁的「變更…」和範圍勾選框走到盡頭時先清掉焦點，讓使用者可以用 Enter 開始安裝
+        let leaves = matches!(stops[0], Stop::Change | Stop::Scope);
+        let current = self.focus.and_then(|f| stops.iter().position(|&s| s == f));
+        self.focus = match current {
+            None => Some(stops[first]),
+            Some(n) if n == end => (!leaves).then(|| stops[first]),
+            Some(n) => Some(stops[if back { n - 1 } else { n + 1 }]),
+        };
     }
 
     fn set_hover(&mut self, h: Hit) {
@@ -3799,7 +3830,7 @@ impl App {
                 primary: false,
                 hot,
                 down: hot && self.pressed == Some(Hit::Button(0)),
-                focused: live && self.focus == Some(0),
+                focused: live && self.focus == Some(Stop::Undo),
             };
             self.draw_button(g, t, self.tr(texts::UNDO), &self.undo_rect(), style, ua);
         }
@@ -3865,6 +3896,17 @@ impl App {
         let a = base * dim;
         let l = self.scope_rect().left + 6.0;
         self.draw_check(g, t, l, opt_y, sc.machine, a);
+        if self.focus == Some(Stop::Scope) && self.scope_ready() {
+            let ring = D2D1_ROUNDED_RECT {
+                rect: rect(l - 3.0, opt_y - 11.0, l + 19.0, opt_y + 11.0),
+                radiusX: 7.0,
+                radiusY: 7.0,
+            };
+            // SAFETY: 一般 Direct2D 呼叫
+            unsafe {
+                g.rt.DrawRoundedRectangle(&ring, g.color(t.accent, a * 0.6), 2.0, None);
+            }
+        }
         if let Some(s) = &g.shield {
             // SAFETY: 一般 Direct2D 呼叫
             unsafe {
@@ -4127,7 +4169,7 @@ impl App {
                 primary: b.primary,
                 hot,
                 down: hot && self.pressed == Some(Hit::Button(n)),
-                focused: self.focus == Some(n),
+                focused: self.focus == Some(Stop::Button(n)),
             };
             let a = if disabled { a * 0.4 } else { a };
             self.draw_button(g, t, &b.label, r, style, a);
@@ -4136,7 +4178,7 @@ impl App {
             let a = a * if d.usable { 1.0 } else { 0.45 };
             let (left, cy) = (r.left + 6.0, r.top + 14.0);
             self.draw_check(g, t, left, cy, d.on, a);
-            if self.focus == Some(i.buttons.len()) {
+            if self.focus == Some(Stop::Desktop) {
                 let ring = D2D1_ROUNDED_RECT {
                     rect: rect(left - 3.0, cy - 11.0, left + 19.0, cy + 11.0),
                     radiusX: 7.0,
@@ -4999,7 +5041,7 @@ impl App {
                     primary: false,
                     hot,
                     down: hot && self.pressed == Some(Hit::Button(0)),
-                    focused: live && self.focus == Some(0),
+                    focused: live && self.focus == Some(Stop::Undo),
                 };
                 self.draw_bar_button(g, t, self.tr(texts::UNDO), &self.undo_rect(), style, ua);
             }
@@ -5061,6 +5103,10 @@ impl App {
         let a = a * if sc.enabled { 1.0 } else { 0.45 };
         let (l, cy) = (r.left + 6.0, (r.top + r.bottom) / 2.0);
         self.draw_check(g, t, l, cy, sc.machine, a);
+        if self.focus == Some(Stop::Scope) && self.scope_ready() {
+            let ring = rect(l - 3.0, cy - 11.0, l + 19.0, cy + 11.0);
+            self.stroke_smooth(g, ring, 5.0, g.color(t.accent, a * 0.6), 2.0);
+        }
         if let Some(s) = &g.shield {
             // SAFETY: 一般 Direct2D 呼叫
             unsafe {
@@ -5098,7 +5144,7 @@ impl App {
                 primary: b.primary,
                 hot,
                 down: hot && self.pressed == Some(Hit::Button(n)),
-                focused: current && self.focus == Some(n),
+                focused: current && self.focus == Some(Stop::Button(n)),
             };
             let a = if disabled { a * 0.4 } else { a };
             self.draw_bar_button(g, t, &b.label, r, style, a);
@@ -5107,7 +5153,7 @@ impl App {
             let a = a * if d.usable { 1.0 } else { 0.45 };
             let (left, cy) = (r.left + 6.0, r.top + 14.0);
             self.draw_check(g, t, left, cy, d.on, a);
-            if current && self.focus == Some(i.buttons.len()) {
+            if current && self.focus == Some(Stop::Desktop) {
                 let ring = rect(left - 3.0, cy - 11.0, left + 19.0, cy + 11.0);
                 self.stroke_smooth(g, ring, 5.0, g.color(t.accent, a * 0.6), 2.0);
             }
@@ -5934,12 +5980,25 @@ mod grace_tests {
         run(&mut a, 1.0);
         a.enter();
         assert!(drag(&a).grace.is_some(), "沒移焦點時 Enter 不能按下復原");
-        a.tab();
+        a.tab(false);
         a.space();
         assert!(drag(&a).grace.is_none());
         run(&mut a, 6.0);
         assert_eq!(starts(&a), 0);
         assert_eq!(drag(&a).phase, Phase::Idle);
+    }
+
+    #[test]
+    fn 復原_兩個方向都停在復原() {
+        for first in [false, true] {
+            let mut a = app(Mode::Uninstall, false);
+            drop_in(&mut a);
+            run(&mut a, 1.0);
+            for back in [first, false, false, true, true] {
+                a.tab(back);
+                assert_eq!(a.focus, Some(Stop::Undo), "{first} {back}");
+            }
+        }
     }
 
     #[test]
@@ -7330,8 +7389,8 @@ mod grace_tests {
         let before = a.info_layout(done_info(&a)).buttons;
         let center = rect_center(&before[0]);
         // 用鍵盤把焦點移到「移到資源回收筒」，再按下。
-        a.tab();
-        assert_eq!(a.focus, Some(0));
+        a.tab(false);
+        assert_eq!(a.focus, Some(Stop::Button(0)));
         a.enter();
         assert_eq!(recycle_requests(&a), 1);
         assert_eq!(a.focus, None);
@@ -7340,15 +7399,32 @@ mod grace_tests {
         click(&mut a, center);
         let mut seen = Vec::new();
         for _ in 0..4 {
-            a.tab();
+            a.tab(false);
             seen.push(a.focus.unwrap());
         }
-        assert_eq!(seen, [1, 2, 1, 2]);
+        assert_eq!(seen, [1, 2, 1, 2].map(Stop::Button));
         // 沒有焦點時，Enter 執行主要按鈕，Space 不做任何事。兩者都不會再送出要求。
         a.focus = None;
         a.space();
         a.enter();
         assert_eq!(recycle_requests(&a), 1);
+    }
+
+    #[test]
+    fn 反向移動時略過停用的按鈕() {
+        let mut a = recycle_page(Lang::ZhTw, 0);
+        a.tab(false);
+        a.enter();
+        assert_eq!(recycle_requests(&a), 1);
+        for back in [false, true] {
+            for _ in 0..4 {
+                a.tab(back);
+                let Some(Stop::Button(n)) = a.focus else {
+                    panic!("焦點應該在按鈕上：{:?}", a.focus);
+                };
+                assert!(done_info(&a).buttons[n].act != Act::Recycle, "{back}");
+            }
+        }
     }
 
     #[test]
@@ -8093,8 +8169,8 @@ mod grace_tests {
         assert_eq!(requests(&a), [false]);
         let n = done_info(&a).buttons.len();
         for _ in 0..=n {
-            a.tab();
-            assert_ne!(a.focus, Some(n));
+            a.tab(false);
+            assert_ne!(a.focus, Some(Stop::Desktop));
         }
     }
 
@@ -8103,9 +8179,9 @@ mod grace_tests {
         let mut a = done(&installed(0, false, true));
         let n = done_info(&a).buttons.len();
         for _ in 0..=n {
-            a.tab();
+            a.tab(false);
         }
-        assert_eq!(a.focus, Some(n));
+        assert_eq!(a.focus, Some(Stop::Desktop));
         a.space();
         a.desktop_shortcut_done(None);
         assert_eq!(a.focus, None);
@@ -8146,20 +8222,36 @@ mod grace_tests {
     fn 鍵盤在按鈕和勾選框之間循環() {
         let mut a = done(&installed(0, false, true));
         let n = done_info(&a).buttons.len();
-        for want in (0..=n).chain([0]) {
-            a.tab();
+        let order = (0..n).map(Stop::Button);
+        for want in order.chain([Stop::Desktop, Stop::Button(0)]) {
+            a.tab(false);
             assert_eq!(a.focus, Some(want));
         }
         for _ in 0..n {
-            a.tab();
+            a.tab(false);
         }
-        assert_eq!(a.focus, Some(n));
+        assert_eq!(a.focus, Some(Stop::Desktop));
         a.space();
         assert_eq!(requests(&a), [false]);
-        assert_eq!(a.focus, Some(n));
+        assert_eq!(a.focus, Some(Stop::Desktop));
         a.enter();
         assert!(a.actions.iter().any(|x| matches!(x, Action::OpenApp)));
         assert_eq!(requests(&a), [false]);
+    }
+
+    #[test]
+    fn 結果頁_shift_tab_反向移動() {
+        let mut a = done(&installed(0, false, true));
+        let n = done_info(&a).buttons.len();
+        let order = (0..n).rev().map(Stop::Button);
+        for want in [Stop::Desktop]
+            .into_iter()
+            .chain(order)
+            .chain([Stop::Desktop])
+        {
+            a.tab(true);
+            assert_eq!(a.focus, Some(want));
+        }
     }
 
     #[test]
@@ -8921,7 +9013,7 @@ mod background_tests {
             // Tab 走完三個按鈕和勾選框，空白鍵切換勾選框
             let mut a = new();
             for _ in 0..4 {
-                a.tab();
+                a.tab(false);
             }
             a.space();
             assert_eq!(a.actions, [Action::SetDesktopShortcut(false)], "{aspect:?}");
@@ -9207,7 +9299,7 @@ mod background_tests {
                     // 鍵盤
                     let mut a = make(s, Some(1.0));
                     a.shot_grace();
-                    a.tab();
+                    a.tab(false);
                     a.space();
                     let Page::Drag(d) = &a.page else {
                         panic!("{ctx}：應該是拖曳頁");
@@ -9908,11 +10000,11 @@ mod background_tests {
     fn 鍵盤移到變更再執行() {
         for key in [App::enter as fn(&mut App), App::space] {
             let mut a = make(fresh(Lang::ZhTw, Aspect::Standard, false), None);
-            a.tab();
-            assert_eq!(a.focus, Some(0));
-            a.tab();
+            a.tab(false);
+            assert_eq!(a.focus, Some(Stop::Change));
+            a.tab(false);
             assert_eq!(a.focus, None);
-            a.tab();
+            a.tab(false);
             key(&mut a);
             assert!(picks(&std::mem::take(&mut a.actions)));
             assert!(matches!(&a.page, Page::Drag(d) if d.phase == Phase::Idle));
@@ -9923,10 +10015,119 @@ mod background_tests {
         assert!(matches!(&a.page, Page::Drag(d) if d.phase == Phase::Absorbing));
     }
 
+    const MACHINE_PATH: &str = "C:\\Program Files\\Haze";
+
+    fn scoped_app(backdrop: Option<f32>) -> App {
+        make(fresh(Lang::ZhTw, Aspect::Standard, true), backdrop)
+    }
+
+    /// 按幾次 Tab 或 Shift+Tab，記下每一次之後的焦點。
+    fn walk(a: &mut App, back: bool, times: usize) -> Vec<Option<Stop>> {
+        (0..times)
+            .map(|_| {
+                a.tab(back);
+                a.focus
+            })
+            .collect()
+    }
+
+    #[test]
+    fn 勾選框_可以用鍵盤切換() {
+        for backdrop in [None, Some(0.8)] {
+            let mut a = scoped_app(backdrop);
+            walk(&mut a, false, 2);
+            assert_eq!(a.focus, Some(Stop::Scope));
+            a.space();
+            assert_eq!(std::mem::take(&mut a.actions), [Action::SetScope(true)]);
+            assert_eq!(a.s.install_path, MACHINE_PATH);
+            assert_eq!(a.focus, Some(Stop::Scope));
+            a.space();
+            assert_eq!(std::mem::take(&mut a.actions), [Action::SetScope(false)]);
+            assert_eq!(a.s.install_path, DEFAULT_PATH);
+            assert_eq!(a.focus, Some(Stop::Scope));
+        }
+    }
+
+    #[test]
+    fn 勾選框_有焦點時按_enter_開始安裝() {
+        let mut a = scoped_app(None);
+        walk(&mut a, false, 2);
+        a.enter();
+        assert!(matches!(&a.page, Page::Drag(d) if d.phase == Phase::Absorbing));
+        assert_eq!(a.actions, [Action::Start]);
+        assert_eq!(a.focus, None);
+    }
+
+    #[test]
+    fn 勾選框_灰色或沒有時_tab_略過() {
+        let mut disabled = fresh(Lang::ZhTw, Aspect::Standard, true);
+        disabled.scope.as_mut().expect("範圍").enabled = false;
+        let none = fresh(Lang::ZhTw, Aspect::Standard, false);
+        for s in [disabled, none] {
+            let mut a = make(s, None);
+            assert_eq!(a.focus_stops(), [Stop::Change]);
+            assert_eq!(walk(&mut a, false, 2), [Some(Stop::Change), None]);
+            assert_eq!(walk(&mut a, true, 2), [Some(Stop::Change), None]);
+        }
+    }
+
+    #[test]
+    fn 升級時只有勾選框可以停留() {
+        let mut s = fresh(Lang::ZhTw, Aspect::Standard, true);
+        s.kind = InstallKind::Upgrade {
+            from: "0.1.0".into(),
+        };
+        let mut a = make(s, None);
+        assert_eq!(a.focus_stops(), [Stop::Scope]);
+        assert_eq!(walk(&mut a, false, 2), [Some(Stop::Scope), None]);
+        assert_eq!(walk(&mut a, true, 2), [Some(Stop::Scope), None]);
+    }
+
+    #[test]
+    fn 拖曳頁_shift_tab_反向移動() {
+        let (change, scope) = (Some(Stop::Change), Some(Stop::Scope));
+        let mut a = scoped_app(None);
+        assert_eq!(walk(&mut a, false, 4), [change, scope, None, change]);
+        let mut a = scoped_app(None);
+        assert_eq!(walk(&mut a, true, 4), [scope, change, None, scope]);
+    }
+
+    #[test]
+    fn 換頁和選擇資料夾時不移動焦點() {
+        let mut changing = scoped_app(None);
+        changing.go_to(Page::Drag(Drag::new(Mode::Install)));
+        let mut picking = scoped_app(None);
+        picking.picking = true;
+        for mut a in [changing, picking] {
+            for focus in [None, Some(Stop::Scope)] {
+                a.focus = focus;
+                for back in [false, true] {
+                    a.tab(back);
+                    assert_eq!(a.focus, focus);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 安裝開始後不能用鍵盤切換範圍() {
+        let mut a = scoped_app(None);
+        walk(&mut a, false, 2);
+        a.enter();
+        a.actions.clear();
+        for back in [false, true] {
+            a.tab(back);
+            a.space();
+        }
+        assert_eq!(a.focus, None);
+        assert!(a.actions.is_empty());
+        assert_eq!(a.s.install_path, DEFAULT_PATH);
+    }
+
     #[test]
     fn 選擇視窗開著時不能開始安裝也不能再開() {
         let mut a = make(fresh(Lang::ZhTw, Aspect::Standard, false), None);
-        a.tab();
+        a.tab(false);
         a.enter();
         a.actions.clear();
         let icon = a.layout.home;
