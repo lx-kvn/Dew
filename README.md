@@ -25,7 +25,7 @@ Package any Windows app into an installer that people simply drag to install.
 Dew packages a Windows app into a single setup file. To install the app, people drag its icon into a folder, the way they would with a macOS disk image.
 
 > [!NOTE]
-> Dew 0.2.0 is an early version. Try it with a test app before you use it for a release.
+> Dew 0.3.0 is an early version. Try it with a test app before you use it for a release.
 
 ## Features
 
@@ -129,7 +129,7 @@ Dew needs 64-bit Windows. It has been tested on Windows 11. It has not been test
 The files on the Releases page are built by GitHub Actions. To check that a file was built from this repository, use the [GitHub CLI](https://cli.github.com):
 
 ```powershell
-gh attestation verify Dew-0.2.0-setup.exe -R lx-kvn/Dew
+gh attestation verify Dew-0.3.0-setup.exe -R lx-kvn/Dew
 ```
 
 ### Release a new version
