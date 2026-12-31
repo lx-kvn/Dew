@@ -500,6 +500,17 @@ fn shots(
                 Scene::Unusable(LocationReason::Occupied("Haze".into()), None),
             ));
             scenes.push(("23-scope-focus", &scoped, Scene::ScopeFocus));
+            let left = Outcome::AppsLeft {
+                apps: ["Haze", "Haze Helper", "Haze Update Service"]
+                    .iter()
+                    .map(|name| BusyApp {
+                        name: name.to_string(),
+                        kind: BusyKind::Window,
+                    })
+                    .collect(),
+                forced: false,
+            };
+            scenes.push(("24-end-failed", &upgrade, Scene::Result(left.clone())));
             let (w, h) = aspect.size();
             for (name, screen, scene) in &scenes {
                 let path = out.join(format!("{stem}_{w}x{h}_{name}.png"));
@@ -513,6 +524,7 @@ fn shots(
                 ("20-dark-downgrade", &downgrade, Scene::Initial),
                 ("21-dark-scope", &scoped, Scene::Initial),
                 ("22-dark-in-use", &upgrade, Scene::Result(busy)),
+                ("25-dark-end-failed", &upgrade, Scene::Result(left)),
             ] {
                 let path = out.join(format!("{stem}_{w}x{h}_{name}.png"));
                 shooter

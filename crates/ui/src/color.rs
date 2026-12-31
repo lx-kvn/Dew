@@ -44,6 +44,8 @@ pub struct Theme {
     pub danger: D2D1_COLOR_F,
     /// 錯誤的文字
     pub danger_text: D2D1_COLOR_F,
+    /// 破壞性按鈕的文字
+    pub danger_button: D2D1_COLOR_F,
     /// 使用者自己取消時的符號底色
     pub neutral: D2D1_COLOR_F,
     /// 滑過時的底色
@@ -77,6 +79,7 @@ pub const LIGHT: Theme = Theme {
     warning_text: hex(0x9e6400, 1.0),
     danger: hex(0xd70015, 1.0),
     danger_text: hex(0xd70015, 1.0),
+    danger_button: hex(0xb80012, 1.0),
     neutral: hex(0x6e6e73, 1.0),
     hover: hex(0x000000, 0.06),
     btn2: hex(0xe5e5ea, 1.0),
@@ -101,6 +104,7 @@ pub const DARK: Theme = Theme {
     warning_text: hex(0xff9f0a, 1.0),
     danger: hex(0xd70015, 1.0),
     danger_text: hex(0xff6961, 1.0),
+    danger_button: hex(0xff9f9a, 1.0),
     neutral: hex(0x8e8e93, 1.0),
     hover: hex(0xffffff, 0.08),
     btn2: hex(0x3a3a3c, 1.0),
@@ -291,6 +295,26 @@ mod tests {
                 let box_bg = contrast(c, t.box_bg);
                 assert!(bg >= 4.5, "{name} 的 {field} 對 bg 是 {bg}");
                 assert!(box_bg >= 4.5, "{name} 的 {field} 對 box_bg 是 {box_bg}");
+            }
+        }
+    }
+
+    #[test]
+    fn 破壞性按鈕的文字對比() {
+        for (name, t) in THEMES {
+            // 有背景圖的資訊區以 `box_bg` 為按鈕底色，滑過時疊上 `hover`
+            let box_hover = over(t.hover, t.box_bg);
+            for (field, bg) in [
+                ("btn2", t.btn2),
+                ("btn2_hover", t.btn2_hover),
+                ("box_bg", t.box_bg),
+                ("box_bg 疊上 hover", box_hover),
+            ] {
+                let value = contrast(t.danger_button, bg);
+                assert!(
+                    value >= 4.5,
+                    "{name} 的 danger_button 對 {field} 是 {value}"
+                );
             }
         }
     }

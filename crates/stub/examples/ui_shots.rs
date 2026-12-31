@@ -623,6 +623,14 @@ fn main() -> ExitCode {
         ("74-scope-off-focus", &scope_off, Scene::ScopeFocus),
         ("75-scope-on-focus", &scope_on, Scene::ScopeFocus),
         ("76-uninstall-icon-focus", &uninstall, Scene::IconFocus),
+        (
+            "77-end-failed-focus",
+            &upgrade,
+            Scene::ResultKeyboard(Outcome::AppsLeft {
+                apps: apps(&name, &["Haze"]),
+                forced: false,
+            }),
+        ),
     ];
 
     let shooter = match Shooter::new(lang, scale) {

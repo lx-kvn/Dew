@@ -427,6 +427,8 @@ struct Btn {
     label: String,
     act: Act,
     primary: bool,
+    /// 按下去會遺失資料的動作。次要按鈕的文字使用紅色。
+    danger: bool,
 }
 
 pub struct Info {
@@ -647,6 +649,7 @@ struct BtnStyle {
     hot: bool,
     down: bool,
     focused: bool,
+    danger: bool,
 }
 
 fn btn(label: &str, act: Act, primary: bool) -> Btn {
@@ -654,7 +657,17 @@ fn btn(label: &str, act: Act, primary: bool) -> Btn {
         label: label.to_string(),
         act,
         primary,
+        danger: false,
     }
+}
+
+/// 按鈕放不下一列時，移到上一列的是哪一個。「在檔案總管中顯示」優先，其次是「強制結束」，
+/// 兩者都沒有時是第一個。
+fn upper_button(buttons: &[Btn]) -> usize {
+    let find = |act| buttons.iter().position(|b| b.act == act);
+    find(Act::OpenFolder)
+        .or_else(|| find(Act::ForceEnd))
+        .unwrap_or(0)
 }
 
 /// 盾牌加文字置中在 `cx` 時，盾牌左緣和文字左緣的 x。`tw` 是文字寬度。
@@ -1845,7 +1858,11 @@ impl App {
         };
         let retry = || btn(self.tr(texts::RETRY), Act::RetryEnd, true);
         let close = || btn(self.tr(texts::CLOSE), Act::Done, false);
-        let force = || btn(self.tr(texts::FORCE_END), Act::ForceEnd, false);
+        let cancel = || btn(self.tr(texts::CANCEL), Act::Done, false);
+        let force = || Btn {
+            danger: true,
+            ..btn(self.tr(texts::FORCE_END), Act::ForceEnd, false)
+        };
 
         let (title, msg, buttons) = if system {
             (
@@ -1875,13 +1892,13 @@ impl App {
             (
                 failed_title(),
                 pick(texts::MSG_END_FAILED, texts::MSG_END_FAILED_MANY),
-                vec![force(), retry()],
+                vec![cancel(), force(), retry()],
             )
         } else if apps.iter().all(|a| a.kind == BusyKind::NoWindow) {
             (
                 running_title(),
                 pick(texts::MSG_NO_WINDOW, texts::MSG_NO_WINDOW_MANY),
-                vec![force(), retry()],
+                vec![cancel(), force(), retry()],
             )
         } else {
             (
@@ -3370,15 +3387,10 @@ impl App {
             .collect();
         let gap = 12.0;
         let row_w = |ws: &[f32]| ws.iter().sum::<f32>() + gap * (ws.len().saturating_sub(1)) as f32;
-        // 直式視窗放不下三個按鈕時，「在檔案總管中顯示」（沒有時是第一個）獨自放在上一列
+        // 直式視窗放不下三個按鈕時，[`upper_button`] 選出的那一個獨自放在上一列
         let upper =
             (self.layout.vertical && widths.len() > 2 && row_w(&widths) > self.layout.w - 64.0)
-                .then(|| {
-                    i.buttons
-                        .iter()
-                        .position(|b| b.act == Act::OpenFolder)
-                        .unwrap_or(0)
-                });
+                .then(|| upper_button(&i.buttons));
         if upper.is_some() {
             h += 32.0 + gap;
         }
@@ -3863,6 +3875,7 @@ impl App {
                 hot,
                 down: hot && self.pressed == Some(Hit::Button(0)),
                 focused: live && self.focus == Some(Stop::Undo),
+                danger: false,
             };
             self.draw_button(g, t, self.tr(texts::UNDO), &self.undo_rect(), style, ua);
         }
@@ -4241,6 +4254,7 @@ impl App {
                 hot,
                 down: hot && self.pressed == Some(Hit::Button(n)),
                 focused: self.focus == Some(Stop::Button(n)),
+                danger: b.danger,
             };
             let a = if disabled { a * 0.4 } else { a };
             self.draw_button(g, t, &b.label, r, style, a);
@@ -4282,6 +4296,8 @@ impl App {
         };
         let fg = if st.primary {
             rgba(0xffffff, 1.0)
+        } else if st.danger {
+            t.danger_button
         } else {
             t.text
         };
@@ -4545,11 +4561,7 @@ impl App {
                 .iter()
                 .map(|b| self.button_width(&b.label))
                 .collect(),
-            upper: i
-                .buttons
-                .iter()
-                .position(|b| b.act == Act::OpenFolder)
-                .unwrap_or(0),
+            upper: upper_button(&i.buttons),
             desktop_w: i
                 .desktop
                 .as_ref()
@@ -5114,6 +5126,7 @@ impl App {
                     hot,
                     down: hot && self.pressed == Some(Hit::Button(0)),
                     focused: live && self.focus == Some(Stop::Undo),
+                    danger: false,
                 };
                 self.draw_bar_button(g, t, self.tr(texts::UNDO), &self.undo_rect(), style, ua);
             }
@@ -5217,6 +5230,7 @@ impl App {
                 hot,
                 down: hot && self.pressed == Some(Hit::Button(n)),
                 focused: current && self.focus == Some(Stop::Button(n)),
+                danger: b.danger,
             };
             let a = if disabled { a * 0.4 } else { a };
             self.draw_bar_button(g, t, &b.label, r, style, a);
@@ -5303,6 +5317,8 @@ impl App {
         };
         let fg = if st.primary {
             rgba(0xffffff, 1.0)
+        } else if st.danger {
+            t.danger_button
         } else {
             t.text
         };
@@ -5566,7 +5582,7 @@ mod grace_tests {
         use BusyKind::*;
         let a = app(Mode::Install, false);
         let end = [("關閉", false), ("結束並繼續", true)];
-        let force = [("強制結束", false), ("再試一次", true)];
+        let force = [("取消", false), ("強制結束", false), ("再試一次", true)];
         let retry = [("關閉", false), ("再試一次", true)];
         let one = kinds(&[("甲", Window)]);
         let two = kinds(&[("甲", Window), ("乙", NoWindow)]);
@@ -5855,7 +5871,7 @@ mod grace_tests {
                 apps: busy(&["Haze"]),
                 forced: false,
             },
-            0,
+            1,
         );
         assert_eq!(
             a.actions,
@@ -5869,6 +5885,133 @@ mod grace_tests {
         };
         assert_eq!(i.title, "正在結束「Haze」");
         assert!(i.msg.is_empty() && i.buttons.is_empty());
+    }
+
+    fn no_window(names: &[&str]) -> Vec<BusyApp> {
+        let mut apps = busy(names);
+        for app in &mut apps {
+            app.kind = BusyKind::NoWindow;
+        }
+        apps
+    }
+
+    /// 有「強制結束」的兩種頁面，分別是一個程式和多個程式。
+    fn force_outcomes() -> Vec<Outcome> {
+        let mut all = Vec::new();
+        for names in [&["甲"][..], &["甲", "乙"]] {
+            all.push(Outcome::AppsLeft {
+                apps: busy(names),
+                forced: false,
+            });
+            all.push(Outcome::InstallInUse(no_window(names)));
+            all.push(Outcome::UninstallInUse(no_window(names)));
+        }
+        all
+    }
+
+    #[test]
+    fn 強制結束的頁面有取消() {
+        for lang in Lang::ALL {
+            let a = app_lang(lang, Mode::Install, false);
+            for outcome in force_outcomes() {
+                let info = a.info_for(&outcome);
+                let got: Vec<(&str, Act, bool, bool)> = info
+                    .buttons
+                    .iter()
+                    .map(|b| (b.label.as_str(), b.act, b.primary, b.danger))
+                    .collect();
+                assert!(
+                    got == [
+                        (texts::CANCEL.get(lang), Act::Done, false, false),
+                        (texts::FORCE_END.get(lang), Act::ForceEnd, false, true),
+                        (texts::RETRY.get(lang), Act::RetryEnd, true, false),
+                    ],
+                    "{lang:?} {outcome:?} {got:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 按取消_關閉而且不送出任何要求() {
+        for mode in [Mode::Install, Mode::Uninstall] {
+            for outcome in force_outcomes() {
+                let a = press_on(app(mode, false), outcome, 0);
+                assert!(a.quit);
+                assert!(a.actions.is_empty(), "{:?}", a.actions);
+            }
+        }
+    }
+
+    #[test]
+    fn 強制結束的頁面按_enter_是再試一次() {
+        for outcome in force_outcomes() {
+            let mut a = app(Mode::Install, false);
+            a.show_result(&outcome);
+            a.enter();
+            assert!(!a.quit);
+            assert!(
+                matches!(a.actions.as_slice(), [Action::EndApps { force: false, .. }]),
+                "{:?}",
+                a.actions
+            );
+        }
+    }
+
+    #[test]
+    fn 強制結束的頁面第一次按_tab_移到取消() {
+        for outcome in force_outcomes() {
+            let mut a = app(Mode::Install, false);
+            a.show_result(&outcome);
+            a.tab(false);
+            assert_eq!(a.focus, Some(Stop::Button(0)));
+            a.space();
+            assert!(a.quit);
+            assert!(a.actions.is_empty(), "{:?}", a.actions);
+        }
+    }
+
+    #[test]
+    fn 只有強制結束使用破壞性樣式() {
+        let mut a = app(Mode::Install, false);
+        let apps = |kind| kinds(&[("甲", kind)]);
+        let mut outcomes = vec![
+            Outcome::InstallInUse(apps(BusyKind::Window)),
+            Outcome::InstallInUse(apps(BusyKind::Explorer)),
+            Outcome::InstallInUse(apps(BusyKind::System)),
+            Outcome::InstallInUse(apps(BusyKind::Protected)),
+            Outcome::AppsLeft {
+                apps: apps(BusyKind::Window),
+                forced: true,
+            },
+            Outcome::Installed {
+                kept: vec![Item::Path("a.txt".into())],
+                left_behind: true,
+                desktop_shortcut: true,
+            },
+            Outcome::InstallRolledBack(Cause::DiskFull),
+            Outcome::InstallIncomplete(vec![Item::Registry]),
+            Outcome::InstallInterrupted,
+            Outcome::InstallNotStarted,
+            Outcome::Cancelled,
+            Outcome::Uninstalled {
+                kept: vec![Item::Path("a.txt".into())],
+                more: 0,
+                can_recycle: true,
+            },
+            Outcome::UninstallIncomplete(vec![Item::Registry]),
+            Outcome::UninstallInterrupted,
+        ];
+        outcomes.push(Outcome::UninstallFailed { removed: false });
+        outcomes.push(Outcome::UninstallFailed { removed: true });
+        for outcome in outcomes {
+            a.show_result(&outcome);
+            let Page::Info(i) = &a.page else {
+                panic!("應該是結果頁");
+            };
+            assert!(!i.buttons.is_empty(), "{outcome:?}");
+            assert!(i.buttons.iter().all(|b| !b.danger), "{outcome:?}");
+        }
     }
 
     #[test]
@@ -10086,6 +10229,102 @@ mod background_tests {
                 }
             }
         }
+    }
+
+    /// 有「強制結束」的頁面。多個程式時清單框讓版面最高。
+    fn force_pages() -> [Outcome; 2] {
+        let apps = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| BusyApp {
+                    name: name.to_string(),
+                    kind: BusyKind::NoWindow,
+                })
+                .collect::<Vec<_>>()
+        };
+        [
+            Outcome::InstallInUse(apps(&["Haze"])),
+            Outcome::AppsLeft {
+                apps: apps(&["甲", "乙", "丙", "丁", "戊", "己", "庚"]),
+                forced: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn 強制結束的三個按鈕放得下() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for backdrop in [None, Some(1.0)] {
+                    for outcome in force_pages() {
+                        let context = format!("{lang:?} {aspect:?} {backdrop:?} {outcome:?}");
+                        let mut a = make(screen(lang, aspect, "Haze"), backdrop);
+                        a.show_result(&outcome);
+                        a.settle_bar();
+                        let Page::Info(i) = &a.page else {
+                            panic!("{context}：應該是結果頁");
+                        };
+                        let b = a.info_layout(i).buttons;
+                        assert_eq!(b.len(), 3, "{context}");
+                        for (n, x) in b.iter().enumerate() {
+                            assert_within(x, &rect(0.0, 0.0, a.layout.w, a.layout.h), &context);
+                            for y in &b[n + 1..] {
+                                assert!(!overlap(x, y), "{context}：{x:?} {y:?}");
+                            }
+                        }
+                        // 「取消」和「再試一次」一定在同一列
+                        assert_eq!(b[0].top, b[2].top, "{context}");
+                        if aspect != Aspect::Portrait {
+                            assert_eq!(b[0].top, b[1].top, "{context}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 直式視窗分成兩列時強制結束在上一列() {
+        let mut split = Vec::new();
+        for lang in LANGS {
+            for backdrop in [None, Some(1.0)] {
+                for outcome in force_pages() {
+                    let context = format!("{lang:?} {backdrop:?} {outcome:?}");
+                    let mut a = make(screen(lang, Aspect::Portrait, "Haze"), backdrop);
+                    a.show_result(&outcome);
+                    a.settle_bar();
+                    let Page::Info(i) = &a.page else {
+                        panic!("{context}：應該是結果頁");
+                    };
+                    assert_eq!(upper_button(&i.buttons), 1, "{context}");
+                    let b = a.info_layout(i).buttons;
+                    if b[1].top != b[2].top {
+                        assert!(b[1].bottom <= b[2].top, "{context}：{b:?}");
+                        assert_eq!(b[0].top, b[2].top, "{context}");
+                        split.push(context);
+                    }
+                }
+            }
+        }
+        // 沒有任何語言分成兩列時，以較長的按鈕文字檢查兩種排列
+        for backdrop in [None, Some(1.0)] {
+            let mut a = make(screen(Lang::En, Aspect::Portrait, "Haze"), backdrop);
+            a.show_result(&force_pages()[0]);
+            a.settle_bar();
+            let Page::Info(i) = &mut a.page else {
+                panic!("應該是結果頁");
+            };
+            for b in &mut i.buttons {
+                b.label = format!("{0} {0} {0}", b.label);
+            }
+            let Page::Info(i) = &a.page else {
+                panic!("應該是結果頁");
+            };
+            let b = a.info_layout(i).buttons;
+            assert!(b[1].bottom <= b[2].top, "{backdrop:?}：{b:?}");
+            assert_eq!(b[0].top, b[2].top, "{backdrop:?}：{b:?}");
+        }
+        println!("分成兩列：{split:#?}");
     }
 
     #[test]
