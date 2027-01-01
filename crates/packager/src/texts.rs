@@ -488,10 +488,16 @@ ui::texts! {
         ja: "{done}/{total} を処理しました",
     }
     CLOSE_BLOCKED {
-        tw: "製作完成前無法關閉。",
-        cn: "制作完成前无法关闭。",
-        en: "This window can’t be closed until the installer is finished.",
-        ja: "作成が完了するまで閉じることはできません。",
+        tw: "取消製作後才能關閉。",
+        cn: "取消制作后才能关闭。",
+        en: "Cancel the creation before closing this window.",
+        ja: "作成をキャンセルしてから閉じてください。",
+    }
+    CANCELING {
+        tw: "正在取消…",
+        cn: "正在取消…",
+        en: "Canceling…",
+        ja: "キャンセルしています…",
     }
     DONE_TITLE {
         tw: "已製作安裝檔",

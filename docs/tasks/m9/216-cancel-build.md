@@ -1,6 +1,6 @@
 # 216：製作期間可以取消
 
-- 狀態：待做
+- 狀態：完成（commit 標題「製作安裝檔期間可以取消」）。實測從取消到停止不到 0.04 秒。畫面還沒有由使用者確認
 - 危險區：否，但是取消之後會刪除未完成的檔案，所以由 Opus 逐行審查
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查，畫面由使用者確認
@@ -13,7 +13,8 @@
 
 ## 要改的檔案
 
-- `crates/builder/src/lib.rs`、`error.rs`、`messages.rs`、`tests.rs`
+- `crates/payload/src/write.rs`、`tests.rs`
+- `crates/builder/src/lib.rs`、`error.rs`、`messages.rs`、`texts.rs`、`tests.rs`
 - `crates/packager/src/make.rs`、`view.rs`、`window.rs`、`texts.rs`
 
 命令列的行為不變。其他檔案需要修改時停下來回報。文件由 Opus 更新。
@@ -38,10 +39,21 @@ pub fn build_cancellable(
   2. 第一遍讀取時，每讀一塊（256 KB）檢查一次。
   3. 每處理一張圖片之前、讀取空殼之前、建立暫存檔之前。
   4. 寫負載時，`Counting::read` 每次讀取之前檢查。已經取消時傳回 `io::Error`，種類使用 `Other`。**不可以使用 `Interrupted`**，因為標準程式庫會自動重試。
-  5. 寫入暫存檔的 `Write` 也要包一層，每次寫入之前檢查。壓縮程式在釋放時會嘗試完成剩下的壓縮，寫入失敗才能讓它盡快停止。
+  5. 寫入暫存檔的 `Write` 也要包一層，每次 `write` 和 `flush` 之前檢查。`write_payload` 在壓縮途中會定期呼叫 `flush`，見下一節。
   6. `sync_all` 之後、`fs::rename` 之前。改名之後不再檢查，因為安裝檔已經完成。
 - 寫負載的途中傳回錯誤，而且 `cancel` 是真時，一律改成 `BuildError::Cancelled`。沒有取消時，錯誤和現在相同。
 - 取消之後由現有的 `fs::remove_file(&tmp)` 刪除暫存檔。**不可以新增任何刪除檔案的程式，也不可以刪除 `out`。** 輸出的位置原本有檔案時，取消之後內容要和原本相同。刪除之前，暫存檔的所有 handle 都要關閉。
+
+### `payload` 的壓縮
+
+實作時實測，原本的做法從取消到停止約需 8.7 秒。`XzEncoder` 在釋放時會嘗試完成剩下的壓縮，而且多執行緒壓縮要等第一個約 24 MB 的區塊完成才會寫出資料。這張單改成由 `write.rs` 直接使用 `liblzma::stream::Stream`。
+
+- 只修改 `xz_threads` 大於 0 的情況。0 仍然使用 `XzEncoder`，正式的程式不會使用這個值。
+- `MtStreamBuilder` 加上 `timeout_ms(100)`，讓每次呼叫最多等待約 0.1 秒。逾時的呼叫可能沒有讀取或產生任何資料，這種情況要繼續呼叫，不可以當成錯誤，也不可以遺失輸入的資料。
+- 新增私有的型別實作 `Write`，並提供 `finish(self)`。每次呼叫 `Stream` 之後，把產生的資料寫入 `w`，再呼叫一次 `w.flush()`。`finish` 以 `Action::Finish` 重複呼叫，到 `Status::StreamEnd` 為止。
+- 發生錯誤時直接傳回，由 `Stream` 的釋放停止壓縮，不完成剩下的壓縮。
+- `write_payload` 和 `write_payload_with` 的簽章不變。文件注釋要寫明壓縮途中會定期呼叫 `flush`，`flush` 傳回錯誤就會停止。
+- 輸出必須和原本的做法逐位元組相同。
 
 ## 2. `make.rs`
 
@@ -77,6 +89,9 @@ pub fn build_cancellable(
 | `builder`：`取消之後保留原本的安裝檔` | 輸出的位置先放一個檔案，取消之後內容完全相同 |
 | `builder`：`取消之後可以再次製作` | 相同的設定再做一次會成功 |
 | `builder`：`取消之後很快停止` | 來源使用 64 MB 無法壓縮的資料，進度超過一半時取消，到函式傳回的時間記錄在回報中。測試以 5 秒為上限 |
+| `builder`：`壓縮收尾時取消也很快停止` | 來源使用 16 MB 無法壓縮的資料，進度到達 100% 之後才取消，以 5 秒為上限。傳回 `Cancelled`，沒有暫存檔，也沒有輸出檔 |
+| `payload`：`壓縮的輸出和 XzEncoder 相同` | 空的資料、小於一塊、剛好一塊和超過一塊的資料，輸出和以相同設定使用 `XzEncoder` 的結果逐位元組相同 |
+| `payload`：`flush 失敗時停止壓縮` | 第一次 `flush` 就傳回錯誤，`write_payload` 傳回相同的錯誤，不會當掉 |
 | `packager`：`取消之後不寫入設定檔` | 輸出資料夾是空的，錯誤是 `MakeError::Cancelled` |
 | `packager`：`取消之後回到填資料頁並保留內容` | 欄位、分頁和捲動位置相同，`fail` 和 `error` 都是 `None` |
 | `packager`：`取消只會要求一次` | 第二次的 `request_cancel` 傳回假 |
@@ -103,6 +118,8 @@ cargo test --locked --workspace --exclude stub
 - 單子沒有寫到而需要自行判斷的地方，在回報中逐項列出。
 
 ## 審查重點
+
+- 壓縮的迴圈在逾時、輸出緩衝區用完和輸入為空時都不會停住或遺失資料。
 
 - 每一條取消的路徑都只刪除自己建立的暫存檔，原本的輸出檔保持不變。
 - 每次製作使用自己的取消旗標，上一次的取消不會影響下一次。

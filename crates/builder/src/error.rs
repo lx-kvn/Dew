@@ -38,6 +38,8 @@ pub enum BuildError {
     WriteOutput { path: String, source: io::Error },
     /// 寫負載失敗。
     Payload(payload::PayloadError),
+    /// 呼叫的人要求取消。
+    Cancelled,
 }
 
 impl fmt::Display for BuildError {
@@ -75,6 +77,7 @@ impl fmt::Display for BuildError {
             Self::Manifest(e) => write!(f, "打包設定不合格：{e}"),
             Self::WriteOutput { path, source } => write!(f, "寫輸出檔 {path} 失敗：{source}"),
             Self::Payload(e) => write!(f, "寫負載失敗：{e}"),
+            Self::Cancelled => write!(f, "已取消製作"),
         }
     }
 }

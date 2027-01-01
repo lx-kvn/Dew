@@ -169,6 +169,12 @@ ui::texts! {
         en: "The installer’s contents couldn’t be written.",
         ja: "インストーラーの内容を書き込めませんでした。",
     }
+    ERR_CANCELLED {
+        tw: "已取消製作。",
+        cn: "已取消制作。",
+        en: "The installer creation was canceled.",
+        ja: "作成をキャンセルしました。",
+    }
     CFG_READ {
         tw: "無法讀取設定檔「{p}」。",
         cn: "无法读取配置文件“{p}”。",

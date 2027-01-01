@@ -1012,3 +1012,193 @@ fn 圖片無法使用時不建立也不改變輸出檔() {
         }
     }
 }
+
+/// 輸出資料夾和裡面的安裝檔位置。
+fn out_in(root: &Path) -> (PathBuf, PathBuf) {
+    let dir = root.join("out");
+    fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("setup.exe");
+    (dir, out)
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// 無法壓縮的內容（xorshift），讓寫入負載需要一段時間。
+fn noise(len: usize) -> Vec<u8> {
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    let mut v = Vec::with_capacity(len + 8);
+    while v.len() < len {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    v.truncate(len);
+    v
+}
+
+/// 進度超過總量的指定比例時要求取消。第一遍讀取占總量的前一半。
+/// 傳回打包結果和要求取消的時間。
+fn cancel_at(
+    src: &Path,
+    out: &Path,
+    ratio: f64,
+) -> (Result<Summary, BuildError>, Option<std::time::Instant>) {
+    let cancel = AtomicBool::new(false);
+    let mut asked = None;
+    let result = build_cancellable(
+        &plan(src),
+        &stub(),
+        out,
+        &mut |p| {
+            if asked.is_none() && p.done_bytes as f64 >= p.total_bytes as f64 * ratio {
+                asked = Some(std::time::Instant::now());
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+        &cancel,
+    );
+    (result, asked)
+}
+
+#[test]
+fn 開始前取消不建立任何檔案() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let (dir, out) = out_in(&t.0);
+    let result = build_cancellable(
+        &plan(&src),
+        &stub(),
+        &out,
+        &mut no_progress(),
+        &AtomicBool::new(true),
+    );
+    assert!(
+        matches!(result, Err(BuildError::Cancelled)),
+        "{:?}",
+        result.err()
+    );
+    assert!(names_in(&dir).is_empty());
+}
+
+#[test]
+fn 第一遍讀取時取消() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let (dir, out) = out_in(&t.0);
+    let (result, asked) = cancel_at(&src, &out, 0.0);
+    assert!(asked.is_some());
+    assert!(
+        matches!(result, Err(BuildError::Cancelled)),
+        "{:?}",
+        result.err()
+    );
+    assert!(names_in(&dir).is_empty());
+}
+
+#[test]
+fn 寫入負載時取消會刪除暫存檔() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let (dir, out) = out_in(&t.0);
+    let (result, asked) = cancel_at(&src, &out, 0.6);
+    assert!(asked.is_some());
+    assert!(
+        matches!(result, Err(BuildError::Cancelled)),
+        "{:?}",
+        result.err()
+    );
+    assert!(names_in(&dir).is_empty(), "{:?}", names_in(&dir));
+}
+
+#[test]
+fn 取消之後保留原本的安裝檔() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let (dir, out) = out_in(&t.0);
+    fs::write(&out, b"previous installer").unwrap();
+    for ratio in [0.0, 0.6, 1.0] {
+        let (result, asked) = cancel_at(&src, &out, ratio);
+        assert!(asked.is_some(), "{ratio}");
+        assert!(matches!(result, Err(BuildError::Cancelled)), "{ratio}");
+        assert_eq!(fs::read(&out).unwrap(), b"previous installer", "{ratio}");
+        assert_eq!(names_in(&dir), ["setup.exe"], "{ratio}");
+    }
+}
+
+#[test]
+fn 取消之後可以再次製作() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    let (dir, out) = out_in(&t.0);
+    let (result, _) = cancel_at(&src, &out, 0.6);
+    assert!(matches!(result, Err(BuildError::Cancelled)));
+    let summary = build(&plan(&src), &stub(), &out, &mut no_progress()).unwrap();
+    assert_eq!(summary.output_size, fs::metadata(&out).unwrap().len());
+    assert_eq!(names_in(&dir), ["setup.exe"]);
+}
+
+#[test]
+fn 取消之後很快停止() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    fs::write(src.join("data/noise.bin"), noise(64 * 1024 * 1024)).unwrap();
+    let (dir, out) = out_in(&t.0);
+    let (result, asked) = cancel_at(&src, &out, 0.75);
+    let took = asked.unwrap().elapsed();
+    println!("取消到停止：{took:?}");
+    assert!(
+        matches!(result, Err(BuildError::Cancelled)),
+        "{:?}",
+        result.err()
+    );
+    assert!(names_in(&dir).is_empty());
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+}
+
+#[test]
+fn 壓縮收尾時取消也很快停止() {
+    let t = TempDir::new();
+    let src = make_source(&t.0);
+    fs::write(src.join("data/noise.bin"), noise(16 * 1024 * 1024)).unwrap();
+    let (dir, out) = out_in(&t.0);
+    let cancel = AtomicBool::new(false);
+    let (reached, wait) = std::sync::mpsc::channel();
+    let (result, took) = std::thread::scope(|s| {
+        // 進度到達 100% 之後，下一次讀取就會檢查取消。稍等一下才要求取消，
+        // 這時讀取已經結束，壓縮正在收尾。
+        let flag = &cancel;
+        let asker = s.spawn(move || {
+            wait.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            flag.store(true, Ordering::Relaxed);
+            std::time::Instant::now()
+        });
+        let result = build_cancellable(
+            &plan(&src),
+            &stub(),
+            &out,
+            &mut |p| {
+                if p.done_bytes == p.total_bytes {
+                    let _ = reached.send(());
+                }
+            },
+            &cancel,
+        );
+        let end = std::time::Instant::now();
+        (result, end.saturating_duration_since(asker.join().unwrap()))
+    });
+    println!("壓縮收尾時取消到停止：{took:?}");
+    assert!(
+        matches!(result, Err(BuildError::Cancelled)),
+        "{:?}",
+        result.err()
+    );
+    assert!(names_in(&dir).is_empty(), "{:?}", names_in(&dir));
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+}

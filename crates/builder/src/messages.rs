@@ -59,6 +59,7 @@ pub fn build_message(e: &BuildError, lang: Lang) -> String {
         ),
         E::Payload(payload::PayloadError::Io(e)) => with_reason(plain(texts::ERR_PAYLOAD), e, lang),
         E::Payload(_) => plain(texts::ERR_PAYLOAD),
+        E::Cancelled => plain(texts::ERR_CANCELLED),
     }
 }
 
@@ -112,7 +113,7 @@ pub fn build_details(e: &BuildError, lang: Lang) -> Option<String> {
         | E::WriteOutput { path, source } => Some(format!("{path}: {source}")),
         E::OutputInsideSource { out, .. } => Some(out.clone()),
         E::Payload(payload::PayloadError::Io(e)) => Some(e.to_string()),
-        E::Link { .. } | E::PathExeNotFound { .. } | E::TooLarge => None,
+        E::Link { .. } | E::PathExeNotFound { .. } | E::TooLarge | E::Cancelled => None,
         E::BadPicture { path, detail, .. } => Some(if lang == Lang::ZhTw {
             format!("{path}: {detail}")
         } else {
@@ -303,6 +304,7 @@ mod tests {
                 "無法寫入安裝檔的內容。沒有存取權限。".to_string(),
             ),
             (E::Payload(P::NotExe), "無法寫入安裝檔的內容。".to_string()),
+            (E::Cancelled, "已取消製作。".to_string()),
         ]
     }
 

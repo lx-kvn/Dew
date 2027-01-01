@@ -23,7 +23,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::discard::{self, Discard, Leave};
 use crate::form::Form;
-use crate::make::Built;
+use crate::make::{Built, MakeError};
 use crate::settings::{LangChoice, Recent};
 use crate::stage_page::{self, StageState, ToggleAnim};
 use crate::texts;
@@ -184,6 +184,8 @@ pub enum Hit {
     DiscardCancel,
     /// 捨棄變更警示的「捨棄變更」
     Discard,
+    /// 製作中頁的「取消」
+    BuildCancel,
     /// 「安裝畫面」的「背景圖」
     StageBackground,
     /// 「安裝畫面」的「深色模式的背景圖」
@@ -245,7 +247,7 @@ pub struct MakeRequest {
 }
 
 /// 背景製作的結果：做好了，或要給使用者看的錯誤訊息。
-pub type MakeResult = std::result::Result<Built, String>;
+pub type MakeResult = std::result::Result<Built, MakeError>;
 
 /// 圖示預覽現在是什麼。算新的預覽時舊的留著，算好才換掉。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -550,17 +552,19 @@ fn button_pair(y: f32, labels: [&str; 2]) -> (D2D_RECT_F, D2D_RECT_F) {
     )
 }
 
-/// 製作中頁：圖示 96 → 16 → 標題 → 24 → 進度條 → 8 → 小字 → 8 → 關閉提示（位置先留好）。
+/// 製作中頁：圖示 96 → 16 → 標題 → 24 → 進度條 → 8 → 小字 → 24 → 「取消」→ 8 → 關閉提示。
+/// 整塊置中的高度算到按鈕為止，關閉提示不算在內。
 pub struct WorkLayout {
     pub icon: D2D_RECT_F,
     pub title: D2D_RECT_F,
     pub bar: D2D_RECT_F,
     pub bytes: D2D_RECT_F,
+    pub cancel: D2D_RECT_F,
     pub hint: D2D_RECT_F,
 }
 
-pub fn work_layout() -> WorkLayout {
-    let total = 96.0 + 16.0 + 26.0 + 24.0 + 6.0 + 8.0 + 20.0 + 8.0 + 20.0;
+pub fn work_layout(lang: Lang) -> WorkLayout {
+    let total = 96.0 + 16.0 + 26.0 + 24.0 + 6.0 + 8.0 + 20.0 + 24.0 + BTN_H;
     let mut y = block_top(total);
     let icon = centered(96.0, y, 96.0);
     y += 96.0 + 16.0;
@@ -569,13 +573,17 @@ pub fn work_layout() -> WorkLayout {
     let bar = centered(280.0, y, 6.0);
     y += 6.0 + 8.0;
     let bytes = centered(W - 64.0, y, 20.0);
-    y += 20.0 + 8.0;
+    y += 20.0 + 24.0;
+    let w = button_width(&[texts::CANCEL.get(lang)]);
+    let cancel = centered(w, y, BTN_H);
+    y += BTN_H + 8.0;
     let hint = centered(W - 64.0, y, 20.0);
     WorkLayout {
         icon,
         title,
         bar,
         bytes,
+        cancel,
         hint,
     }
 }
@@ -700,7 +708,8 @@ fn layout_with(
     match page {
         // 清單和面板跟著狀態變，`App::layout` 另外處理
         Page::Empty => welcome::layout(0, false, lang, &UpdateState::Idle),
-        Page::Loading | Page::Working => Vec::new(),
+        Page::Loading => Vec::new(),
+        Page::Working => vec![(Hit::BuildCancel, work_layout(lang).cancel)],
         Page::Form => {
             let dy = form_dy();
             let mut v: Vec<(Hit, D2D_RECT_F)> = FormTab::ALL
@@ -947,6 +956,8 @@ pub struct App {
     hint_until: Option<Instant>,
     /// 背景做完了，等進度條跑到底再換頁
     finishing: Option<Built>,
+    /// 已經要求取消，正在等背景停下來
+    cancelling: bool,
     built: Option<Built>,
     /// 完成頁動畫播了幾秒；沒有值就是沒在播（已經播完或不在完成頁）
     done_t: Option<f32>,
@@ -1076,6 +1087,7 @@ impl App {
             read_reduced: system_reduced_motion,
             hint_until: None,
             finishing: None,
+            cancelling: false,
             built: None,
             done_t: None,
             fail: None,
@@ -1138,6 +1150,9 @@ impl App {
                 self.can_install.is_some() && matches!(self.update, UpdateState::Newer(_))
             }
             Hit::DiscardCancel | Hit::Discard => self.discard.is_some(),
+            Hit::BuildCancel => {
+                self.page == Page::Working && !self.cancelling && self.finishing.is_none()
+            }
             Hit::UpdateCancel | Hit::UpdateClose | Hit::UpdateRetry | Hit::UpdatePage => self
                 .update_panel
                 .as_ref()
@@ -1559,7 +1574,8 @@ impl App {
             }
             Page::Done => btns(&[Hit::Again, Hit::Reveal]),
             Page::Failed => btns(&[Hit::Back]),
-            Page::Loading | Page::Working => Vec::new(),
+            Page::Working => btns(&[Hit::BuildCancel]),
+            Page::Loading => Vec::new(),
         }
     }
 
@@ -2793,15 +2809,29 @@ impl App {
         self.bytes = (0, 0);
         self.hint_until = None;
         self.finishing = None;
+        self.cancelling = false;
         self.built = None;
         self.fail = None;
         self.leave_page();
         self.focus_field = None;
     }
 
+    /// 要求取消製作。傳回真時，呼叫的人要通知背景停止。
+    /// 不在製作中、已經要求過，或安裝檔已經完成時傳回假。
+    pub fn request_cancel(&mut self) -> bool {
+        if !self.enabled(Hit::BuildCancel) {
+            return false;
+        }
+        self.cancelling = true;
+        // 進度條停在目前的位置
+        self.bar.target = self.bar.x;
+        self.bar.v = 0.0;
+        true
+    }
+
     /// 背景回報進度。
     pub fn progress(&mut self, done: u64, total: u64) {
-        if self.page != Page::Working {
+        if self.page != Page::Working || self.cancelling {
             return;
         }
         self.bytes = (done, total);
@@ -2816,18 +2846,28 @@ impl App {
         }
     }
 
-    /// 背景做完了。失敗馬上換頁；成功等進度條跑到底再換。
+    /// 背景做完了。失敗馬上換頁；成功等進度條跑到底再換。取消則回到填資料頁，內容都保留。
     pub fn build_finished(&mut self, result: MakeResult) {
         if self.page != Page::Working {
             return;
         }
         match result {
-            Err(msg) => {
+            Err(MakeError::Cancelled) => {
+                self.cancelling = false;
+                self.page = Page::Form;
+                self.fail = None;
+                self.leave_page();
+            }
+            Err(MakeError::Failed(msg)) => {
                 self.fail = Some(msg);
                 self.page = Page::Failed;
                 self.leave_page();
             }
             Ok(b) => {
+                // 取消來不及生效。取消之後沒有再更新進度，這裡直接補到完成
+                if std::mem::take(&mut self.cancelling) {
+                    self.bytes.0 = self.bytes.1;
+                }
                 self.finishing = Some(b);
                 self.bar.target = 1.0;
                 self.kick();
@@ -3008,7 +3048,7 @@ impl App {
             }
         };
 
-        // 製作中頁的標題、進度條、小字、關閉提示（圖示另外畫），整組乘上透明度 `a`。
+        // 製作中頁的標題、進度條、小字、按鈕、關閉提示（圖示另外畫），整組乘上透明度 `a`。
         // 完成頁的接場動畫也用它把這些淡出
         let draw_work = |l: &WorkLayout, a: f32| {
             let title = self
@@ -3040,15 +3080,39 @@ impl App {
                 ),
                 _ => (done, total),
             };
-            draw_text(
-                &texts::PROCESSED.fill(
+            let status = if self.cancelling {
+                texts::CANCELING.get(self.lang).to_string()
+            } else {
+                texts::PROCESSED.fill(
                     self.lang,
                     &[("done", &format_size(done)), ("total", &format_size(total))],
-                ),
-                &fonts.body,
-                l.bytes,
-                alpha(t.sub, a),
+                )
+            };
+            draw_text(&status, &fonts.body, l.bytes, alpha(t.sub, a));
+            // 完成頁接場時按鈕也要跟著淡出，那一頁的 `hits` 裡沒有它，所以在這裡畫
+            let enabled = self.enabled(Hit::BuildCancel);
+            let hot = enabled && self.hover == Some(Hit::BuildCancel);
+            let bg = if hot { t.btn2_hover } else { t.btn2 };
+            let b = a * if enabled { 1.0 } else { 0.4 };
+            let r = if hot && self.pressed == Some(Hit::BuildCancel) {
+                let r = l.cancel;
+                rect(r.left + 1.0, r.top + 0.5, r.right - 1.0, r.bottom - 0.5)
+            } else {
+                l.cancel
+            };
+            // SAFETY: 一般 COM 呼叫
+            unsafe {
+                rt.FillRoundedRectangle(&rounded(r, 8.0), color(alpha(bg, b)));
+            }
+            draw_text(
+                texts::CANCEL.get(self.lang),
+                &fonts.button,
+                r,
+                alpha(t.text, b),
             );
+            if self.kfocus == Some(Hit::BuildCancel) {
+                ring(l.cancel, 8.0);
+            }
             if self.hint_until.is_some() {
                 draw_text(
                     texts::CLOSE_BLOCKED.get(self.lang),
@@ -3144,13 +3208,13 @@ impl App {
                     }
                 }
                 Page::Working => {
-                    let l = work_layout();
+                    let l = work_layout(self.lang);
                     self.draw_icon(g, l.icon, &t);
                     draw_work(&l, 1.0);
                 }
                 Page::Done => {
                     let l = done_layout(self.text_lines().0, self.lang);
-                    let from = work_layout();
+                    let from = work_layout(self.lang);
                     // 圖示從製作中的位置滑過來；製作中的字和進度條淡出
                     let icon = lerp_rect(from.icon, l.icon, pop.icon_pos);
                     if self.done_t.is_some() && pop.work_alpha > 0.002 {
@@ -3227,7 +3291,7 @@ impl App {
         let r = if self.page == Page::Form {
             preview_rect()
         } else {
-            work_layout().icon
+            work_layout(self.lang).icon
         };
         (r.right - r.left) as u32
     }
@@ -4462,7 +4526,7 @@ mod tests {
             app.finish_change(Err("讀不到".into()));
             assert_eq!((app.page, app.tab), (Page::Form, tab));
             app.begin_build(crate_config(), "1.0".into());
-            app.build_finished(Err("失敗".into()));
+            app.build_finished(Err(MakeError::Failed("失敗".into())));
             app.back();
             assert_eq!((app.page, app.tab), (Page::Form, tab));
         }
@@ -4729,7 +4793,7 @@ mod tests {
 
     #[test]
     fn 製作中頁的東西都在視窗內且不重疊() {
-        let l = work_layout();
+        let l = work_layout(Lang::ZhTw);
         check_block(
             "製作中",
             &[
@@ -4742,6 +4806,114 @@ mod tests {
         );
         assert_eq!(width(&l.bar), 280.0);
         assert_eq!(l.bar.bottom - l.bar.top, 6.0);
+    }
+
+    #[test]
+    fn 製作中的內容不重疊() {
+        for lang in Lang::ALL {
+            let l = work_layout(lang);
+            check_block(
+                &format!("{lang:?} 製作中"),
+                &[
+                    ("圖示", l.icon),
+                    ("標題", l.title),
+                    ("進度條", l.bar),
+                    ("小字", l.bytes),
+                    ("取消", l.cancel),
+                    ("關閉提示", l.hint),
+                ],
+            );
+            assert_eq!(l.cancel.top - l.bytes.bottom, 24.0);
+            assert_eq!(l.hint.top - l.cancel.bottom, 8.0);
+        }
+    }
+
+    /// 進到製作中頁的 App。
+    fn app_working() -> App {
+        let mut app = app_with_form();
+        app.form.as_mut().unwrap().version = "1.0".into();
+        app.form.as_mut().unwrap().id.user_edit("com.x.app");
+        let req = app.prepare_make().unwrap();
+        app.begin_build(req.config, req.version);
+        app
+    }
+
+    #[test]
+    fn 取消之後回到填資料頁並保留內容() {
+        let mut app = app_with_form();
+        app.form.as_mut().unwrap().version = "1.0".into();
+        app.form.as_mut().unwrap().id.user_edit("com.x.app");
+        app.tab = FormTab::Advanced;
+        app.view_h = 360.0;
+        app.scroll.x = 20.0;
+        app.scroll.target = 20.0;
+        let scrolled = app.scroll_x();
+        assert!(scrolled > 0.0);
+        let before = app.prepare_make().unwrap();
+        app.begin_build(before.config.clone(), before.version.clone());
+        app.set_client_height(460);
+        assert!(app.request_cancel());
+        app.build_finished(Err(MakeError::Cancelled));
+        app.set_client_height(360);
+        assert_eq!(app.page, Page::Form);
+        assert_eq!(app.tab, FormTab::Advanced);
+        assert_eq!(app.scroll_x(), scrolled);
+        let after = app.prepare_make().unwrap();
+        assert_eq!(after.config, before.config);
+        assert_eq!(after.version, before.version);
+        assert_eq!(app.fail, None);
+        assert_eq!(app.error, None);
+        assert!(app.enabled(Hit::Make));
+    }
+
+    #[test]
+    fn 取消只會要求一次() {
+        let mut app = app_working();
+        app.progress(50, 100);
+        for _ in 0..10 {
+            app.step_dt(1.0 / 60.0, Instant::now());
+        }
+        let at = app.bar.x;
+        assert!(app.request_cancel());
+        assert!(!app.request_cancel());
+        assert!(!app.enabled(Hit::BuildCancel));
+        // 進度條停在原位，之後回報的進度不再移動它
+        app.progress(100, 100);
+        app.step_dt(1.0 / 60.0, Instant::now());
+        assert_eq!(app.bar.x, at);
+        // 下一次製作重新開始
+        app.build_finished(Err(MakeError::Cancelled));
+        let req = app.prepare_make().unwrap();
+        app.begin_build(req.config, req.version);
+        assert!(app.request_cancel());
+    }
+
+    #[test]
+    fn 已經完成時不能取消() {
+        let mut app = app_working();
+        assert!(app.enabled(Hit::BuildCancel));
+        app.build_finished(Ok(made("x.exe")));
+        assert!(!app.request_cancel());
+        assert!(!app.enabled(Hit::BuildCancel));
+        assert!(app.tab_stops().is_empty());
+        let l = work_layout(Lang::ZhTw);
+        let (cx, cy) = center(&l.cancel);
+        assert_eq!(app.hit(cx, cy), None);
+    }
+
+    #[test]
+    fn 取消來不及時進入完成頁() {
+        let mut app = app_working();
+        app.progress(50, 100);
+        assert!(app.request_cancel());
+        app.build_finished(Ok(made("x.exe")));
+        assert_eq!(app.bytes, (100, 100));
+        let mut frames = 0;
+        while app.page == Page::Working && frames < 600 {
+            app.step_dt(1.0 / 60.0, Instant::now());
+            frames += 1;
+        }
+        assert_eq!(app.page, Page::Done);
     }
 
     #[test]
@@ -5229,7 +5401,7 @@ mod tests {
             ]
         );
         app.page = Page::Working;
-        assert!(app.tab_stops().is_empty());
+        assert_eq!(app.tab_stops(), vec![Stop::Btn(Hit::BuildCancel)]);
     }
 
     #[test]
@@ -5377,7 +5549,10 @@ mod tests {
 
     #[test]
     fn 圖示的位置在兩頁之間() {
-        let (w, d) = (work_layout().icon, done_layout(0, Lang::ZhTw).icon);
+        let (w, d) = (
+            work_layout(Lang::ZhTw).icon,
+            done_layout(0, Lang::ZhTw).icon,
+        );
         assert_eq!(width(&w), width(&d), "兩頁的圖示一樣大，不縮放");
         assert_eq!(lerp_rect(w, d, 0.0).top, w.top);
         assert_eq!(lerp_rect(w, d, 1.0).top, d.top);
@@ -5394,7 +5569,7 @@ mod tests {
         app.form.as_mut().unwrap().set_name("My Name");
         let req = app.prepare_make().unwrap();
         app.begin_build(req.config, req.version);
-        app.build_finished(Err("壞了".into()));
+        app.build_finished(Err(MakeError::Failed("壞了".into())));
         assert_eq!(app.page, Page::Failed);
         assert_eq!(app.fail.as_deref(), Some("壞了"));
         app.back();
@@ -7720,7 +7895,7 @@ mod tests {
         let mut app = changed_app();
         app.begin_build(crate_config(), "1.0".into());
         assert!(!app.has_changes(), "製作中由 `block_close` 處理");
-        app.build_finished(Err("失敗".into()));
+        app.build_finished(Err(MakeError::Failed("失敗".into())));
         assert_eq!(app.page, Page::Failed);
         assert!(app.ask_discard(Leave::Close, None));
     }

@@ -20,6 +20,7 @@ use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use payload::{FileEntry, FileType, InstallScope, Manifest};
 
@@ -150,6 +151,19 @@ pub fn build(
     out: &Path,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Summary, BuildError> {
+    build_cancellable(plan, stub, out, progress, &AtomicBool::new(false))
+}
+
+/// 和 [`build`] 相同。`cancel` 變成真之後盡快停止，並傳回 [`BuildError::Cancelled`]。
+/// 輸出的位置原本有檔案時，取消之後內容不變。
+pub fn build_cancellable(
+    plan: &Plan,
+    stub: &Stub,
+    out: &Path,
+    progress: &mut dyn FnMut(Progress),
+    cancel: &AtomicBool,
+) -> Result<Summary, BuildError> {
+    check_cancel(cancel)?;
     check_output_outside_source(&plan.source, out)?;
 
     // 與打包工具畫面上的清單一樣由 `scan` 列出：不跟著連結走，遇到就停止。
@@ -162,6 +176,7 @@ pub fn build(
             (f.path, p)
         })
         .collect();
+    check_cancel(cancel)?;
 
     if let Some(path_exe) = &plan.path_exe
         && !files.iter().any(|(rel, _)| rel == path_exe)
@@ -185,14 +200,15 @@ pub fn build(
     let mut done = 0u64;
     let mut entries = Vec::with_capacity(files.len());
     for (rel, p) in &files {
-        let (crc32, size) = crc_and_size(p, &mut |n| {
+        let (crc32, size) = crc_and_size(p, cancel, &mut |n| {
             done += n;
             progress(Progress {
                 done_bytes: done,
                 total_bytes,
             });
         })
-        .map_err(|e| read_err(rel, e))?;
+        .map_err(|e| read_err(rel, e))?
+        .ok_or(BuildError::Cancelled)?;
         entries.push(FileEntry {
             path: rel.clone(),
             size,
@@ -201,6 +217,7 @@ pub fn build(
     }
 
     // 圓角要切兩張：安裝畫面用的有留白（放清單），exe 外層用的滿版（寫進資源）。
+    check_cancel(cancel)?;
     let raw = icon_png(&plan.source, &plan.main_exe, &plan.icon, false)?;
     let (icon_png, exe_icon) = match raw {
         Some(png) if plan.round_icon => (
@@ -211,25 +228,31 @@ pub fn build(
     };
     let icon_png_len = icon_png.as_ref().map(Vec::len);
 
+    // 處理每一張圖片之前檢查有沒有取消。
+    let picture_of = |path: &Path| {
+        check_cancel(cancel)?;
+        picture::background_image(path, plan.aspect)
+    };
     let background = match &plan.background {
-        Some(path) => Some(picture::background_image(path, plan.aspect)?),
+        Some(path) => Some(picture_of(path)?),
         None => None,
     };
     let background_dark = match (&plan.background_dark, &background) {
-        (Some(path), Some(_)) => Some(picture::background_image(path, plan.aspect)?),
+        (Some(path), Some(_)) => Some(picture_of(path)?),
         _ => None,
     };
     let (uninstall_background, uninstall_plain) = match (&plan.uninstall_background, &background) {
         (UninstallBackground::Plain, Some(_)) => (None, true),
-        (UninstallBackground::Image(path), Some(_)) => {
-            (Some(picture::background_image(path, plan.aspect)?), false)
-        }
+        (UninstallBackground::Image(path), Some(_)) => (Some(picture_of(path)?), false),
         _ => (None, false),
     };
     let (arrow_png, arrow_hidden) = match &plan.arrow {
         ArrowSource::Builtin => (None, false),
         ArrowSource::Hidden => (None, true),
-        ArrowSource::Png(path) => (Some(picture::arrow_image(path)?), false),
+        ArrowSource::Png(path) => {
+            check_cancel(cancel)?;
+            (Some(picture::arrow_image(path)?), false)
+        }
     };
 
     let manifest = Manifest {
@@ -258,6 +281,7 @@ pub fn build(
     // 先檢查清單（含圖示），不合格就不建任何檔案。
     manifest.validate().map_err(BuildError::Manifest)?;
 
+    check_cancel(cancel)?;
     let stub_bytes = stub.read()?;
 
     let info = res::ExeInfo {
@@ -268,9 +292,24 @@ pub fn build(
         copyright: copyright_or_auto(&plan.copyright, &plan.publisher, current_year()),
     };
     let tmp = temp_path(out);
+    check_cancel(cancel)?;
     let result = write_stub(&tmp, &stub_bytes, &info, exe_icon.as_deref())
-        .and_then(|()| write_output(&tmp, &manifest, &files, &mut done, total_bytes, progress))
         .and_then(|()| {
+            write_output(
+                &tmp,
+                &manifest,
+                &files,
+                &mut done,
+                total_bytes,
+                progress,
+                cancel,
+            )
+            // 取消造成的失敗會以寫入或讀取錯誤的形式出現
+            .map_err(|e| check_cancel(cancel).err().unwrap_or(e))
+        })
+        .and_then(|()| {
+            // 改名之後安裝檔已經完成，之後不再檢查
+            check_cancel(cancel)?;
             fs::rename(&tmp, out).map_err(|e| BuildError::WriteOutput {
                 path: out.display().to_string(),
                 source: e,
@@ -392,6 +431,7 @@ fn write_output(
     done: &mut u64,
     total_bytes: u64,
     progress: &mut dyn FnMut(Progress),
+    cancel: &AtomicBool,
 ) -> Result<(), BuildError> {
     let werr = |e: io::Error| BuildError::WriteOutput {
         path: tmp.display().to_string(),
@@ -410,13 +450,17 @@ fn write_output(
             state: &state,
             total_bytes,
             since_report: 0,
+            cancel,
         }),
         Err(e) => {
             open_err = Some(read_err(rel, e));
             None
         }
     });
-    let mut w = BufWriter::new(&mut f);
+    let mut w = BufWriter::new(Cancelling {
+        inner: &mut f,
+        cancel,
+    });
     let res = payload::write_payload(&mut w, manifest, contents);
     if let Some(e) = open_err {
         return Err(e);
@@ -434,10 +478,12 @@ struct Counting<'a, 'p> {
     state: &'a RefCell<(&'a mut u64, &'p mut dyn FnMut(Progress))>,
     total_bytes: u64,
     since_report: u64,
+    cancel: &'a AtomicBool,
 }
 
 impl Read for Counting<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        stop_if_cancelled(self.cancel)?;
         let n = self.inner.read(buf)?;
         let mut st = self.state.borrow_mut();
         *st.0 += n as u64;
@@ -453,6 +499,44 @@ impl Read for Counting<'_, '_> {
         }
         Ok(n)
     }
+}
+
+/// 取消之後讓寫入失敗。壓縮程式在釋放時會嘗試完成剩下的壓縮，寫入失敗才能讓它盡快停止。
+struct Cancelling<'a> {
+    inner: &'a mut File,
+    cancel: &'a AtomicBool,
+}
+
+impl Write for Cancelling<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        stop_if_cancelled(self.cancel)?;
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        // `write_payload` 在壓縮途中定期呼叫 `flush`，沒有產生資料時也能停止
+        stop_if_cancelled(self.cancel)?;
+        self.inner.flush()
+    }
+}
+
+impl Seek for Cancelling<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+fn check_cancel(cancel: &AtomicBool) -> Result<(), BuildError> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(BuildError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+/// 讀寫途中使用的檢查。種類不可以是 `Interrupted`，標準程式庫遇到它會自動重試。
+fn stop_if_cancelled(cancel: &AtomicBool) -> io::Result<()> {
+    check_cancel(cancel).map_err(io::Error::other)
 }
 
 fn read_err(rel: &str, e: io::Error) -> BuildError {
@@ -491,12 +575,20 @@ fn check_output_outside_source(source: &Path, out: &Path) -> Result<(), BuildErr
 }
 
 /// 讀完一個檔案算 CRC32 和大小；每讀一塊就呼叫 `on_read`，但至少隔 1 MB 或到檔尾才呼叫。
-fn crc_and_size(p: &Path, on_read: &mut dyn FnMut(u64)) -> io::Result<(u32, u64)> {
+/// 每讀一塊之前檢查 `cancel`，取消時傳回 `Ok(None)`。
+fn crc_and_size(
+    p: &Path,
+    cancel: &AtomicBool,
+    on_read: &mut dyn FnMut(u64),
+) -> io::Result<Option<(u32, u64)>> {
     let mut f = File::open(p)?;
     let mut h = crc32fast::Hasher::new();
     let mut buf = vec![0u8; 256 * 1024];
     let (mut total, mut pending) = (0u64, 0u64);
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let n = f.read(&mut buf)?;
         if n == 0 {
             break;
@@ -512,7 +604,7 @@ fn crc_and_size(p: &Path, on_read: &mut dyn FnMut(u64)) -> io::Result<(u32, u64)
     if pending > 0 {
         on_read(pending);
     }
-    Ok((h.finalize(), total))
+    Ok(Some((h.finalize(), total)))
 }
 
 #[cfg(test)]

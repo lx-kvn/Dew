@@ -2205,3 +2205,72 @@ fn 畫面設定檔_上限的圖片放得下() {
     assert!(json.len() <= MAX_SCREEN_LEN, "{}", json.len());
     assert_eq!(UninstallScreen::from_json(&json).unwrap(), screen);
 }
+
+#[test]
+fn 壓縮的輸出和_xz_encoder_相同() {
+    use liblzma::stream::{Check, MtStreamBuilder};
+    use liblzma::write::XzEncoder;
+
+    // 等級 0 的區塊是 1 MiB。
+    const BLOCK: usize = 1 << 20;
+    let opts = WriteOptions {
+        codec: Codec::Xz,
+        xz_preset: 0,
+        xz_threads: 2,
+    };
+    for len in [0, 100_000, BLOCK, BLOCK * 3 + 123] {
+        let data: Vec<u8> = (0..len as u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let payload = build(&[("a.exe", &data)], &opts);
+
+        let stream = MtStreamBuilder::new()
+            .preset(opts.xz_preset)
+            .threads(opts.xz_threads)
+            .check(Check::Crc64)
+            .encoder()
+            .unwrap();
+        let mut enc = XzEncoder::new_stream(Vec::new(), stream);
+        enc.write_all(&data).unwrap();
+        let want = enc.finish().unwrap();
+
+        let json = serde_json::to_vec(&manifest_for(&[("a.exe", &data)])).unwrap();
+        let start = fake_exe(None).len() + crate::format::HEADER_LEN + json.len();
+        let got = &payload[start..];
+        assert!(got == want, "{len}：{} 和 {}", got.len(), want.len());
+    }
+}
+
+/// `flush` 一律失敗的寫入端。
+struct FlushFails(Cursor<Vec<u8>>);
+
+impl Write for FlushFails {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::other("停止"))
+    }
+}
+
+impl Seek for FlushFails {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+#[test]
+fn flush_失敗時停止壓縮() {
+    let data = vec![3u8; 3 << 20];
+    let files: [(&str, &[u8]); 1] = [("a.exe", &data)];
+    let err = write_payload(
+        FlushFails(Cursor::new(Vec::new())),
+        &manifest_for(&files),
+        [&data[..]],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, PayloadError::Io(e) if e.to_string() == "停止"),
+        "{err:?}"
+    );
+}

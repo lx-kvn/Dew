@@ -3,8 +3,8 @@
 use std::cell::{Cell, RefCell};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::*;
@@ -118,6 +118,8 @@ static JOB_INBOX: Mutex<Vec<(u64, update::Event)>> = Mutex::new(Vec::new());
 // ---------- 共用資源 ----------
 
 struct Res {
+    /// 現在這一次製作的取消旗標，每次製作換一個新的
+    cancel: Arc<AtomicBool>,
     d2d: ID2D1Factory,
     fonts: Fonts,
     /// 換語言時重建字型用
@@ -1419,6 +1421,8 @@ fn make_installer(hwnd: HWND) {
     }
     let out = std::path::absolute(&out).unwrap_or(out);
     with_app(|a| a.begin_build(req.config.clone(), req.version.clone()));
+    let cancel = Arc::new(AtomicBool::new(false));
+    with_res(|r| r.cancel = cancel.clone());
     fit_window(hwnd);
     // 輸入框要藏起來（有焦點的先移走）
     place_edits(hwnd);
@@ -1456,6 +1460,7 @@ fn make_installer(hwnd: HWND) {
                 }
             },
             lang,
+            &cancel,
         );
         if let Ok(built) = &result
             && let Some(config) = &built.config
@@ -1592,6 +1597,12 @@ fn do_action(hwnd: HWND, hit: Hit) {
         }
         Hit::StageLightView | Hit::StageDarkView => {
             with_app(|a| a.set_dark_view(hit == Hit::StageDarkView));
+        }
+        Hit::BuildCancel => {
+            if with_app(|a| a.request_cancel()) == Some(true) {
+                with_res(|r| r.cancel.store(true, Ordering::Relaxed));
+            }
+            invalidate(hwnd);
         }
         Hit::Back => {
             with_app(|a| a.back());
@@ -1928,6 +1939,9 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             } else if with_app(|a| a.settings_open).unwrap_or(false) {
                 with_app(|a| a.close_settings(true));
                 invalidate(hwnd);
+                true
+            } else if page == Page::Working {
+                do_action(hwnd, Hit::BuildCancel);
                 true
             } else if page == Page::Done {
                 do_action(hwnd, Hit::Again);
@@ -2323,7 +2337,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_BUILT => {
             let result = BUILT_INBOX.lock().ok().and_then(|mut slot| slot.take());
             if let Some(r) = result {
-                with_app(|a| a.build_finished(r));
+                let page = with_app(|a| {
+                    a.build_finished(r);
+                    a.page
+                });
+                // 取消之後回到填資料頁，視窗高度和輸入框要跟著換回來
+                if page == Some(Page::Form) {
+                    fit_window(hwnd);
+                    place_edits(hwnd);
+                }
             }
             invalidate(hwnd);
             LRESULT(0)
@@ -2704,6 +2726,7 @@ fn run_inner(options: Options) -> Result<()> {
                 first_frame: true,
                 forced_dark,
                 test_out,
+                cancel: Arc::default(),
                 store,
                 update_json,
                 check_deferred: false,

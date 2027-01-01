@@ -2,7 +2,7 @@
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
-use liblzma::stream::{Check, MtStreamBuilder};
+use liblzma::stream::{Action, Check, MtStreamBuilder, Status, Stream};
 use liblzma::write::XzEncoder;
 
 use crate::PayloadError;
@@ -58,6 +58,9 @@ where
 ///
 /// `contents` 依清單 `files` 的順序給出每個檔案的內容；大小或 CRC32 跟清單不符就失敗。
 /// 需要 `Seek`：資料區壓完才知道長度，寫完要回頭補檔頭。寫完後停在負載結尾。
+///
+/// `xz_threads` 大於 0 時，壓縮途中大約每 0.1 秒以內會呼叫一次 `w.flush()`。`flush`
+/// 傳回錯誤就停止壓縮並傳回該錯誤，呼叫的人可以用這個方法中途停止。
 pub fn write_payload_with<W, R>(
     w: W,
     manifest: &Manifest,
@@ -103,18 +106,13 @@ where
     let data_start = w.stream_position()?;
     match opts.codec {
         Codec::None => write_files(&mut w, manifest, contents)?,
+        Codec::Xz if opts.xz_threads == 0 => {
+            let mut enc = XzEncoder::new(&mut w, opts.xz_preset);
+            write_files(&mut enc, manifest, contents)?;
+            enc.finish()?;
+        }
         Codec::Xz => {
-            let mut enc = if opts.xz_threads == 0 {
-                XzEncoder::new(&mut w, opts.xz_preset)
-            } else {
-                let stream = MtStreamBuilder::new()
-                    .preset(opts.xz_preset)
-                    .threads(opts.xz_threads)
-                    .check(Check::Crc64)
-                    .encoder()
-                    .map_err(io::Error::from)?;
-                XzEncoder::new_stream(&mut w, stream)
-            };
+            let mut enc = MtEncoder::new(&mut w, opts)?;
             write_files(&mut enc, manifest, contents)?;
             enc.finish()?;
         }
@@ -128,6 +126,79 @@ where
     w.seek(SeekFrom::Start(data_end))?;
     w.flush()?;
     Ok(())
+}
+
+/// 多核心壓縮。直接驅動 [`Stream`]，不使用 `XzEncoder`。
+///
+/// `XzEncoder` 在釋放時會嘗試完成剩下的壓縮，發生錯誤之後仍然要等好幾秒。這個型別沒有
+/// 自己的 `Drop`，發生錯誤時由 `Stream` 的釋放直接停止壓縮。
+struct MtEncoder<W: Write> {
+    w: W,
+    stream: Stream,
+    out: Vec<u8>,
+}
+
+impl<W: Write> MtEncoder<W> {
+    fn new(w: W, opts: &WriteOptions) -> io::Result<Self> {
+        let stream = MtStreamBuilder::new()
+            .preset(opts.xz_preset)
+            .threads(opts.xz_threads)
+            .check(Check::Crc64)
+            // 讓每次呼叫定期返回，呼叫的人才有機會用 `flush` 停止壓縮。
+            .timeout_ms(100)
+            .encoder()
+            .map_err(io::Error::from)?;
+        Ok(MtEncoder {
+            w,
+            stream,
+            out: Vec::with_capacity(32 * 1024),
+        })
+    }
+
+    /// 呼叫一次 `Stream`，寫出產生的資料，再呼叫 `flush`。傳回讀取的位元組數和狀態。
+    /// 逾時的呼叫可能沒有讀取或產生任何資料，由呼叫的人繼續呼叫。
+    fn step(&mut self, input: &[u8], action: Action) -> io::Result<(usize, Status)> {
+        let before = self.stream.total_in();
+        let status = self
+            .stream
+            .process_vec(input, &mut self.out, action)
+            .map_err(io::Error::from)?;
+        let used = (self.stream.total_in() - before) as usize;
+        self.w.write_all(&self.out)?;
+        self.out.clear();
+        // 資料已經交給壓縮器，這裡傳回 `Interrupted` 的話 `write_all` 會重送同一段資料，
+        // 所以在這裡重試。
+        while let Err(e) = self.w.flush() {
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+        Ok((used, status))
+    }
+
+    fn finish(mut self) -> io::Result<()> {
+        while !matches!(self.step(&[], Action::Finish)?.1, Status::StreamEnd) {}
+        Ok(())
+    }
+}
+
+impl<W: Write> Write for MtEncoder<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            let (used, _) = self.step(buf, Action::Run)?;
+            // 傳回 0 會被當成寫入失敗。
+            if used > 0 {
+                return Ok(used);
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.w.flush()
+    }
 }
 
 fn write_files<W: Write, R: Read>(

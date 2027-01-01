@@ -1,8 +1,9 @@
 //! 製作安裝檔的背景工作：打包、再把設定檔存在安裝檔旁邊。不碰視窗，所以不用開視窗就能測。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
-use builder::{BuildConfig, Progress, Stub, build_message, config_message};
+use builder::{BuildConfig, BuildError, Progress, Stub, build_message, config_message};
 use ui::i18n::Lang;
 
 use crate::texts;
@@ -15,6 +16,15 @@ pub struct Built {
     pub note: Option<String>,
     /// 成功儲存的設定檔。沒有儲存時是 `None`。
     pub config: Option<PathBuf>,
+}
+
+/// 沒有做出安裝檔的原因。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MakeError {
+    /// 使用者取消。
+    Cancelled,
+    /// 其他失敗，內容是給使用者看的訊息。
+    Failed(String),
 }
 
 /// 安裝檔旁邊那個設定檔要不要寫。
@@ -49,7 +59,9 @@ pub fn stub() -> Stub {
     std::env::current_exe().map_or_else(|_| Stub::File("stub.exe".into()), |p| Stub::for_exe(&p))
 }
 
-/// 打包，成功再存設定檔。錯誤回要給使用者看的訊息。
+/// 打包，成功再存設定檔。失敗時回要給使用者看的訊息。
+///
+/// `cancel` 變成真之後停止打包，不寫入設定檔。安裝檔已經完成之後的取消沒有作用。
 pub fn run(
     cfg: &BuildConfig,
     version: &str,
@@ -57,10 +69,16 @@ pub fn run(
     stub: &Stub,
     progress: &mut dyn FnMut(Progress),
     lang: Lang,
-) -> Result<Built, String> {
-    let plan = cfg.to_plan(version).map_err(|e| config_message(&e, lang))?;
+    cancel: &AtomicBool,
+) -> Result<Built, MakeError> {
+    let plan = cfg
+        .to_plan(version)
+        .map_err(|e| MakeError::Failed(config_message(&e, lang)))?;
     let summary =
-        builder::build(&plan, stub, out, progress).map_err(|e| build_message(&e, lang))?;
+        builder::build_cancellable(&plan, stub, out, progress, cancel).map_err(|e| match e {
+            BuildError::Cancelled => MakeError::Cancelled,
+            e => MakeError::Failed(build_message(&e, lang)),
+        })?;
 
     let cfg_path = sidecar_path(out, &cfg.folder_name);
     let shown = cfg_path
@@ -191,7 +209,16 @@ mod tests {
         let stub = Stub::File(std::env::current_exe().unwrap());
 
         let cfg = config("com.x.a", &src);
-        let built = run(&cfg, "1.0", &out, &stub, &mut |_| {}, Lang::ZhTw).unwrap();
+        let built = run(
+            &cfg,
+            "1.0",
+            &out,
+            &stub,
+            &mut |_| {},
+            Lang::ZhTw,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert!(built.out.is_file());
         assert!(built.size > 0);
         assert_eq!(built.note, None);
@@ -203,13 +230,31 @@ mod tests {
         // 同一個程式：再做一次蓋掉
         let mut renamed = cfg.clone();
         renamed.publisher = "Someone".into();
-        let again = run(&renamed, "1.1", &out, &stub, &mut |_| {}, Lang::ZhTw).unwrap();
+        let again = run(
+            &renamed,
+            "1.1",
+            &out,
+            &stub,
+            &mut |_| {},
+            Lang::ZhTw,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(again.note, None);
         assert_eq!(BuildConfig::load(&side).unwrap().publisher, "Someone");
 
         // 別的程式用同一個資料夾名：不蓋，提醒一行
         let other = config("com.x.other", &src);
-        let kept = run(&other, "1.0", &out, &stub, &mut |_| {}, Lang::ZhTw).unwrap();
+        let kept = run(
+            &other,
+            "1.0",
+            &out,
+            &stub,
+            &mut |_| {},
+            Lang::ZhTw,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert!(
             kept.note
                 .as_deref()
@@ -235,6 +280,7 @@ mod tests {
                 &stub,
                 &mut |_| {},
                 Lang::ZhTw,
+                &AtomicBool::new(false),
             )
             .unwrap()
         };
@@ -261,13 +307,40 @@ mod tests {
             &stub,
             &mut |_| {},
             Lang::ZhTw,
+            &AtomicBool::new(false),
         )
         .unwrap_err();
+        let MakeError::Failed(err) = err else {
+            panic!("{err:?}");
+        };
         assert!(
             err.contains("來源資料夾「src」中") && !err.contains('\\'),
             "{err}"
         );
         assert!(!src.join("x.exe").exists());
+    }
+
+    #[test]
+    fn 取消之後不寫入設定檔() {
+        let t = Tmp::new("cancel");
+        let src = t.0.join("src");
+        let dir = t.0.join("out");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(src.join("App.exe"), b"MZ fake").unwrap();
+        let stub = Stub::File(std::env::current_exe().unwrap());
+        let cancel = AtomicBool::new(false);
+        let result = run(
+            &config("com.x.a", &src),
+            "1.0",
+            &dir.join("x.exe"),
+            &stub,
+            &mut |_| cancel.store(true, std::sync::atomic::Ordering::Relaxed),
+            Lang::ZhTw,
+            &cancel,
+        );
+        assert_eq!(result, Err(MakeError::Cancelled));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     }
 
     #[test]
