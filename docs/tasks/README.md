@@ -334,6 +334,13 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [209](m8/209-uninstall-enter.md) | 解除安裝畫面按 Enter 不再直接開始 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
 | [210](m8/210-force-end-cancel.md) | 強制結束程式的頁面加上「取消」 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
 
+## M9：0.4.0
+
+| # | 標題 | 危險區 | 建議模型 | 審查 | 狀態 |
+|---|---|---|---|---|---|
+| [211](m9/211-signing-password-lock.md) | 以 Windows Hello 保護主要金鑰的密碼 | 否 | Sonnet | Opus 逐行審查 | 待做 |
+| [212](m9/212-sign-release.md) | 只能簽署新版本草稿的工具 | 否 | Sonnet | Opus 逐行審查，視窗由使用者確認 | 待做 |
+
 ## 全部單子共用的規定
 
 - 程式碼放 `crates/` 底下，見 001。
