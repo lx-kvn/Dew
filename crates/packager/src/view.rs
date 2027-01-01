@@ -77,7 +77,7 @@ impl FormTab {
     /// 依照畫面上由左到右的順序。
     pub const ALL: [Self; 3] = [Self::App, Self::Stage, Self::Advanced];
 
-    fn label(self) -> Text {
+    pub(crate) fn label(self) -> Text {
         match self {
             Self::App => texts::TAB_APP,
             Self::Stage => texts::STAGE_TITLE,
@@ -321,6 +321,10 @@ pub const FIELDS: [(Text, f32); 4] = [
     (texts::FIELD_PUBLISHER, 208.0),
     (texts::FIELD_ID, 268.0),
 ];
+/// 第 `i` 個打字欄位是不是必填的欄位：名稱、版本和可讀 ID。
+pub const fn is_required(i: usize) -> bool {
+    matches!(i, 0 | 1 | 3)
+}
 pub const FIELD_X: f32 = 224.0;
 pub const FIELD_R: f32 = W - 32.0;
 pub const MAIN_Y: f32 = 364.0;
@@ -2567,6 +2571,11 @@ impl App {
         }
     }
 
+    /// 第 `i` 個輸入框要不要顯示「必填」：它是必填的欄位，而且沒有內容。
+    pub fn required_empty(&self, i: usize) -> bool {
+        is_required(i) && self.form.is_some() && self.field_text(i).is_empty()
+    }
+
     /// 輸入框的字變了。跟狀態裡一樣的（程式自己填的、沒真的改）直接略過。
     /// 回傳要不要把別的輸入框重填（改名稱或發行者時可讀 ID 會跟著變）。
     pub fn user_typed(&mut self, i: usize, text: &str) -> bool {
@@ -4221,6 +4230,11 @@ impl Fonts {
         })
     }
 
+    /// 這段字排成一行時的寬和高。
+    pub fn measure(&self, s: &str, f: &IDWriteTextFormat) -> (f32, f32) {
+        text::measure(&self.dw, s, f, 10_000.0)
+    }
+
     /// 這段字在寬 `w` 裡實際排幾行，最少 1。
     pub fn line_count(&self, s: &str, f: &IDWriteTextFormat, w: f32) -> usize {
         // SAFETY: 一般 COM 呼叫，輸出參數是本函式擁有的
@@ -5278,6 +5292,46 @@ mod tests {
         app.build_finished(Err(MakeError::Failed(lines_of(20))));
         app.measure_fail(&fonts);
         assert_eq!(app.fail_scroll, 0.0);
+    }
+
+    #[test]
+    fn 必填的欄位沒有內容時才標示() {
+        let mut app = app_with_form();
+        let f = app.form.as_mut().unwrap();
+        f.set_name("");
+        f.version = String::new();
+        f.publisher = String::new();
+        f.id.user_edit("");
+        f.set_conflict("");
+        f.set_file_types("");
+        for i in 0..EDITS {
+            assert_eq!(app.required_empty(i), [0, 1, 3].contains(&i), "{i}");
+        }
+        for i in [0, 1, 3] {
+            // 只有空白也是有內容
+            for text in [" ", "a"] {
+                app.user_typed(i, text);
+                assert!(!app.required_empty(i), "{i} {text:?}");
+                app.user_typed(i, "");
+                assert!(app.required_empty(i), "{i}");
+            }
+        }
+        app.form = None;
+        assert!((0..EDITS).all(|i| !app.required_empty(i)));
+    }
+
+    #[test]
+    fn 必填的文字在輸入框中完整顯示() {
+        let app = app_with_form();
+        let boxes = app.edit_boxes();
+        for lang in Lang::ALL {
+            let fonts = Fonts::new(&factory(), lang).unwrap();
+            let need = text::measure(&factory(), texts::REQUIRED.get(lang), &fonts.field, 1000.0).0;
+            for i in [0, 1, 3] {
+                let room = width(&boxes[i].unwrap());
+                assert!(need <= room, "{lang:?} {i}：需要 {need}，只有 {room}");
+            }
+        }
     }
 
     #[test]

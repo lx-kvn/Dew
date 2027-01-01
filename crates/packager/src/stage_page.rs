@@ -15,6 +15,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows_numerics::Vector2;
 
 use crate::form::StageSettings;
 use crate::stage::{self, StageDone, StageError, StageReq};
@@ -768,8 +769,82 @@ fn draw_shot(app: &App, g: &Gfx, shot: &Shot, area: D2D_RECT_F) {
     }
 }
 
+/// 有錯誤的項目在文字左邊的驚嘆號圖示：直徑和它到文字的距離。
+const BADGE: f32 = 13.0;
+const BADGE_GAP: f32 = 5.0;
+
+/// 圖示和寬 `text_w` 的文字當成一組，在 `r` 中水平置中。`cy` 是文字筆畫的中心。
+/// 傳回圖示的範圍和文字的範圍。
+fn badge_layout(r: D2D_RECT_F, text_w: f32, cy: f32) -> (D2D_RECT_F, D2D_RECT_F) {
+    let left = (r.left + r.right - (BADGE + BADGE_GAP + text_w)) / 2.0;
+    let icon = rect(left, cy - BADGE / 2.0, left + BADGE, cy + BADGE / 2.0);
+    let text = rect(
+        icon.right + BADGE_GAP,
+        r.top,
+        icon.right + BADGE_GAP + text_w,
+        r.bottom,
+    );
+    (icon, text)
+}
+
+/// 按鈕文字在 `r` 中置中時，筆畫中心的 y。漢字和大寫字母的中心大約在基線上方 0.36 個字級。
+fn stroke_center(f: &IDWriteTextFormat, r: D2D_RECT_F) -> f32 {
+    let mut method = DWRITE_LINE_SPACING_METHOD_DEFAULT;
+    let (mut line, mut baseline) = (0.0, 0.0);
+    // SAFETY: 一般 COM 呼叫，輸出參數是本函式擁有的
+    unsafe {
+        if f.GetLineSpacing(&mut method, &mut line, &mut baseline)
+            .is_err()
+        {
+            return (r.top + r.bottom) / 2.0;
+        }
+        (r.top + r.bottom - line) / 2.0 + baseline - 0.36 * f.GetFontSize()
+    }
+}
+
+/// 圓形的驚嘆號圖示。以圖形繪製，`mark` 是驚嘆號的顏色。
+fn draw_badge(
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    icon: D2D_RECT_F,
+    fill: D2D1_COLOR_F,
+    mark: D2D1_COLOR_F,
+) {
+    let (cx, cy) = (
+        (icon.left + icon.right) / 2.0,
+        (icon.top + icon.bottom) / 2.0,
+    );
+    let dot = |y: f32, radius: f32| D2D1_ELLIPSE {
+        point: Vector2 { X: cx, Y: y },
+        radiusX: radius,
+        radiusY: radius,
+    };
+    let bar = D2D1_ROUNDED_RECT {
+        rect: rect(cx - 1.0, cy - 3.75, cx + 1.0, cy + 1.25),
+        radiusX: 1.0,
+        radiusY: 1.0,
+    };
+    // SAFETY: 一般 COM 呼叫
+    unsafe {
+        brush.SetColor(&fill);
+        rt.FillEllipse(&dot(cy, BADGE / 2.0), brush);
+        brush.SetColor(&mark);
+        rt.FillRoundedRectangle(&bar, brush);
+        rt.FillEllipse(&dot(cy + 3.25, 1.15), brush);
+    }
+}
+
+/// 切換鈕選取中項目的底色。
+fn thumb_color(dark: bool) -> D2D1_COLOR_F {
+    if dark {
+        hex(0x636366, 1.0)
+    } else {
+        hex(0xffffff, 1.0)
+    }
+}
+
 /// 兩個或三個選項的切換鈕。`options` 是由左到右各個選項的作用、文字，以及文字要不要使用
-/// 紅色。`selected` 是選取的選項。
+/// 紅色。使用紅色的項目在文字左邊加上驚嘆號圖示。`selected` 是選取的選項。
 pub(crate) fn draw_toggle<const N: usize>(
     app: &App,
     g: &Gfx,
@@ -781,11 +856,7 @@ pub(crate) fn draw_toggle<const N: usize>(
 ) {
     let t = app.theme();
     fill_rounded(g, all, 8.0, t.btn2);
-    let thumb_color = if app.dark {
-        hex(0x636366, 1.0)
-    } else {
-        hex(0xffffff, 1.0)
-    };
+    let thumb_color = thumb_color(app.dark);
     let inner = |r: D2D_RECT_F| rect(r.left + 2.0, r.top + 2.0, r.right - 2.0, r.bottom - 2.0);
     let parts: [D2D_RECT_F; N] = segments(all);
     // 游標回應畫在選取的底色下面
@@ -814,9 +885,21 @@ pub(crate) fn draw_toggle<const N: usize>(
         first.bottom,
     );
     fill_rounded(g, thumb, 6.0, thumb_color);
-    for ((hit, label, bad), r) in options.into_iter().zip(parts) {
-        let color = if bad { t.danger_text } else { t.text };
-        draw_text(g, label.get(app.lang), &fonts.button, r, color);
+    for (i, ((hit, label, bad), r)) in options.into_iter().zip(parts).enumerate() {
+        let color = if bad { t.danger_button } else { t.text };
+        let label = label.get(app.lang);
+        if bad {
+            let (text_w, _) = fonts.measure(label, &fonts.button);
+            let (icon, mut text) = badge_layout(r, text_w, stroke_center(&fonts.button, r));
+            // 多留一點寬度，文字才不會因為小數誤差被截成刪節號。中心不變
+            text.left -= 2.0;
+            text.right += 2.0;
+            let mark = if i == selected { thumb_color } else { t.btn2 };
+            draw_badge(&g.rt, &g.brush, icon, t.danger_button, mark);
+            draw_text(g, label, &fonts.button, text, color);
+        } else {
+            draw_text(g, label, &fonts.button, r, color);
+        }
         if app.kfocus == Some(hit) {
             ring(g, r, 8.0, t.accent);
         }
@@ -1820,5 +1903,78 @@ mod tests {
         // 直式的預覽圖在範圍中左右置中，上緣對齊
         let r = place(preview_area(), (185, 246), (304, 246), 96.0);
         assert_eq!((r.left, r.top, r.bottom), (284.0, 88.0, 334.0));
+    }
+
+    fn factory() -> IDWriteFactory {
+        // SAFETY: 建 DirectWrite 工廠的一般呼叫
+        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.unwrap()
+    }
+
+    /// 分頁中可以放文字和圖示的範圍。
+    fn tab_inners() -> [D2D_RECT_F; 3] {
+        segments::<3>(crate::view::tab_bar_rect())
+            .map(|r| rect(r.left + 2.0, r.top + 2.0, r.right - 2.0, r.bottom - 2.0))
+    }
+
+    #[test]
+    fn 有錯誤的分頁放得下圖示() {
+        let dw = factory();
+        for lang in Lang::ALL {
+            let fonts = Fonts::new(&dw, lang).unwrap();
+            for (tab, r) in FormTab::ALL.into_iter().zip(tab_inners()) {
+                let need =
+                    BADGE + BADGE_GAP + fonts.measure(tab.label().get(lang), &fonts.button).0;
+                let room = r.right - r.left;
+                assert!(need < room, "{lang:?} {tab:?}：需要 {need}，只有 {room}");
+            }
+        }
+    }
+
+    #[test]
+    fn 圖示和文字置中() {
+        let dw = factory();
+        for lang in Lang::ALL {
+            let fonts = Fonts::new(&dw, lang).unwrap();
+            for (tab, r) in FormTab::ALL.into_iter().zip(tab_inners()) {
+                let w = fonts.measure(tab.label().get(lang), &fonts.button).0;
+                let cy = stroke_center(&fonts.button, r);
+                let (icon, text) = badge_layout(r, w, cy);
+                let (left, right) = (icon.left - r.left, r.right - text.right);
+                assert!(
+                    (left - right).abs() < 1.0,
+                    "{lang:?} {tab:?}：{left} {right}"
+                );
+                assert_eq!(text.left - icon.right, BADGE_GAP);
+                assert!(((icon.top + icon.bottom) / 2.0 - cy).abs() < 0.01);
+                assert!(icon.top >= r.top && icon.bottom <= r.bottom, "{cy}");
+            }
+        }
+    }
+
+    #[test]
+    fn 分頁的圖示對比足夠() {
+        // WCAG 的相對亮度
+        let light = |c: D2D1_COLOR_F| {
+            let f = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+        };
+        use ui::color::{DARK, LIGHT};
+        let mut low = Vec::new();
+        for (name, t, dark) in [("淺色", LIGHT, false), ("深色", DARK, true)] {
+            for (state, bg) in [("選取", thumb_color(dark)), ("沒有選取", t.btn2)] {
+                let (a, b) = (light(t.danger_button), light(bg));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                if ratio < 3.0 {
+                    low.push(format!("{name}{state} {ratio:.2}"));
+                }
+            }
+        }
+        assert!(low.is_empty(), "{low:?}");
     }
 }

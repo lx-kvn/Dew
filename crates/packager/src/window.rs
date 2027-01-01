@@ -25,8 +25,9 @@ use windows::Win32::UI::Input::Ime::{
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ILFree, SHOpenFolderAndSelectItems,
-    SHParseDisplayName, SIID_APPLICATION, ShellExecuteW,
+    DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ILFree,
+    RemoveWindowSubclass, SHOpenFolderAndSelectItems, SHParseDisplayName, SIID_APPLICATION,
+    SetWindowSubclass, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
@@ -44,7 +45,7 @@ use crate::update::{self, CheckError, Checked};
 use crate::update_panel::{self, Start};
 use crate::view::{
     App, EDITS, FailScroll, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource,
-    Stop, UpdateState, W, field_box, page_height, path_box,
+    Stop, UpdateState, W, field_box, is_required, page_height, path_box,
 };
 use crate::welcome;
 use ui::color::{DARK, LIGHT};
@@ -172,7 +173,7 @@ thread_local! {
     /// 輸入框的顏色：(背景刷子, 字色, 底色)。`WM_CTLCOLOREDIT` 隨時會來，所以不放在要借用的狀態裡
     static EDIT_STYLE: Cell<(isize, u32, u32)> = const { Cell::new((0, 0, 0)) };
     /// 編號 5 輸入框的範例文字顏色（`t.sub`）和目前的介面語言。`WM_PAINT` 隨時會來，所以不放在要借用的狀態裡
-    static FILE_TYPES_CUE: Cell<(u32, Lang)> = const { Cell::new((0, Lang::ZhTw)) };
+    static CUE_STYLE: Cell<(u32, Lang)> = const { Cell::new((0, Lang::ZhTw)) };
     /// 編號 5 輸入框替換前的視窗程序
     static FILE_TYPES_OLD_PROC: Cell<WNDPROC> = const { Cell::new(None) };
 }
@@ -309,7 +310,7 @@ fn pick_language(hwnd: HWND) {
 
 fn set_language(hwnd: HWND, choice: LangChoice) {
     with_app(|a| a.set_language(choice));
-    FILE_TYPES_CUE.with(|c| {
+    CUE_STYLE.with(|c| {
         let (color, _) = c.get();
         c.set((color, choice.lang()));
     });
@@ -327,7 +328,7 @@ fn set_language(hwnd: HWND, choice: LangChoice) {
     });
     measure_fail();
     place_edits(hwnd);
-    invalidate_file_types_edit();
+    invalidate_cue_edits();
 }
 
 /// 用現在的字型量失敗訊息的行數。
@@ -1086,7 +1087,7 @@ fn apply_theme(dark: bool) {
     }
     let sub = colorref(t.sub).0;
     let lang = with_app(|a| a.lang);
-    FILE_TYPES_CUE.with(|c| {
+    CUE_STYLE.with(|c| {
         let old = c.get();
         c.set((sub, lang.unwrap_or(old.1)));
     });
@@ -1124,6 +1125,57 @@ fn edit_text(e: HWND) -> String {
     }
 }
 
+/// 必填欄位的輸入框使用的子類別編號。
+const REQUIRED_SUBCLASS: usize = 1;
+
+/// 必填欄位的輸入框：沒有內容時，在系統畫完之後畫出「必填」（任務單 218）。
+///
+/// 這裡不借用狀態。輸入框有沒有內容直接問系統原本的程序，顏色和語言放在 [`CUE_STYLE`]。
+unsafe extern "system" fn required_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    // SAFETY: hwnd 是本程式的輸入框，訊息原樣轉交
+    unsafe {
+        if msg == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(hwnd, Some(required_wndproc), REQUIRED_SUBCLASS);
+            return DefSubclassProc(hwnd, msg, wp, lp);
+        }
+        let result = DefSubclassProc(hwnd, msg, wp, lp);
+        // 用 `DefSubclassProc` 問長度。`GetWindowTextLengthW` 會再進到這個程序
+        let empty = || DefSubclassProc(hwnd, WM_GETTEXTLENGTH, WPARAM(0), LPARAM(0)).0 == 0;
+        if msg == WM_PAINT && empty() {
+            let _ = HideCaret(Some(hwnd));
+            let hdc = GetDC(Some(hwnd));
+            if !hdc.is_invalid() {
+                draw_required_cue(hwnd, hdc);
+                let _ = ReleaseDC(Some(hwnd), hdc);
+            }
+            let _ = ShowCaret(Some(hwnd));
+        }
+        // 捲動和警示開著時擷取圖片，文字畫在指定的 DC
+        if msg == WM_PRINTCLIENT && empty() {
+            draw_required_cue(hwnd, HDC(wp.0 as _));
+        }
+        result
+    }
+}
+
+/// 在必填欄位的輸入框中畫「必填」，起點和輸入的文字相同。呼叫端確認輸入框是空的。
+fn draw_required_cue(hwnd: HWND, hdc: HDC) {
+    let (_, lang) = CUE_STYLE.with(Cell::get);
+    draw_cue(
+        hwnd,
+        hdc,
+        texts::REQUIRED.get(lang),
+        DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
+    );
+}
+
 /// 編號 5（可開啟的檔案類型）輸入框的視窗程序：空的時候在系統畫完之後補上範例文字。
 extern "system" fn file_types_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let old = FILE_TYPES_OLD_PROC.with(Cell::get);
@@ -1153,7 +1205,18 @@ extern "system" fn file_types_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 
 /// 在編號 5 輸入框的格式矩形內畫範例文字。呼叫端確認輸入框是空的。
 fn draw_file_types_cue(hwnd: HWND, hdc: HDC) {
-    let (color, lang) = FILE_TYPES_CUE.with(Cell::get);
+    let (_, lang) = CUE_STYLE.with(Cell::get);
+    draw_cue(
+        hwnd,
+        hdc,
+        texts::FILE_TYPES_EXAMPLE.get(lang),
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
+}
+
+/// 在輸入框的格式矩形內，用輸入框的字型和次要文字的顏色畫一行字。
+fn draw_cue(hwnd: HWND, hdc: HDC, text: &str, format: DRAW_TEXT_FORMAT) {
+    let (color, _) = CUE_STYLE.with(Cell::get);
     // SAFETY: hwnd 是本程式的輸入框；選入的字型用完都還原
     unsafe {
         let font = HFONT(SendMessageW(hwnd, WM_GETFONT, None, None).0 as _);
@@ -1171,23 +1234,18 @@ fn draw_file_types_cue(hwnd: HWND, hdc: HDC) {
             None,
             Some(LPARAM(&mut rc as *mut RECT as isize)),
         );
-        let mut text: Vec<u16> = texts::FILE_TYPES_EXAMPLE.get(lang).encode_utf16().collect();
-        DrawTextW(
-            hdc,
-            &mut text,
-            &mut rc,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
+        let mut text: Vec<u16> = text.encode_utf16().collect();
+        DrawTextW(hdc, &mut text, &mut rc, format);
         if let Some(old) = old_font {
             SelectObject(hdc, old);
         }
     }
 }
 
-/// 換語言或主題時重畫編號 5 的輸入框，範例文字才會跟著換。
-fn invalidate_file_types_edit() {
-    let edit = with_res(|r| r.edits[EDIT_COUNT - 1]).unwrap_or_default();
-    if !edit.0.is_null() {
+/// 換語言時重畫輸入框，自己畫的範例文字和「必填」才會跟著換。
+fn invalidate_cue_edits() {
+    let edits = with_res(|r| r.edits).unwrap_or_default();
+    for edit in edits.into_iter().filter(|e| !e.0.is_null()) {
         // SAFETY: edit 是本視窗的子視窗
         unsafe {
             let _ = InvalidateRect(Some(edit), None, true);
@@ -2482,11 +2540,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                                 redraw_scroll(hwnd);
                             }
                             // 打字的欄位只能是名稱、發行者、可讀 ID 會牽動別的欄位
-                            let refill = with_app(|a| a.user_typed(i, &text)).unwrap_or(false);
+                            let (refill, cue_changed) = with_app(|a| {
+                                let was = a.required_empty(i);
+                                let refill = a.user_typed(i, &text);
+                                (refill, was != a.required_empty(i))
+                            })
+                            .unwrap_or_default();
                             if refill {
                                 sync_edits(hwnd);
                             }
-                            if i == EDIT_COUNT - 1 {
+                            // 輸入框打字和刪字時直接畫上去，不重畫整個範圍，「必填」或舊的字會留下來
+                            if cue_changed || i == EDIT_COUNT - 1 {
                                 // SAFETY: edit 是本視窗的子視窗；清掉舊字才不會留著系統直接畫上去的內容
                                 unsafe {
                                     let _ = InvalidateRect(Some(edit), None, true);
@@ -2736,6 +2800,9 @@ fn run_inner(options: Options) -> Result<()> {
                 Some(WPARAM(font.0 as usize)),
                 Some(LPARAM(1)),
             );
+            if is_required(i) {
+                let _ = SetWindowSubclass(*e, Some(required_wndproc), REQUIRED_SUBCLASS, 0);
+            }
             if i == EDIT_COUNT - 1 {
                 // SAFETY: *e 是本程式的輸入框；替換視窗程序並保存系統原本的程序
                 let prev =

@@ -499,6 +499,12 @@ ui::texts! {
         en: "Copy",
         ja: "コピー",
     }
+    REQUIRED {
+        tw: "必填",
+        cn: "必填",
+        en: "Required",
+        ja: "必須",
+    }
     CANCELING {
         tw: "正在取消…",
         cn: "正在取消…",
