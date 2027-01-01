@@ -203,6 +203,31 @@ const NAME_BELOW: f32 = 82.0;
 const PROGRESS_GAP: f32 = 14.0;
 /// 解除安裝可以復原時，進度條至少要有這麼寬。
 const UNDO_BAR_MIN_W: f32 = 60.0;
+/// 進度條緩慢前進的上限，是回報的進度到 [`CREEP_END`] 之間的這個比例。
+const CREEP_SHARE: f32 = 0.3;
+const CREEP_END: f32 = 0.99;
+/// 緩慢前進的時間常數（秒）。
+const CREEP_TAU: f32 = 15.0;
+/// 回報進度之後等這麼久才開始緩慢前進（秒）。
+const CREEP_DELAY: f32 = 0.5;
+
+/// 兩次回報之間讓進度條緩慢前進需要的資料。
+#[derive(Clone, Copy, Default)]
+struct Creep {
+    /// 最近一次回報的進度
+    reported: f32,
+    /// 最近一次回報之後經過的秒數
+    idle: f32,
+}
+
+/// 文字連結的畫法。
+struct LinkStyle<'a> {
+    font: &'a IDWriteTextFormat,
+    baseline: f32,
+    hot: bool,
+    down: bool,
+    focused: bool,
+}
 /// 盾牌的大小，以及它和目的地名稱的間距。
 const SHIELD_SIZE: f32 = 16.0;
 const SHIELD_GAP: f32 = 6.0;
@@ -238,6 +263,8 @@ struct Measured {
     name_w: [f32; 2],
     /// 進度文字和取消中的文字較寬的那一個，進度條的左緣由它決定
     progress_w: f32,
+    /// 安裝中「取消」文字框的寬度
+    cancel_w: f32,
 }
 
 /// 名稱放不下時保留哪一部分。
@@ -276,6 +303,8 @@ pub enum Hit {
     Desktop,
     /// 拖曳頁的「變更…」
     ChangeLocation,
+    /// 安裝中的「取消」
+    Cancel,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -624,6 +653,8 @@ enum Stop {
     Scope,
     /// 解除安裝畫面的 App 圖示
     AppIcon,
+    /// 安裝中的「取消」
+    Cancel,
 }
 
 pub enum Page {
@@ -775,6 +806,8 @@ pub struct App {
     working: bool,
     /// 已經要求取消（只會要求一次）
     cancelling: bool,
+    /// 安裝中最近一次回報的進度。還沒有回報時是 `None`。
+    creep: Option<Creep>,
     /// 進度文字（不含取消中）。`App::new` 算一次，繪製時只讀取，避免每一幀重新量測。
     /// 它只取決於程式名稱、安裝種類、模式和語言，這些在畫面執行期間不會改變。
     progress: String,
@@ -843,6 +876,7 @@ impl App {
             quit: false,
             working: false,
             cancelling: false,
+            creep: None,
             progress: String::new(),
             waiting: false,
             denied: false,
@@ -1211,19 +1245,51 @@ impl App {
         a: f32,
     ) {
         let hot = self.location_ready() && matches!(self.hover, Hit::ChangeLocation | Hit::Target);
-        let down = hot && self.pressed == Some(self.hover);
-        let color = if down {
+        let style = LinkStyle {
+            font: f,
+            baseline,
+            hot,
+            down: hot && self.pressed == Some(self.hover),
+            focused: self.focus == Some(Stop::Change) && self.location_ready(),
+        };
+        self.draw_link(g, t, self.tr(texts::CHANGE), r, style, a);
+    }
+
+    /// 畫安裝中的「取消」。`r` 是文字框。
+    fn draw_cancel(
+        &self,
+        g: &Gfx,
+        t: &Theme,
+        r: D2D_RECT_F,
+        f: &IDWriteTextFormat,
+        baseline: f32,
+        a: f32,
+    ) {
+        let hot = self.cancel_ready() && self.hover == Hit::Cancel;
+        let style = LinkStyle {
+            font: f,
+            baseline,
+            hot,
+            down: hot && self.pressed == Some(Hit::Cancel),
+            focused: self.cancel_ready() && self.focus == Some(Stop::Cancel),
+        };
+        self.draw_link(g, t, self.tr(texts::CANCEL), r, style, a);
+    }
+
+    /// 畫文字連結：滑過時有底線，按下時顏色較深，鍵盤焦點有外框。
+    fn draw_link(&self, g: &Gfx, t: &Theme, label: &str, r: D2D_RECT_F, style: LinkStyle, a: f32) {
+        let color = if style.down {
             mix(t.accent_text, rgba(0x000000, 1.0), 0.18)
         } else {
             t.accent_text
         };
-        self.text(g, self.tr(texts::CHANGE), f, r, color, a);
-        if hot {
-            let y = r.top + baseline + 2.0;
+        self.text(g, label, style.font, r, color, a);
+        if style.hot {
+            let y = r.top + style.baseline + 2.0;
             let (from, to) = (r.left + 1.0, r.right - 1.0);
             self.lines(g, &[[(from, y), (to, y)]], g.color(color, a), 1.0);
         }
-        if self.focus == Some(Stop::Change) && self.location_ready() {
+        if style.focused {
             let ring = D2D1_ROUNDED_RECT {
                 rect: rect(r.left - 3.0, r.top - 1.0, r.right + 3.0, r.bottom + 1.0),
                 radiusX: 6.0,
@@ -1233,6 +1299,57 @@ impl App {
             unsafe {
                 g.rt.DrawRoundedRectangle(&ring, g.color(t.accent, a * 0.6), 2.0, None);
             }
+        }
+    }
+
+    /// 安裝中的「取消」現在能不能按。
+    fn cancel_ready(&self) -> bool {
+        self.mode == Mode::Install
+            && self.working
+            && !self.waiting
+            && !self.cancelling
+            && self.prev.is_none()
+            && matches!(&self.page, Page::Drag(d)
+                if d.phase == Phase::Working && d.done.is_none() && d.bar_vis.x > 0.3)
+    }
+
+    /// 「取消」要不要畫出來。
+    fn cancel_shown(&self, d: &Drag) -> bool {
+        self.mode == Mode::Install && !self.waiting && !self.cancelling && d.done.is_none()
+    }
+
+    /// 「取消」文字框的寬度。
+    fn cancel_width(&self, f: &IDWriteTextFormat) -> f32 {
+        measure(&self.dw, self.tr(texts::CANCEL), f, 1000.0)
+            .0
+            .ceil()
+            + 2.0
+    }
+
+    /// 「取消」的文字框。
+    fn cancel_rect(&self) -> D2D_RECT_F {
+        if self.backdrop.is_some() {
+            let layout = self.drag_bar();
+            let right = self.layout.w - bar::PAD;
+            let w = self.measured.as_ref().map_or(0.0, |m| m.cancel_w);
+            let cy = layout.top + layout.height / 2.0;
+            return bar::line_rect(right - w, right, cy, 11.0);
+        }
+        let w = self.cancel_width(&self.fonts.sub);
+        let left = (self.layout.w / 2.0 - w / 2.0).round();
+        let top = self.progress_y() + 40.0;
+        rect(left, top, left + w, top + 16.0)
+    }
+
+    /// 有背景圖時，安裝畫面進度條的右端。「取消」消失之後右端不移動。
+    fn install_bar_end(&self, cancel_w: f32) -> f32 {
+        self.layout.w - bar::PAD - cancel_w - PROGRESS_GAP
+    }
+
+    /// 焦點在「取消」時清除焦點。「取消」不能再使用時呼叫。
+    fn drop_cancel_focus(&mut self) {
+        if self.focus == Some(Stop::Cancel) {
+            self.focus = None;
         }
     }
 
@@ -2284,6 +2401,21 @@ impl App {
         self.settle_bar();
     }
 
+    /// 截圖用：安裝中，滑鼠移到「取消」上。
+    pub fn shot_cancel_hover(&mut self) {
+        self.shot_working();
+        self.working = true;
+        self.hover = Hit::Cancel;
+    }
+
+    /// 截圖用：按下「取消」之後，正在還原。
+    pub fn shot_cancelling(&mut self) {
+        self.shot_working();
+        self.working = true;
+        self.cancelling = true;
+        self.settle_bar();
+    }
+
     /// 截圖用：解除安裝倒數中、進度條約 15%、看得到「復原」。
     pub fn shot_grace(&mut self) {
         let mut d = Drag::new(self.mode);
@@ -2593,6 +2725,8 @@ impl App {
     /// 送出「開始」。範圍是整台電腦時，同時進入等待權限確認的狀態。
     fn push_start(&mut self) {
         self.waiting = self.is_machine();
+        self.creep = None;
+        self.drop_cancel_focus();
         self.actions.push(Action::Start);
     }
 
@@ -2610,6 +2744,12 @@ impl App {
 
     pub fn work_progress(&mut self, p: f32) {
         self.waiting = false;
+        if self.mode == Mode::Install {
+            self.creep = Some(Creep {
+                reported: p,
+                idle: 0.0,
+            });
+        }
         // 有倒數的解除安裝：前 25% 是倒數用掉的，真正的進度接在後面
         let p = if self.has_grace() {
             GRACE_BAR + p.clamp(0.0, 1.0) * (1.0 - GRACE_BAR)
@@ -2618,6 +2758,37 @@ impl App {
         };
         if let Page::Drag(d) = &mut self.page {
             d.bar.target = p.max(d.bar.target);
+        }
+    }
+
+    /// 進度條現在要不要緩慢前進。只用在安裝畫面，系統要求減少動態時也要前進。
+    pub fn creeping(&self) -> bool {
+        self.mode == Mode::Install
+            && self.working
+            && !self.waiting
+            && !self.cancelling
+            && matches!(&self.page, Page::Drag(d)
+                if d.phase == Phase::Working && d.done.is_none())
+    }
+
+    /// 過了 `elapsed` 秒沒有新的回報時，讓進度條往上限靠近。
+    pub fn creep(&mut self, elapsed: f32) {
+        if !self.creeping() {
+            return;
+        }
+        // 電腦從睡眠恢復時不可以一次前進太多
+        let elapsed = elapsed.min(1.0);
+        let c = self.creep.get_or_insert_default();
+        c.idle += elapsed;
+        if c.idle < CREEP_DELAY {
+            return;
+        }
+        let cap = c.reported + (CREEP_END - c.reported).max(0.0) * CREEP_SHARE;
+        if let Page::Drag(d) = &mut self.page
+            && d.bar.target < cap
+        {
+            d.bar.target = cap - (cap - d.bar.target) * (-elapsed / CREEP_TAU).exp();
+            self.last_tick = Instant::now();
         }
     }
 
@@ -2649,6 +2820,7 @@ impl App {
         }
         self.working = false;
         self.waiting = false;
+        self.drop_cancel_focus();
         if o == Outcome::ElevationDenied {
             // 按了「否」：不走交給拖曳頁的動畫，立刻回到圖示在原位的拖曳頁並顯示說明。
             self.cancelling = false;
@@ -2676,6 +2848,7 @@ impl App {
             self.quit = true;
         } else if self.mode == Mode::Install && !self.cancelling {
             self.cancelling = true;
+            self.drop_cancel_focus();
             self.actions.push(Action::Cancel);
         }
     }
@@ -2992,6 +3165,13 @@ impl App {
                 if self.undo_ready() && inside(&self.undo_rect(), x, y) {
                     return Hit::Button(0);
                 }
+                if self.cancel_ready() && in_bar {
+                    let r = self.cancel_rect();
+                    let area = rect(r.left - 6.0, r.top - 6.0, r.right + 6.0, r.bottom + 6.0);
+                    if inside(&area, x, y) {
+                        return Hit::Cancel;
+                    }
+                }
                 if self.scope_ready() && in_bar && inside(&self.scope_rect(), x, y) {
                     return Hit::Scope;
                 }
@@ -3178,7 +3358,8 @@ impl App {
 
     fn activate(&mut self, h: Hit) {
         match h {
-            Hit::Close => self.request_close(),
+            // 取消會還原，而且可以重新安裝，所以不另外詢問
+            Hit::Close | Hit::Cancel => self.request_close(),
             Hit::Scope => self.toggle_scope(),
             Hit::Desktop => self.toggle_desktop(),
             Hit::ChangeLocation | Hit::Target => self.pick_location(),
@@ -3344,10 +3525,12 @@ impl App {
                     self.start_absorb((0.0, 0.0));
                 }
             }
-            // 倒數中：只有用 Tab 移到「復原」才會被按下去
+            // 倒數中和安裝中：只有用 Tab 移到「復原」或「取消」才會被按下去
             Page::Drag(_) => {
                 if self.focus == Some(Stop::Undo) {
                     self.undo_grace();
+                } else if self.focus == Some(Stop::Cancel) && self.cancel_ready() {
+                    self.activate(Hit::Cancel);
                 }
             }
             Page::Info(i) => {
@@ -3373,6 +3556,12 @@ impl App {
             Some(Stop::Undo) => self.undo_grace(),
             Some(Stop::Change) => self.pick_location(),
             Some(Stop::Scope) => self.toggle_scope(),
+            Some(Stop::Cancel) => {
+                // 不能使用時不可以呼叫，否則沒有工作時會關閉視窗
+                if self.cancel_ready() {
+                    self.activate(Hit::Cancel);
+                }
+            }
             Some(Stop::AppIcon) => {
                 if matches!(&self.page, Page::Drag(d) if d.phase == Phase::Idle) {
                     self.start_absorb((0.0, 0.0));
@@ -3389,6 +3578,7 @@ impl App {
         }
         match &self.page {
             Page::Drag(_) if self.undo_ready() => vec![Stop::Undo],
+            Page::Drag(_) if self.cancel_ready() => vec![Stop::Cancel],
             // 圖示要停在原位而且還沒有開始，才可以停留
             Page::Drag(d) if self.mode == Mode::Uninstall => {
                 let ready = d.phase == Phase::Idle && !self.working && !self.waiting;
@@ -3957,6 +4147,9 @@ impl App {
                     g.rt.FillRoundedRectangle(&rr(fill.max(4.0)), g.color(t.progress, bv));
                 }
             }
+            if self.cancel_shown(d) {
+                self.draw_cancel(g, t, self.cancel_rect(), &self.fonts.sub, 12.2, bv);
+            }
         }
 
         // 範圍的勾選框和被拒絕的說明。解除安裝畫面只有說明。
@@ -4507,7 +4700,9 @@ impl App {
         let avail = self.layout.w - bar::PAD * 2.0;
         let max = (avail * 0.6).floor();
         if self.mode != Mode::Uninstall {
-            return max;
+            // 安裝中同一列還有進度條和「取消」，進度條至少要有 [`UNDO_BAR_MIN_W`]
+            let cancel = self.cancel_width(&self.fonts.bar_path);
+            return max.min(avail - cancel - UNDO_BAR_MIN_W - PROGRESS_GAP * 2.0);
         }
         // 解除安裝可以復原時，同一列還有進度條和「復原」，進度條至少要有 [`UNDO_BAR_MIN_W`]
         let button = self.button_width(self.tr(texts::UNDO));
@@ -4615,6 +4810,7 @@ impl App {
             denied_w: width(self.tr(texts::DENIED), &self.fonts.bar),
             name_w,
             progress_w,
+            cancel_w: self.cancel_width(&self.fonts.bar_path),
         }
     }
 
@@ -5209,7 +5405,7 @@ impl App {
             let to = if self.mode == Mode::Uninstall {
                 self.uninstall_bar_end(d.undo.x)
             } else {
-                w - bar::PAD
+                self.install_bar_end(m.cancel_w)
             };
             let from = right + PROGRESS_GAP;
             let fill = (to - from) * d.bar.x.clamp(0.0, 1.0);
@@ -5224,6 +5420,10 @@ impl App {
                 if fill > 0.5 {
                     g.rt.FillRoundedRectangle(&rr(fill.max(4.0)), g.color(t.progress, content));
                 }
+            }
+            if self.cancel_shown(d) {
+                let r = self.cancel_rect();
+                self.draw_cancel(g, t, r, &self.fonts.bar_path, 11.2, content);
             }
             // 倒數期間的「復原」（倒數完淡出）
             let ua = self.undo_alpha(d) * a;
@@ -6225,6 +6425,154 @@ mod grace_tests {
         a.mouse_down(HOME.0, HOME.1);
         a.mouse_move(TARGET.0, TARGET.1);
         a.mouse_up(TARGET.0, TARGET.1, false);
+    }
+
+    /// 安裝畫面放進資料夾，走到進度條出現。
+    fn installing() -> App {
+        let mut a = app(Mode::Install, false);
+        drop_in(&mut a);
+        run(&mut a, 1.5);
+        a.actions.clear();
+        assert!(a.cancel_ready(), "「取消」應該已經出現");
+        a
+    }
+
+    fn cancel_center(a: &App) -> (f32, f32) {
+        let r = a.cancel_rect();
+        ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0)
+    }
+
+    fn click_cancel(a: &mut App) {
+        let (x, y) = cancel_center(a);
+        a.mouse_down(x, y);
+        a.mouse_up(x, y, false);
+    }
+
+    /// 每 0.1 秒呼叫一次 `creep`，共 `secs` 秒。
+    fn creep_for(a: &mut App, secs: u32) {
+        for _ in 0..secs * 10 {
+            a.creep(0.1);
+        }
+    }
+
+    #[test]
+    fn 安裝中按取消會要求還原() {
+        let mut a = installing();
+        let (x, y) = cancel_center(&a);
+        assert_eq!(a.hit(x, y), Hit::Cancel);
+        click_cancel(&mut a);
+        assert_eq!(a.actions, vec![Action::Cancel]);
+        assert!(!a.quit);
+    }
+
+    #[test]
+    fn 取消只會要求一次() {
+        let mut a = installing();
+        click_cancel(&mut a);
+        assert!(!a.cancel_ready());
+        click_cancel(&mut a);
+        assert_eq!(a.actions, vec![Action::Cancel]);
+        assert!(!a.quit);
+    }
+
+    #[test]
+    fn 等待權限時沒有取消() {
+        let mut a = installing();
+        a.tab(false);
+        assert_eq!(a.focus, Some(Stop::Cancel));
+        a.waiting = true;
+        let (x, y) = cancel_center(&a);
+        assert_ne!(a.hit(x, y), Hit::Cancel);
+        assert!(a.focus_stops().is_empty());
+        a.elevation_ready();
+        assert_eq!(a.hit(x, y), Hit::Cancel);
+        assert_eq!(a.focus_stops(), [Stop::Cancel]);
+    }
+
+    #[test]
+    fn 解除安裝沒有取消() {
+        let mut a = app(Mode::Uninstall, false);
+        drop_in(&mut a);
+        run(&mut a, 1.5);
+        assert!(a.undo_ready(), "倒數中");
+        assert!(!a.cancel_ready());
+        run(&mut a, 4.0);
+        assert!(a.working, "真正開始之後");
+        assert!(!a.cancel_ready());
+        assert!(!a.creeping());
+    }
+
+    #[test]
+    fn 安裝中按_enter_要先移到取消才有作用() {
+        for key in [App::enter as fn(&mut App), App::space] {
+            let mut a = installing();
+            key(&mut a);
+            assert!(a.actions.is_empty() && !a.quit);
+            a.tab(false);
+            assert_eq!(a.focus, Some(Stop::Cancel));
+            key(&mut a);
+            assert_eq!(a.actions, vec![Action::Cancel]);
+            assert_eq!(a.focus, None);
+            assert!(!a.quit);
+        }
+    }
+
+    #[test]
+    fn 收到結果之後沒有取消() {
+        let mut a = installing();
+        a.tab(false);
+        a.work_done(Outcome::Cancelled);
+        assert!(!a.cancel_ready());
+        assert_eq!(a.focus, None);
+        assert!(!a.creeping());
+    }
+
+    #[test]
+    fn 進度條等待時緩慢前進() {
+        let mut a = installing();
+        a.work_progress(0.4);
+        for _ in 0..4 {
+            a.creep(0.1);
+        }
+        assert_eq!(drag(&a).bar.target, 0.4);
+        creep_for(&mut a, 10);
+        assert!(drag(&a).bar.target > 0.4);
+        creep_for(&mut a, 600);
+        assert!(drag(&a).bar.target <= 0.4 + 0.59 * 0.3);
+    }
+
+    #[test]
+    fn 進度條不會超過百分之九十九也不會後退() {
+        let mut a = installing();
+        a.work_progress(0.98);
+        creep_for(&mut a, 600);
+        assert!(drag(&a).bar.target < 0.99);
+
+        let mut a = installing();
+        a.work_progress(0.4);
+        creep_for(&mut a, 20);
+        let before = drag(&a).bar.target;
+        assert!(before > 0.41);
+        a.work_progress(0.41);
+        assert_eq!(drag(&a).bar.target, before);
+    }
+
+    #[test]
+    fn 取消之後進度條停住() {
+        let mut a = installing();
+        a.work_progress(0.4);
+        click_cancel(&mut a);
+        assert!(!a.creeping());
+        creep_for(&mut a, 20);
+        assert_eq!(drag(&a).bar.target, 0.4);
+    }
+
+    #[test]
+    fn 等待期間畫面可以休眠() {
+        let mut a = installing();
+        run(&mut a, 3.0);
+        assert!(!a.animating());
+        assert!(a.creeping());
     }
 
     /// 以 60 fps 往前走 `secs` 秒（不真的睡）。
@@ -11308,6 +11656,49 @@ mod background_tests {
                         let mut d = Drag::new(Mode::Install);
                         d.bar_vis.x = 1.0;
                         assert_eq!(App::warning_factor(&d), 0.0, "{progress}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 取消和其他內容不重疊() {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for backdrop in [None, Some(1.0)] {
+                    for upgrade in [false, true] {
+                        let context = format!("{lang:?} {aspect:?} {backdrop:?} {upgrade}");
+                        let mut s = fresh(lang, aspect, false);
+                        if upgrade {
+                            s.kind = InstallKind::Upgrade {
+                                from: "0.1.0".into(),
+                            };
+                        }
+                        let mut a = make(s, backdrop);
+                        a.shot_working();
+                        let l = a.layout;
+                        let cancel = a.cancel_rect();
+                        assert_within(&cancel, &rect(0.0, 0.0, l.w, l.h), &context);
+                        let (text, bar) = if let Some(m) = &a.measured {
+                            let bar = a.drag_bar();
+                            let cy = bar.top + bar.height / 2.0;
+                            let right = bar::PAD + m.progress_w;
+                            let (from, to) = (right + PROGRESS_GAP, a.install_bar_end(m.cancel_w));
+                            assert!(to - from >= UNDO_BAR_MIN_W, "{context}：{from} {to}");
+                            (
+                                bar::line_rect(bar::PAD, right + 1.0, cy, 13.0),
+                                rect(from, cy - 2.0, to, cy + 2.0),
+                            )
+                        } else {
+                            let y = a.progress_y();
+                            (
+                                rect(l.w / 2.0 - 160.0, y, l.w / 2.0 + 160.0, y + 16.0),
+                                rect(l.w / 2.0 - 160.0, y + 22.0, l.w / 2.0 + 160.0, y + 26.0),
+                            )
+                        };
+                        assert!(!overlap(&cancel, &text), "{context}");
+                        assert!(!overlap(&cancel, &bar), "{context}");
                     }
                 }
             }

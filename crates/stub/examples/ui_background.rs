@@ -511,6 +511,7 @@ fn shots(
                 forced: false,
             };
             scenes.push(("24-end-failed", &upgrade, Scene::Result(left.clone())));
+            scenes.push(("26-cancel-hover", &install, Scene::CancelHover));
             let (w, h) = aspect.size();
             for (name, screen, scene) in &scenes {
                 let path = out.join(format!("{stem}_{w}x{h}_{name}.png"));

@@ -26,6 +26,10 @@ pub enum Scene {
     Dragging,
     /// 做事中、進度 40%
     Working,
+    /// 安裝中，滑鼠移到「取消」上
+    CancelHover,
+    /// 按下「取消」之後，正在還原
+    Cancelling,
     /// 解除安裝倒數中：進度條約 15%、有「復原」按鈕
     Grace,
     /// 圖示已經放進資料夾，正在等待系統管理員權限
@@ -184,6 +188,8 @@ impl Shooter {
             Scene::Initial => {}
             Scene::Dragging => app.shot_dragging(),
             Scene::Working => app.shot_working(),
+            Scene::CancelHover => app.shot_cancel_hover(),
+            Scene::Cancelling => app.shot_cancelling(),
             Scene::Grace => app.shot_grace(),
             Scene::Waiting => app.shot_waiting(),
             Scene::Denied => app.shot_denied(),

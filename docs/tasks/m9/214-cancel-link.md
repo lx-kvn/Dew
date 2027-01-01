@@ -1,8 +1,8 @@
 # 214：安裝中的「取消」和緩慢前進的進度條
 
-- 狀態：待做
+- 狀態：完成（commit 標題「安裝期間可以按「取消」，等待時進度條緩慢前進」）。緩慢前進的觀感還沒有由使用者確認
 - 危險區：否
-- 建議模型：DeepSeek，沒有回應時改用 Sonnet
+- 建議模型：DeepSeek，沒有回應時改用 Sonnet。實際由 Sonnet 完成
 - 審查：Opus，畫面由使用者確認
 - 依賴：213，因為修改相同的檔案
 - 相關：[Issue 15](https://github.com/lx-kvn/Dew/issues/15)、`docs/hig-gaps.md` 的 B1、`docs/roadmap.md` 的「畫面和操作」、`ui-design` skill

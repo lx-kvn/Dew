@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -39,6 +40,9 @@ const WM_FOREGROUND: u32 = WM_APP + 4;
 const WM_DESKTOP: u32 = WM_APP + 5;
 /// 暫時置頂的保險計時器：寫檔程式一直沒有回報時也要取消置頂
 const TOPMOST_TIMER: usize = 1;
+/// 安裝中讓進度條緩慢前進的計時器。
+const CREEP_TIMER: usize = 2;
+const CREEP_TIMER_MS: u32 = 100;
 /// 移到資源回收筒做完了
 const WM_RECYCLED: u32 = WM_APP + 6;
 
@@ -211,6 +215,8 @@ thread_local! {
     static RES: RefCell<Option<Res>> = const { RefCell::new(None) };
     /// 視窗現在是不是暫時設成最上層
     static TOPMOST: Cell<bool> = const { Cell::new(false) };
+    /// [`CREEP_TIMER`] 上次處理的時間。`None` 代表計時器沒有啟動。
+    static CREEP_LAST: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// 取消暫時置頂。沒有置頂時什麼都不做。
@@ -230,6 +236,31 @@ fn release_topmost(hwnd: HWND) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
         let _ = KillTimer(Some(hwnd), TOPMOST_TIMER);
+    }
+}
+
+/// 依照畫面的狀態啟動或停止 [`CREEP_TIMER`]。狀態沒有改變時不呼叫 `SetTimer`，
+/// 否則計時會一直重新開始。
+fn sync_creep_timer(hwnd: HWND) {
+    let creeping = with_app(|a| a.creeping()).unwrap_or(false);
+    if creeping == CREEP_LAST.with(Cell::get).is_some() {
+        return;
+    }
+    if creeping {
+        // SAFETY: 本視窗的計時器
+        unsafe { SetTimer(Some(hwnd), CREEP_TIMER, CREEP_TIMER_MS, None) };
+        CREEP_LAST.with(|c| c.set(Some(Instant::now())));
+    } else {
+        stop_creep_timer(hwnd);
+    }
+}
+
+fn stop_creep_timer(hwnd: HWND) {
+    if CREEP_LAST.with(Cell::take).is_some() {
+        // SAFETY: 本視窗的計時器
+        unsafe {
+            let _ = KillTimer(Some(hwnd), CREEP_TIMER);
+        }
     }
 }
 
@@ -638,6 +669,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             invalidate(hwnd);
             LRESULT(0)
         }
+        WM_TIMER if wp.0 == CREEP_TIMER => {
+            if let Some(last) = CREEP_LAST.with(Cell::get) {
+                let now = Instant::now();
+                CREEP_LAST.with(|c| c.set(Some(now)));
+                with_app(|a| a.creep((now - last).as_secs_f32()));
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wp.0 == TOPMOST_TIMER => {
             release_topmost(hwnd);
             LRESULT(0)
@@ -727,6 +767,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_DESTROY => {
+            stop_creep_timer(hwnd);
             // SAFETY: 結束訊息迴圈
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
@@ -1014,6 +1055,8 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
             }
             if quit {
                 let _ = DestroyWindow(hwnd);
+            } else {
+                sync_creep_timer(hwnd);
             }
         }
     }
