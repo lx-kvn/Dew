@@ -1,8 +1,8 @@
 # 217：失敗的訊息可以完整閱讀和複製
 
-- 狀態：待做
+- 狀態：完成（commit 標題「失敗的訊息可以完整閱讀和複製」）。畫面還沒有由使用者確認
 - 危險區：否
-- 建議模型：DeepSeek，沒有回應時改用 Sonnet
+- 建議模型：DeepSeek，沒有回應時改用 Sonnet。實際由 Sonnet 完成
 - 審查：Opus，畫面由使用者確認
 - 依賴：213 和 216
 - 相關：[Issue 15](https://github.com/lx-kvn/Dew/issues/15)、`docs/hig-gaps.md` 的 B11、B12、`ui-design` skill

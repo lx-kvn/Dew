@@ -186,6 +186,8 @@ pub enum Hit {
     Discard,
     /// 製作中頁的「取消」
     BuildCancel,
+    /// 失敗頁的「複製」
+    CopyError,
     /// 「安裝畫面」的「背景圖」
     StageBackground,
     /// 「安裝畫面」的「深色模式的背景圖」
@@ -651,39 +653,75 @@ pub fn done_layout(note_lines: usize, lang: Lang) -> DoneLayout {
     }
 }
 
-/// 失敗頁：警告圖示 48 → 16 → 標題 → 8 → 訊息（寬 400，最多三行）→ 24 → 返回。
+/// 失敗頁：警告圖示 48 → 16 → 標題 → 8 → 訊息 → 24 → 「複製」「返回」。
+/// 訊息三行以內時直接排在頁面上（寬 400），超過時放進文字框。
 pub struct FailLayout {
     pub icon: D2D_RECT_F,
     pub title: D2D_RECT_F,
+    /// 訊息文字的範圍。有文字框時是文字框扣掉內距，超出的部分要裁掉。
     pub msg: D2D_RECT_F,
+    /// 文字框的外框。訊息三行以內時沒有。
+    pub frame: Option<D2D_RECT_F>,
+    pub copy: D2D_RECT_F,
     pub back: D2D_RECT_F,
 }
 
-/// 失敗訊息最多三行。
+/// 直接排在頁面上的失敗訊息最多幾行。超過時使用文字框。
 pub const MSG_LINES: usize = 3;
 pub const MSG_W: f32 = 400.0;
+/// 文字框最多顯示幾行，超過時捲動。
+pub const MSG_BOX_LINES: usize = 6;
+/// 文字框的寬度和內距。寬度扣掉左右內距等於 [`MSG_W`]。
+const MSG_BOX_W: f32 = 428.0;
+const MSG_PAD_X: f32 = 14.0;
+const MSG_PAD_Y: f32 = 10.0;
 
-/// 失敗訊息要排幾行（估的）。
-fn msg_lines(msg: Option<&str>) -> usize {
-    msg.map_or(1, |m| est_lines(m, MSG_W, MSG_LINES))
+/// 失敗訊息的捲動方式，對應鍵盤的按鍵。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FailScroll {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
 }
 
 /// 訊息排 `lines` 行的失敗頁版面。
 pub fn fail_layout(lines: usize, lang: Lang) -> FailLayout {
-    let msg_h = lines as f32 * LINE_H;
+    let boxed = lines > MSG_LINES;
+    let text_h = lines.min(MSG_BOX_LINES) as f32 * LINE_H;
+    let msg_h = if boxed {
+        text_h + 2.0 * MSG_PAD_Y
+    } else {
+        text_h
+    };
     let total = 48.0 + 16.0 + 26.0 + 8.0 + msg_h + 24.0 + BTN_H;
     let mut y = block_top(total);
     let icon = centered(48.0, y, 48.0);
     y += 48.0 + 16.0;
     let title = centered(W - 64.0, y, 26.0);
     y += 26.0 + 8.0;
-    let msg = centered(MSG_W, y, msg_h);
+    let (msg, frame) = if boxed {
+        let f = centered(MSG_BOX_W, y, msg_h);
+        let inner = rect(
+            f.left + MSG_PAD_X,
+            f.top + MSG_PAD_Y,
+            f.right - MSG_PAD_X,
+            f.bottom - MSG_PAD_Y,
+        );
+        (inner, Some(f))
+    } else {
+        (centered(MSG_W, y, msg_h), None)
+    };
     y += msg_h + 24.0;
-    let back = centered(button_width(&[LABEL_BACK.get(lang)]), y, BTN_H);
+    let (copy, back) = button_pair(y, [texts::COPY.get(lang), LABEL_BACK.get(lang)]);
     FailLayout {
         icon,
         title,
         msg,
+        frame,
+        copy,
         back,
     }
 }
@@ -741,7 +779,10 @@ fn layout_with(
             let d = done_layout(note_lines, lang);
             vec![(Hit::Again, d.again), (Hit::Reveal, d.reveal)]
         }
-        Page::Failed => vec![(Hit::Back, fail_layout(fail_lines, lang).back)],
+        Page::Failed => {
+            let f = fail_layout(fail_lines, lang);
+            vec![(Hit::CopyError, f.copy), (Hit::Back, f.back)]
+        }
     }
 }
 
@@ -958,6 +999,10 @@ pub struct App {
     finishing: Option<Built>,
     /// 已經要求取消，正在等背景停下來
     cancelling: bool,
+    /// 失敗訊息排幾行（DirectWrite 量出）
+    fail_lines: usize,
+    /// 失敗訊息的文字框捲動了多少
+    fail_scroll: f32,
     built: Option<Built>,
     /// 完成頁動畫播了幾秒；沒有值就是沒在播（已經播完或不在完成頁）
     done_t: Option<f32>,
@@ -1088,6 +1133,8 @@ impl App {
             hint_until: None,
             finishing: None,
             cancelling: false,
+            fail_lines: 1,
+            fail_scroll: 0.0,
             built: None,
             done_t: None,
             fail: None,
@@ -1382,6 +1429,10 @@ impl App {
 
     /// 滑鼠滾輪。`notch` 是滾一格的距離，不超過一頁。回傳有沒有處理。
     pub fn wheel(&mut self, delta: f32, notch: f32) -> bool {
+        if self.page == Page::Failed {
+            let notch = notch.min((MSG_BOX_LINES - 1) as f32 * LINE_H);
+            return self.fail_scroll_to(self.fail_scroll - delta / 120.0 * notch);
+        }
         if self.discard_shown()
             || self.max_scroll() <= 0.0
             || self.pressed.is_some()
@@ -1496,7 +1547,63 @@ impl App {
     /// 完成頁提醒、失敗頁訊息各排幾行（版面和畫畫都用這個）。
     fn text_lines(&self) -> (usize, usize) {
         let note = self.built.as_ref().and_then(|b| b.note.as_deref());
-        (note_lines(note), msg_lines(self.fail.as_deref()))
+        (note_lines(note), self.fail_lines)
+    }
+
+    // ---------- 失敗頁的訊息 ----------
+
+    /// 量出失敗訊息實際排幾行。收到失敗的結果和換語言之後各呼叫一次。
+    pub fn measure_fail(&mut self, fonts: &Fonts) {
+        if let Some(m) = &self.fail {
+            self.fail_lines = fonts.line_count(m, &fonts.msg_box, MSG_W);
+            self.fail_scroll = self.fail_scroll.min(self.fail_max_scroll());
+        }
+    }
+
+    /// 失敗訊息可以捲動的距離。不需要捲動時是 0。
+    fn fail_max_scroll(&self) -> f32 {
+        if self.page != Page::Failed {
+            return 0.0;
+        }
+        self.fail_lines.saturating_sub(MSG_BOX_LINES) as f32 * LINE_H
+    }
+
+    /// 把訊息捲到 `at`，限制在範圍內。不需要捲動或警示開著時不做任何事，傳回假。
+    fn fail_scroll_to(&mut self, at: f32) -> bool {
+        let max = self.fail_max_scroll();
+        if max <= 0.0 || self.discard_shown() {
+            return false;
+        }
+        self.fail_scroll = at.clamp(0.0, max);
+        true
+    }
+
+    /// 失敗頁的方向鍵、Page Up、Page Down、Home、End。傳回有沒有處理。
+    pub fn scroll_fail(&mut self, how: FailScroll) -> bool {
+        // 換頁時保留一行，讀的人才接得上
+        let page = (MSG_BOX_LINES - 1) as f32 * LINE_H;
+        let at = self.fail_scroll;
+        self.fail_scroll_to(match how {
+            FailScroll::Up => at - LINE_H,
+            FailScroll::Down => at + LINE_H,
+            FailScroll::PageUp => at - page,
+            FailScroll::PageDown => at + page,
+            FailScroll::Top => 0.0,
+            FailScroll::Bottom => f32::MAX,
+        })
+    }
+
+    /// 「複製」放進剪貼簿的內容：標題和完整的訊息。不在失敗頁時是 `None`。
+    pub fn copy_text(&self) -> Option<String> {
+        if self.page != Page::Failed {
+            return None;
+        }
+        let msg = self.fail.as_deref()?.replace("\r\n", "\n");
+        Some(format!(
+            "{}\r\n{}",
+            texts::FAIL_TITLE.get(self.lang),
+            msg.replace('\n', "\r\n")
+        ))
     }
 
     /// Tab 會依序走過的東西（Shift+Tab 反過來）。灰掉的不走。
@@ -1573,7 +1680,7 @@ impl App {
                 v
             }
             Page::Done => btns(&[Hit::Again, Hit::Reveal]),
-            Page::Failed => btns(&[Hit::Back]),
+            Page::Failed => btns(&[Hit::CopyError, Hit::Back]),
             Page::Working => btns(&[Hit::BuildCancel]),
             Page::Loading => Vec::new(),
         }
@@ -2245,6 +2352,7 @@ impl App {
         self.leaving = None;
         // 動畫還在播就換頁：直接停
         self.done_t = None;
+        self.fail_scroll = 0.0;
     }
 
     /// 開始背景掃描，畫面換成「正在讀取…」。
@@ -2860,6 +2968,8 @@ impl App {
             }
             Err(MakeError::Failed(msg)) => {
                 self.fail = Some(msg);
+                // 實際的行數由 `measure_fail` 量出
+                self.fail_lines = 1;
                 self.page = Page::Failed;
                 self.leave_page();
             }
@@ -3258,10 +3368,46 @@ impl App {
                         l.title,
                         t.text,
                     );
-                    if let Some(m) = &self.fail {
-                        let shown = fonts.fit(m, &fonts.msg, MSG_W, MSG_LINES);
-                        draw_text(&shown, &fonts.msg, l.msg, t.text);
+                    match (&self.fail, l.frame) {
+                        (Some(m), None) => draw_text(m, &fonts.msg, l.msg, t.text),
+                        (Some(m), Some(frame)) => {
+                            let lines = self.fail_lines;
+                            let max = self.fail_max_scroll();
+                            // 對齊實體像素，字才不會糊掉
+                            let at = (self.fail_scroll * self.dpi / 96.0).round() * 96.0 / self.dpi;
+                            let all = rect(
+                                l.msg.left,
+                                l.msg.top - at,
+                                l.msg.right,
+                                l.msg.top - at + lines as f32 * LINE_H,
+                            );
+                            rt.FillRoundedRectangle(&rounded(frame, 8.0), color(t.box_bg));
+                            rt.DrawRoundedRectangle(
+                                &rounded(frame, 8.0),
+                                color(t.box_border),
+                                1.0,
+                                None,
+                            );
+                            rt.PushAxisAlignedClip(&l.msg, D2D1_ANTIALIAS_MODE_ALIASED);
+                            draw_text(m, &fonts.msg_box, all, t.text);
+                            rt.PopAxisAlignedClip();
+                            // 捲軸只顯示位置，樣式和填資料頁相同
+                            if max > 0.0 {
+                                let area = l.msg.bottom - l.msg.top;
+                                let track = frame.bottom - frame.top - 8.0;
+                                let len = track * area / (area + max);
+                                let top = frame.top + 4.0 + (track - len) * (at / max).min(1.0);
+                                let bar =
+                                    rect(frame.right - 7.0, top, frame.right - 4.0, top + len);
+                                rt.FillRoundedRectangle(
+                                    &rounded(bar, 1.5),
+                                    color(alpha(t.sub, 0.5)),
+                                );
+                            }
+                        }
+                        (None, _) => {}
                     }
+                    button(Hit::CopyError, texts::COPY.get(self.lang), false);
                     button(Hit::Back, LABEL_BACK.get(self.lang), true);
                 }
             }
@@ -3989,6 +4135,8 @@ pub struct Fonts {
     pub arrow: IDWriteTextFormat,
     /// 失敗訊息（置中、可以換行、從上面開始排）
     pub msg: IDWriteTextFormat,
+    /// 文字框裡的失敗訊息（靠左、固定行高）
+    pub msg_box: IDWriteTextFormat,
     dw: IDWriteFactory,
     /// 系統輸入框用的字型家族名，要跟 `field` 一致
     pub family: &'static str,
@@ -4029,6 +4177,13 @@ impl Fonts {
         } else {
             button_base
         };
+        // 失敗訊息可能是沒有空白的長路徑，放不下時要在字中間換行
+        let message = |align: Align, line: Option<(f32, f32)>| -> Result<_> {
+            let f = text::format(dw, face, 13.0, DWRITE_FONT_WEIGHT_NORMAL, align, true, line)?;
+            // SAFETY: 一般 COM 呼叫
+            unsafe { f.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)? };
+            Ok(f)
+        };
         let hint = text::format(
             dw,
             face,
@@ -4054,19 +4209,31 @@ impl Fonts {
             field: one_line(13.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Leading)?,
             note: one_line(12.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center)?,
             arrow: centered(12.0, DWRITE_FONT_WEIGHT_NORMAL, Align::Center, false, None)?,
-            msg: text::format(
-                dw,
-                face,
-                13.0,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                Align::Center,
-                true,
-                None,
+            msg: message(Align::Center, None)?,
+            // 固定行高是版面的一行，捲動的距離和顯示的行數才會準確
+            msg_box: message(
+                Align::Leading,
+                Some((LINE_H, 13.0 * 1.0156 + (LINE_H - 13.0 * 1.27) / 2.0)),
             )?,
             dw: dw.clone(),
             hint,
             family,
         })
+    }
+
+    /// 這段字在寬 `w` 裡實際排幾行，最少 1。
+    pub fn line_count(&self, s: &str, f: &IDWriteTextFormat, w: f32) -> usize {
+        // SAFETY: 一般 COM 呼叫，輸出參數是本函式擁有的
+        unsafe {
+            let Ok(layout) = self.dw.CreateTextLayout(&wide(s), f, w, 100_000.0) else {
+                return 1;
+            };
+            let mut m = DWRITE_TEXT_METRICS::default();
+            if layout.GetMetrics(&mut m).is_err() {
+                return 1;
+            }
+            (m.lineCount as usize).max(1)
+        }
     }
 }
 
@@ -4966,6 +5133,151 @@ mod tests {
             assert_eq!(width(&l.msg), 400.0);
             assert!(width(&l.back) >= BTN_MIN_W);
         }
+    }
+
+    /// 停在失敗頁、訊息已經量好的 App。
+    fn app_failed(msg: &str) -> (App, Fonts) {
+        let fonts = Fonts::new(&factory(), Lang::ZhTw).unwrap();
+        let mut app = app_with_form();
+        app.begin_build(crate_config(), "1.0".into());
+        app.build_finished(Err(MakeError::Failed(msg.into())));
+        app.measure_fail(&fonts);
+        (app, fonts)
+    }
+
+    /// `n` 行的訊息。
+    fn lines_of(n: usize) -> String {
+        (1..=n)
+            .map(|i| format!("第 {i} 行"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn 短訊息的版面沒有外框() {
+        for n in 1..=3 {
+            let (app, fonts) = app_failed(&lines_of(n));
+            assert_eq!(app.fail_lines, n);
+            let l = fail_layout(app.fail_lines, Lang::ZhTw);
+            assert!(l.frame.is_none());
+            assert_eq!(width(&l.msg), 400.0);
+            assert_eq!(l.msg.bottom - l.msg.top, n as f32 * LINE_H);
+            assert_eq!(l.msg.top, l.title.bottom + 8.0);
+            // SAFETY: 一般 COM 呼叫
+            let (size, align) = unsafe { (fonts.msg.GetFontSize(), fonts.msg.GetTextAlignment()) };
+            assert_eq!(size, 13.0);
+            assert_eq!(align, DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+    }
+
+    #[test]
+    fn 長訊息使用可以捲動的文字框() {
+        for (n, max) in [(4, 0.0), (6, 0.0), (10, 4.0 * LINE_H)] {
+            let (app, fonts) = app_failed(&lines_of(n));
+            assert_eq!(app.fail_lines, n);
+            assert_eq!(app.fail_max_scroll(), max, "{n}");
+            let l = fail_layout(n, Lang::ZhTw);
+            let frame = l.frame.unwrap();
+            assert_eq!(width(&frame), 428.0);
+            assert_eq!(width(&l.msg), MSG_W);
+            assert_eq!(l.msg.bottom - l.msg.top, n.min(6) as f32 * LINE_H);
+            // 排好的高度就是行數乘上版面的行高，最後一行不會被切掉
+            let (_, h) = text::measure(&factory(), &lines_of(n), &fonts.msg_box, MSG_W);
+            assert!((h - n as f32 * LINE_H).abs() < 0.01, "{h}");
+        }
+    }
+
+    #[test]
+    fn 沒有空白的長路徑不超出文字框() {
+        let path = format!("C:\\{}", "a".repeat(297));
+        assert_eq!(path.len(), 300);
+        for lang in Lang::ALL {
+            let fonts = Fonts::new(&factory(), lang).unwrap();
+            for f in [&fonts.msg, &fonts.msg_box] {
+                let (w, _) = text::measure(&factory(), &path, f, MSG_W);
+                assert!(w <= MSG_W, "{lang:?}：{w}");
+                assert!(fonts.line_count(&path, f, MSG_W) > 3);
+            }
+        }
+    }
+
+    #[test]
+    fn 鍵盤和滾輪可以捲動訊息() {
+        use FailScroll::*;
+        let (mut app, _) = app_failed(&lines_of(20));
+        let max = 14.0 * LINE_H;
+        for (how, at) in [
+            (Up, 0.0),
+            (Down, LINE_H),
+            (PageDown, 6.0 * LINE_H),
+            (PageUp, LINE_H),
+            (Bottom, max),
+            (Down, max),
+            (PageDown, max),
+            (Top, 0.0),
+            (PageUp, 0.0),
+        ] {
+            assert!(app.scroll_fail(how));
+            assert_eq!(app.fail_scroll, at, "{how:?}");
+        }
+        assert!(app.wheel(-120.0, 54.0));
+        assert_eq!(app.fail_scroll, 54.0);
+        assert!(app.wheel(120.0 * 10.0, 54.0));
+        assert_eq!(app.fail_scroll, 0.0);
+        assert!(app.wheel(-120.0, f32::MAX));
+        assert_eq!(app.fail_scroll, 5.0 * LINE_H, "一次最多一頁");
+        for _ in 0..10 {
+            app.wheel(-120.0, f32::MAX);
+        }
+        assert_eq!(app.fail_scroll, max);
+
+        let (mut short, _) = app_failed(&lines_of(6));
+        assert!(!short.scroll_fail(Down) && !short.wheel(-120.0, 54.0));
+        assert_eq!(short.fail_scroll, 0.0);
+    }
+
+    #[test]
+    fn 複製的內容是標題和完整的訊息() {
+        let long = "很長的訊息".repeat(200);
+        let (app, _) = app_failed(&format!("{long}\n第二行\r\n第三行"));
+        assert_eq!(
+            app.copy_text().unwrap(),
+            format!("無法製作安裝檔\r\n{long}\r\n第二行\r\n第三行")
+        );
+        assert_eq!(app_with_form().copy_text(), None);
+    }
+
+    #[test]
+    fn 失敗頁的內容不重疊() {
+        for lang in Lang::ALL {
+            for lines in 1..=20 {
+                let l = fail_layout(lines, lang);
+                check_block(
+                    &format!("{lang:?} 失敗 {lines}"),
+                    &[
+                        ("圖示", l.icon),
+                        ("標題", l.title),
+                        ("訊息", l.frame.unwrap_or(l.msg)),
+                        ("複製", l.copy),
+                        ("返回", l.back),
+                    ],
+                );
+                assert_eq!(width(&l.copy), width(&l.back));
+                assert!(l.copy.right < l.back.left);
+            }
+        }
+    }
+
+    #[test]
+    fn 返回之後捲動位置歸零() {
+        let (mut app, fonts) = app_failed(&lines_of(20));
+        assert!(app.scroll_fail(FailScroll::Bottom));
+        app.back();
+        assert_eq!(app.fail_scroll, 0.0);
+        app.begin_build(crate_config(), "1.0".into());
+        app.build_finished(Err(MakeError::Failed(lines_of(20))));
+        app.measure_fail(&fonts);
+        assert_eq!(app.fail_scroll, 0.0);
     }
 
     #[test]

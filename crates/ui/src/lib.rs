@@ -4,6 +4,7 @@
 //! 這裡不放任何會動到檔案、登錄表的東西（登錄表只讀不寫），
 //! 所以兩邊都能放心用。
 
+pub mod clipboard;
 pub mod color;
 pub mod geom;
 pub mod i18n;

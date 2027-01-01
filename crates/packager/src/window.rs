@@ -43,8 +43,8 @@ use crate::texts;
 use crate::update::{self, CheckError, Checked};
 use crate::update_panel::{self, Start};
 use crate::view::{
-    App, EDITS, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource, Stop,
-    UpdateState, W, field_box, page_height, path_box,
+    App, EDITS, FailScroll, Fonts, Gfx, H, Hit, Loaded, MAIN_Y, MakeResult, Page, PreviewSource,
+    Stop, UpdateState, W, field_box, page_height, path_box,
 };
 use crate::welcome;
 use ui::color::{DARK, LIGHT};
@@ -325,8 +325,14 @@ fn set_language(hwnd: HWND, choice: LangChoice) {
         // 讓 `place_edits` 重建輸入框的字型
         r.font_dpi = 0.0;
     });
+    measure_fail();
     place_edits(hwnd);
     invalidate_file_types_edit();
+}
+
+/// 用現在的字型量失敗訊息的行數。
+fn measure_fail() {
+    with_res(|r| with_app(|a| a.measure_fail(&r.fonts)));
 }
 
 // ---------- 檢查更新 ----------
@@ -1598,6 +1604,12 @@ fn do_action(hwnd: HWND, hit: Hit) {
         Hit::StageLightView | Hit::StageDarkView => {
             with_app(|a| a.set_dark_view(hit == Hit::StageDarkView));
         }
+        Hit::CopyError => {
+            if let Some(text) = with_app(|a| a.copy_text()).flatten() {
+                // 複製失敗時不顯示任何畫面
+                let _ = ui::clipboard::set_text(hwnd, &text);
+            }
+        }
         Hit::BuildCancel => {
             if with_app(|a| a.request_cancel()) == Some(true) {
                 with_res(|r| r.cancel.store(true, Ordering::Relaxed));
@@ -1788,6 +1800,9 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             | VK_A
             | VK_PRIOR
             | VK_NEXT
+            | VK_HOME
+            | VK_END
+            | VK_C
     ) {
         return false;
     }
@@ -1824,6 +1839,15 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             show_tab(hwnd);
         }
         return handled;
+    }
+    // 失敗頁的 Ctrl+C 和「複製」相同
+    if key == VK_C {
+        let failed = with_app(|a| a.page == Page::Failed).unwrap_or(false);
+        if failed && !discard_open() && down(VK_CONTROL) && !alt {
+            do_action(hwnd, Hit::CopyError);
+            return true;
+        }
+        return false;
     }
     // Alt 只有 Alt+↓ 要管；其他 Ctrl 的組合鍵都不碰
     if down(VK_CONTROL) || (alt && key != VK_DOWN) {
@@ -1867,6 +1891,31 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             invalidate(hwnd);
             true
         }
+        VK_HOME | VK_END => {
+            // 輸入框裡的 Home、End 是移動游標。失敗頁沒有輸入框
+            let how = if key == VK_HOME {
+                FailScroll::Top
+            } else {
+                FailScroll::Bottom
+            };
+            let handled = page == Page::Failed && with_app(|a| a.scroll_fail(how)).unwrap_or(false);
+            if handled {
+                invalidate(hwnd);
+            }
+            handled
+        }
+        VK_PRIOR | VK_NEXT if page == Page::Failed => {
+            let how = if key == VK_PRIOR {
+                FailScroll::PageUp
+            } else {
+                FailScroll::PageDown
+            };
+            let handled = with_app(|a| a.scroll_fail(how)).unwrap_or(false);
+            if handled {
+                invalidate(hwnd);
+            }
+            handled
+        }
         VK_PRIOR | VK_NEXT => {
             let handled = with_app(|a| a.page_scroll(key == VK_PRIOR)).unwrap_or(false);
             redraw_scroll(hwnd);
@@ -1894,6 +1943,15 @@ fn handle_key(hwnd: HWND, msg: &MSG) -> bool {
             handled
         }
         VK_UP | VK_DOWN => {
+            let how = if key == VK_UP {
+                FailScroll::Up
+            } else {
+                FailScroll::Down
+            };
+            if !alt && page == Page::Failed && with_app(|a| a.scroll_fail(how)).unwrap_or(false) {
+                invalidate(hwnd);
+                return true;
+            }
             if !alt && !in_edit && with_app(|a| a.arrow(key == VK_UP)).unwrap_or(false) {
                 invalidate(hwnd);
                 return true;
@@ -2341,6 +2399,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     a.build_finished(r);
                     a.page
                 });
+                if page == Some(Page::Failed) {
+                    measure_fail();
+                }
                 // 取消之後回到填資料頁，視窗高度和輸入框要跟著換回來
                 if page == Some(Page::Form) {
                     fit_window(hwnd);

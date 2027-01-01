@@ -493,6 +493,12 @@ ui::texts! {
         en: "Cancel the creation before closing this window.",
         ja: "作成をキャンセルしてから閉じてください。",
     }
+    COPY {
+        tw: "複製",
+        cn: "复制",
+        en: "Copy",
+        ja: "コピー",
+    }
     CANCELING {
         tw: "正在取消…",
         cn: "正在取消…",

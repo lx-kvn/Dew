@@ -21,7 +21,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result};
 
-use super::clipboard;
 use super::gfx::{BackgroundSources, Fonts, Gfx, IconSources, arrow_kind};
 use super::texts;
 use super::view::{Action, App, ICON, InUseSlot, RecycledSlot, ScrollKey};
@@ -1090,7 +1089,7 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
                     }
                     Action::RecycleKept => work.recycle_kept(notifier(0)),
                     Action::Copy(text) => {
-                        let _ = clipboard::set_text(hwnd, &text);
+                        let _ = ui::clipboard::set_text(hwnd, &text);
                     }
                 }
             }
