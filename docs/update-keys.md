@@ -2,7 +2,7 @@
 
 這份文件說明如何產生、備份和使用簽署更新的金鑰。決定和原因在 ADR-0021 第 3 節。
 
-所有指令都由使用者在自己的 PowerShell 7 終端機執行，位置是 repo 根目錄。密碼只能輸入到指令碼的提示中。Claude Code 和 OpenCode 不執行這些指令，也不讀取私鑰檔案。
+指令都在 PowerShell 7 執行，位置是 repo 根目錄。除了「簽署更新」一節的 `sign-release.ps1`，其他指令都由使用者在自己的終端機執行。密碼只能輸入到指令碼的提示中。Claude Code 和 OpenCode 不讀取私鑰檔案。
 
 下列指令中的檔案位置是範例，要換成實際的位置。
 
@@ -73,7 +73,7 @@ pwsh -File scripts/update-key.ps1 check -Public 備用金鑰的公鑰 -Clipboard
 
 ## 設定簽署工具
 
-簽署工具以 Windows Hello 確認之後，使用加密保存的密碼簽署更新。決定和限制在 ADR-0021 第 9 節。簽署工具本身由任務單 212 製作，完成之前仍然由使用者自己輸入密碼簽署。
+簽署工具以 Windows Hello 確認之後，使用加密保存的密碼簽署更新。決定和限制在 ADR-0021 第 9 節。
 
 每台電腦只需要設定一次。先讓環境變數 `DEW_UPDATE_KEY` 指向主要金鑰的檔案，再執行下列指令。
 
@@ -84,6 +84,18 @@ pwsh -File scripts/signing-setup.ps1
 指令碼會要求輸入主要金鑰的密碼，並以 Windows Hello 確認數次。密碼加密之後保存在 `%LOCALAPPDATA%\DewRelease\signing.json`。
 
 重新設定時加上 `-Reset`，例如更換密碼，或重設 Windows Hello 的 PIN 之後無法解密。指令碼會先詢問，輸入 `y` 之後才刪除保存的密碼和憑證。
+
+## 簽署更新
+
+草稿的檔案在虛擬機測試之後，使用者、Claude Code 或 OpenCode 執行下列指令。
+
+```powershell
+pwsh -File scripts/sign-release.ps1 -TestedSha256 <測試過的安裝檔的 SHA-256>
+```
+
+工具只簽署 GitHub 上唯一的草稿。檢查通過之後，工具先顯示版本，使用者選擇「是」之後再以 Windows Hello 確認。看到不是自己要求的 Windows Hello 視窗時，應該選擇取消。工具只上傳到草稿，公開發布要另外取得使用者同意。
+
+工具不能使用時，由使用者自己執行 `scripts/sign-update.ps1` 並輸入密碼。完整的發布步驟在 `.claude/skills/feature-planning/SKILL.md`。
 
 ## 確認備份的紀錄
 

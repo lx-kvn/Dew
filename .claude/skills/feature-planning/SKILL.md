@@ -18,18 +18,36 @@ description: 使用者提出新功能、決定延後或不做某個功能、開�
 
 ## 簽署更新並發布
 
-0.3.0 開始，每個版本多發布 `update.json` 和 `update.json.sig`。Dew 以它們確認更新的來源（ADR-0021）。私鑰和密碼只由使用者操作。Claude Code 和 OpenCode 不讀取私鑰檔案，也不執行簽署的指令。
+0.3.0 開始，每個版本多發布 `update.json` 和 `update.json.sig`。Dew 以它們確認更新的來源（ADR-0021）。Claude Code 和 OpenCode 以 `scripts/sign-release.ps1` 簽署草稿（ADR-0021 第 9 節）。
+
+下列限制一律適用。
+
+- Claude Code 和 OpenCode 不讀取私鑰檔案，也不要求使用者提供密碼。
+- `scripts/signing-setup.ps1`（設定簽署的密碼）和 `scripts/sign-update.ps1`（備用的簽署方式）仍然只由使用者執行。
+- `sign-release.ps1` 只上傳到草稿。公開發布仍然要另外取得使用者同意。
+- 使用者看到不是自己要求的 Windows Hello 視窗時，應該選擇取消。
+
+步驟如下。
 
 1. 推送標籤之前，確認 `crates/packager/update-keys.txt` 有主要和備用兩把正式的公鑰。同時查看 `docs/update-keys.md` 中最近一次確認備份的日期，超過六個月時請使用者再次確認每一份備份。
-2. GitHub Actions 建立草稿之後，以 `gh release download v<版本> -D <資料夾>` 下載全部檔案。核對 `SHA256SUMS.txt`，並以 `gh attestation verify` 確認壓縮檔和安裝檔的產出證明，再到虛擬機測試下載的檔案。
-3. 請使用者在自己的終端機執行下列指令。`-Setup` 使用第 2 步下載並測試過的安裝檔，不可以使用本機編譯的檔案。
+2. GitHub Actions 建立草稿之後，以 `gh release download v<版本> -D <資料夾>` 下載全部檔案。核對 `SHA256SUMS.txt`，並以 `gh attestation verify` 確認壓縮檔和安裝檔的產出證明，再到虛擬機測試下載的檔案。記下測試過的安裝檔的 SHA-256。
+3. 先告訴使用者即將出現確認視窗和 Windows Hello 視窗，再執行下列指令。`-TestedSha256` 是第 2 步測試過的安裝檔的 SHA-256，不可以在測試之後重新下載檔案再計算。
 
    ```powershell
-   pwsh -File scripts/sign-update.ps1 -Version <版本> -Setup <安裝檔> -Key <主要金鑰> -Out <資料夾>
+   pwsh -File scripts/sign-release.ps1 -TestedSha256 <測試過的安裝檔的 SHA-256>
    ```
 
-4. 以 `gh release upload v<版本> <資料夾>/update.json <資料夾>/update.json.sig` 上傳到草稿。上傳之後重新下載草稿，確認共有五個檔案，而且 `update.json` 記錄的大小和 SHA-256 與安裝檔相同。
+   工具會檢查草稿，顯示版本請使用者確認，再以 Windows Hello 取得密碼，簽署並上傳到草稿。結束代碼 0 是完成，1 是失敗，2 是使用者取消。使用者取消時不要自行重新執行。工具顯示還沒有設定簽署的密碼時，請使用者在自己的終端機執行 `pwsh -File scripts/signing-setup.ps1`。
+4. 工具在上傳階段失敗時，依照畫面的說明檢查草稿。工具不會刪除草稿中的檔案，刪除之前要取得使用者同意。
 5. 取得使用者同意之後才公開發布。沒有簽章的版本公開之後，已安裝的 Dew 會顯示無法確認更新的來源，所以不可以先發布再補上簽章。
+
+工具不能使用時，請使用者在自己的終端機執行下列指令。`-Setup` 使用第 2 步下載並測試過的安裝檔，不可以使用本機編譯的檔案。
+
+```powershell
+pwsh -File scripts/sign-update.ps1 -Version <版本> -Setup <安裝檔> -Key <主要金鑰> -Out <資料夾>
+```
+
+之後以 `gh release upload v<版本> <資料夾>/update.json <資料夾>/update.json.sig` 上傳到草稿。上傳之後重新下載草稿，確認共有五個檔案，而且 `update.json` 記錄的大小和 SHA-256 與安裝檔相同。
 
 ## 發布之後清理編譯產物
 
