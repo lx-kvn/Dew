@@ -512,6 +512,9 @@ fn shots(
             };
             scenes.push(("24-end-failed", &upgrade, Scene::Result(left.clone())));
             scenes.push(("26-cancel-hover", &install, Scene::CancelHover));
+            scenes.push(("27-hint", &install, Scene::Hint));
+            scenes.push(("28-hint-scope", &scoped, Scene::Hint));
+            scenes.push(("29-hint-upgrade", &upgrade, Scene::Hint));
             let (w, h) = aspect.size();
             for (name, screen, scene) in &scenes {
                 let path = out.join(format!("{stem}_{w}x{h}_{name}.png"));

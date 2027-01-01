@@ -43,6 +43,9 @@ const TOPMOST_TIMER: usize = 1;
 /// 安裝中讓進度條緩慢前進的計時器。
 const CREEP_TIMER: usize = 2;
 const CREEP_TIMER_MS: u32 = 100;
+/// 等待顯示拖曳以外操作說明的計時器。
+const HINT_TIMER: usize = 3;
+const HINT_TIMER_MS: u32 = 500;
 /// 移到資源回收筒做完了
 const WM_RECYCLED: u32 = WM_APP + 6;
 
@@ -217,6 +220,8 @@ thread_local! {
     static TOPMOST: Cell<bool> = const { Cell::new(false) };
     /// [`CREEP_TIMER`] 上次處理的時間。`None` 代表計時器沒有啟動。
     static CREEP_LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// [`HINT_TIMER`] 上次處理的時間。`None` 代表計時器沒有啟動。
+    static HINT_LAST: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// 取消暫時置頂。沒有置頂時什麼都不做。
@@ -239,29 +244,46 @@ fn release_topmost(hwnd: HWND) {
     }
 }
 
-/// 依照畫面的狀態啟動或停止 [`CREEP_TIMER`]。狀態沒有改變時不呼叫 `SetTimer`，
-/// 否則計時會一直重新開始。
-fn sync_creep_timer(hwnd: HWND) {
-    let creeping = with_app(|a| a.creeping()).unwrap_or(false);
-    if creeping == CREEP_LAST.with(Cell::get).is_some() {
+/// 計時器上次處理的時間。`None` 代表沒有啟動。
+type TimerLast = std::thread::LocalKey<Cell<Option<Instant>>>;
+
+/// 依照畫面的狀態啟動或停止需要計算經過時間的計時器。
+fn sync_timers(hwnd: HWND) {
+    let (creeping, waiting) =
+        with_app(|a| (a.creeping(), a.hint_waiting())).unwrap_or((false, false));
+    sync_timer(hwnd, CREEP_TIMER, CREEP_TIMER_MS, &CREEP_LAST, creeping);
+    sync_timer(hwnd, HINT_TIMER, HINT_TIMER_MS, &HINT_LAST, waiting);
+}
+
+/// 狀態沒有改變時不呼叫 `SetTimer`，否則計時會一直重新開始。
+fn sync_timer(hwnd: HWND, id: usize, ms: u32, last: &'static TimerLast, wanted: bool) {
+    if wanted == last.with(Cell::get).is_some() {
         return;
     }
-    if creeping {
+    if wanted {
         // SAFETY: 本視窗的計時器
-        unsafe { SetTimer(Some(hwnd), CREEP_TIMER, CREEP_TIMER_MS, None) };
-        CREEP_LAST.with(|c| c.set(Some(Instant::now())));
+        unsafe { SetTimer(Some(hwnd), id, ms, None) };
+        last.with(|c| c.set(Some(Instant::now())));
     } else {
-        stop_creep_timer(hwnd);
+        stop_timer(hwnd, id, last);
     }
 }
 
-fn stop_creep_timer(hwnd: HWND) {
-    if CREEP_LAST.with(Cell::take).is_some() {
+fn stop_timer(hwnd: HWND, id: usize, last: &'static TimerLast) {
+    if last.with(Cell::take).is_some() {
         // SAFETY: 本視窗的計時器
         unsafe {
-            let _ = KillTimer(Some(hwnd), CREEP_TIMER);
+            let _ = KillTimer(Some(hwnd), id);
         }
     }
+}
+
+/// 距離上次處理這個計時器經過的秒數。計時器已經停止時是 `None`。
+fn timer_elapsed(last: &'static TimerLast) -> Option<f32> {
+    let then = last.with(Cell::get)?;
+    let now = Instant::now();
+    last.with(|c| c.set(Some(now)));
+    Some((now - then).as_secs_f32())
 }
 
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -494,6 +516,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
+            stop_timer(hwnd, HINT_TIMER, &HINT_LAST);
             let grab = with_app(|a| {
                 let (x, y) = dip(lp, a.dpi);
                 a.mouse_down(x, y);
@@ -508,6 +531,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         // 這些按下的訊息不會走到 `mouse_down`，在這裡清掉鍵盤焦點
         WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+            stop_timer(hwnd, HINT_TIMER, &HINT_LAST);
             with_app(|a| a.clear_focus());
             invalidate(hwnd);
             // SAFETY: 原樣交給系統處理
@@ -582,6 +606,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_KEYDOWN => {
+            // 停掉之後由訊息迴圈重新啟動，從這次按鍵開始計時
+            stop_timer(hwnd, HINT_TIMER, &HINT_LAST);
+            with_app(|a| a.restart_hint_wait());
             with_app(|a| match VIRTUAL_KEY(wp.0 as u16) {
                 // 按住不放時不可以先回到拖曳頁，又接著關閉視窗
                 VK_ESCAPE if is_repeat(lp) => {}
@@ -670,11 +697,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_TIMER if wp.0 == CREEP_TIMER => {
-            if let Some(last) = CREEP_LAST.with(Cell::get) {
-                let now = Instant::now();
-                CREEP_LAST.with(|c| c.set(Some(now)));
-                with_app(|a| a.creep((now - last).as_secs_f32()));
+            if let Some(elapsed) = timer_elapsed(&CREEP_LAST) {
+                with_app(|a| a.creep(elapsed));
                 invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == HINT_TIMER => {
+            if let Some(elapsed) = timer_elapsed(&HINT_LAST) {
+                let shown = with_app(|a| {
+                    a.hint_tick(elapsed);
+                    !a.hint_waiting()
+                });
+                // 還在等待時畫面沒有改變，不重畫
+                if shown == Some(true) {
+                    invalidate(hwnd);
+                }
             }
             LRESULT(0)
         }
@@ -767,7 +805,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_DESTROY => {
-            stop_creep_timer(hwnd);
+            stop_timer(hwnd, CREEP_TIMER, &CREEP_LAST);
+            stop_timer(hwnd, HINT_TIMER, &HINT_LAST);
             // SAFETY: 結束訊息迴圈
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
@@ -939,6 +978,8 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
         };
 
         let mut msg = MSG::default();
+        // 沒有任何訊息時也要開始計時
+        sync_timers(hwnd);
         loop {
             let animating = with_app(|a| a.animating()).unwrap_or(false);
             if animating {
@@ -1056,7 +1097,7 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
             if quit {
                 let _ = DestroyWindow(hwnd);
             } else {
-                sync_creep_timer(hwnd);
+                sync_timers(hwnd);
             }
         }
     }

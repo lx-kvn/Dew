@@ -15,6 +15,7 @@ ui::texts! {
 
     // 拖曳頁
     TARGET_INSTALL { tw: "安裝位置", cn: "安装位置", en: "Install location", ja: "インストール先" },
+    HINT { tw: "拖曳圖示或按 Enter 鍵安裝", cn: "拖动图标或按 Enter 键安装", en: "Drag the icon or press Enter to install", ja: "ドラッグまたは Enter キーでインストール" },
     TARGET_TRASH { tw: "資源回收筒", cn: "回收站", en: "Recycle Bin", ja: "ごみ箱" },
     SCOPE_OPTION { tw: "供此電腦的所有使用者使用", cn: "供此电脑的所有用户使用", en: "Install for all users of this PC", ja: "この PC のすべてのユーザー用にインストール" },
     DESKTOP_OPTION { tw: "建立桌面捷徑", cn: "创建桌面快捷方式", en: "Create a desktop shortcut", ja: "デスクトップのショートカットを作成" },

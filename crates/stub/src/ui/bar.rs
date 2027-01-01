@@ -68,6 +68,10 @@ pub struct DragInput {
     pub change_w: f32,
     /// 勾選框連同盾牌和文字的寬度
     pub scope_w: Option<f32>,
+    /// 有沒有拖曳以外操作的說明這一列
+    pub hint: bool,
+    /// 說明的寬度。說明沒有顯示時也要傳入，勾選框的位置才不會在說明出現時改變
+    pub hint_w: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -78,6 +82,8 @@ pub struct DragBar {
     /// 版本或警告。有三角形時，三角形也在這個範圍裡
     pub note: Option<D2D_RECT_F>,
     pub path: Option<D2D_RECT_F>,
+    /// 拖曳以外操作的說明
+    pub hint: Option<D2D_RECT_F>,
     /// 勾選框的點擊範圍。方塊的左緣是 `left + 6`
     pub scope: Option<D2D_RECT_F>,
 }
@@ -93,7 +99,7 @@ enum ScopeSpot {
     OwnRow,
 }
 
-/// 左邊由上到下是拒絕說明、版本或警告和路徑，勾選框依能不能放下決定位置。
+/// 左邊由上到下是拒絕說明、版本或警告、路徑和操作說明，勾選框依能不能放下決定位置。
 pub fn drag_bar(i: DragInput) -> DragBar {
     let note_lines = i.note.map_or(0, |n| n.lines.max(1));
     let has_path = i.path_w > 0.0;
@@ -102,13 +108,14 @@ pub fn drag_bar(i: DragInput) -> DragBar {
     } else {
         i.path_w
     };
-    let left_rows = u32::from(i.denied) + note_lines + u32::from(has_path);
+    let left_rows = u32::from(i.denied) + note_lines + u32::from(has_path) + u32::from(i.hint);
     let spot = i.scope_w.map(|s| {
         // 勾選框在右邊時，左邊的內容最多可以有多寬
         let beside = i.w - PAD * 2.0 - PATH_GAP - s;
         let all_fit = (!i.denied || i.denied_w <= beside)
             && i.note.is_none_or(|n| n.lines <= 1 && n.width <= beside)
-            && path_w <= beside;
+            && path_w <= beside
+            && i.hint_w <= beside;
         let only_path = !i.denied && i.note.is_none();
         if all_fit {
             ScopeSpot::Middle
@@ -138,7 +145,9 @@ pub fn drag_bar(i: DragInput) -> DragBar {
         let bottom = first.bottom + ROW * (note_lines - 1) as f32;
         rect(first.left, first.top, first.right, bottom)
     });
+    let mut path_cy = cy;
     let path = has_path.then(|| {
+        path_cy = cy;
         let right = match (spot, i.scope_w) {
             (Some(ScopeSpot::PathRow), Some(s)) => i.w - PAD - s - PATH_GAP,
             _ => limit,
@@ -147,11 +156,15 @@ pub fn drag_bar(i: DragInput) -> DragBar {
         cy += ROW;
         r
     });
+    let hint = i.hint.then(|| {
+        let r = line_rect(PAD, limit, cy, 11.0);
+        cy += ROW;
+        r
+    });
     let scope = spot.zip(i.scope_w).map(|(spot, s)| {
         let (l, cy) = match spot {
             ScopeSpot::Middle => (i.w - PAD - s, top + height / 2.0),
-            // `cy` 已經移到路徑的下一列
-            ScopeSpot::PathRow => (i.w - PAD - s, cy - ROW),
+            ScopeSpot::PathRow => (i.w - PAD - s, path_cy),
             ScopeSpot::OwnRow => (PAD, cy),
         };
         rect(l - 6.0, cy - 11.0, l + s + 6.0, cy + 11.0)
@@ -162,6 +175,7 @@ pub fn drag_bar(i: DragInput) -> DragBar {
         denied,
         note,
         path,
+        hint,
         scope,
     }
 }
@@ -355,6 +369,8 @@ mod tests {
             path_w: 250.0,
             change_w: 0.0,
             scope_w: Some(200.0),
+            hint: false,
+            hint_w: 0.0,
         }
     }
 
@@ -379,7 +395,7 @@ mod tests {
     fn check(i: DragInput) -> DragBar {
         let bar = drag_bar(i);
         assert_eq!(bar.top, i.h - bar.height, "{i:?}");
-        let rows: Vec<D2D_RECT_F> = [bar.denied, bar.note, bar.path]
+        let rows: Vec<D2D_RECT_F> = [bar.denied, bar.note, bar.path, bar.hint]
             .into_iter()
             .flatten()
             .collect();
@@ -477,6 +493,39 @@ mod tests {
         let s = own.scope.unwrap();
         assert_eq!(own.height, 80.0);
         assert_eq!((s.left, center(s)), (10.0, own.top + 60.0));
+    }
+
+    #[test]
+    fn 說明在路徑的下一列() {
+        let hinted = || DragInput {
+            hint: true,
+            hint_w: 200.0,
+            ..input()
+        };
+        // 勾選框在右邊正中間
+        let middle = check(hinted());
+        assert_eq!(middle.height, 60.0);
+        assert!((stroke(middle.path.unwrap(), 11.0) - middle.top - 20.0).abs() < 0.01);
+        assert!((stroke(middle.hint.unwrap(), 11.0) - middle.top - 40.0).abs() < 0.01);
+        assert_eq!(center(middle.scope.unwrap()), middle.top + 30.0);
+        // 勾選框和路徑同一列
+        let beside = check(DragInput {
+            note: note(1, 500.0),
+            path_w: 900.0,
+            ..hinted()
+        });
+        assert_eq!(beside.height, 80.0);
+        assert!((stroke(beside.path.unwrap(), 11.0) - beside.top - 40.0).abs() < 0.01);
+        assert!((stroke(beside.hint.unwrap(), 11.0) - beside.top - 60.0).abs() < 0.01);
+        assert_eq!(center(beside.scope.unwrap()), beside.top + 40.0);
+        // 勾選框獨自在最後一列
+        let own = check(DragInput {
+            path_w: 353.0,
+            ..hinted()
+        });
+        assert_eq!(own.height, 80.0);
+        assert!((stroke(own.hint.unwrap(), 11.0) - own.top - 40.0).abs() < 0.01);
+        assert_eq!(center(own.scope.unwrap()), own.top + 60.0);
     }
 
     fn info() -> InfoInput {

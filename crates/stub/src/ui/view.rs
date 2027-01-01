@@ -210,6 +210,10 @@ const CREEP_END: f32 = 0.99;
 const CREEP_TAU: f32 = 15.0;
 /// 回報進度之後等這麼久才開始緩慢前進（秒）。
 const CREEP_DELAY: f32 = 0.5;
+/// 停了這麼久才顯示拖曳以外操作的說明（秒）。
+const HINT_DELAY: f32 = 4.0;
+/// 游標移動達到這個距離才算拖曳。
+const DRAG_SLOP: f32 = 4.0;
 
 /// 兩次回報之間讓進度條緩慢前進需要的資料。
 #[derive(Clone, Copy, Default)]
@@ -265,6 +269,8 @@ struct Measured {
     progress_w: f32,
     /// 安裝中「取消」文字框的寬度
     cancel_w: f32,
+    /// 拖曳以外操作的說明的寬度。解除安裝畫面是 0
+    hint_w: f32,
 }
 
 /// 名稱放不下時保留哪一部分。
@@ -334,6 +340,10 @@ pub struct Drag {
     /// 安裝路徑（滑到資料夾上、或拖曳中才出現）
     path: Spring,
     grab: (f32, f32),
+    /// 按下圖示時游標的位置
+    press: (f32, f32),
+    /// 按下之後游標是否移動過 [`DRAG_SLOP`]
+    moved: bool,
     samples: Vec<(Instant, f32, f32)>,
     hovering: bool,
     absorbed: bool,
@@ -367,6 +377,8 @@ impl Drag {
             bar: Spring::new(0.0, 0.25, 1.0),
             path: Spring::new(0.0, 0.2, 1.0),
             grab: (0.0, 0.0),
+            press: (0.0, 0.0),
+            moved: false,
             samples: Vec::new(),
             hovering: false,
             absorbed: false,
@@ -808,6 +820,10 @@ pub struct App {
     cancelling: bool,
     /// 安裝中最近一次回報的進度。還沒有回報時是 `None`。
     creep: Option<Creep>,
+    /// 拖曳以外操作的說明，0 是不顯示，1 是完全顯示
+    hint: Spring,
+    /// 說明可以顯示之後已經等待的秒數
+    hint_idle: f32,
     /// 進度文字（不含取消中）。`App::new` 算一次，繪製時只讀取，避免每一幀重新量測。
     /// 它只取決於程式名稱、安裝種類、模式和語言，這些在畫面執行期間不會改變。
     progress: String,
@@ -877,6 +893,8 @@ impl App {
             working: false,
             cancelling: false,
             creep: None,
+            hint: Spring::new(0.0, BAR_RESPONSE, 1.0),
+            hint_idle: 0.0,
             progress: String::new(),
             waiting: false,
             denied: false,
@@ -929,7 +947,7 @@ impl App {
             self.measured = Some(self.measure_bar());
         }
         // 圖示的位置不包含拒絕說明，之後也不跟著資訊區的高度改變
-        let bar_h = self.drag_bar_with(false).height;
+        let bar_h = self.drag_bar_with(false, false).height;
         self.layout = Layout::staged(aspect, bar_h);
         self.settle_bar();
     }
@@ -967,6 +985,7 @@ impl App {
             d.path.target = 0.0;
         }
         self.update_scope_targets();
+        self.hide_hint();
         self.actions.push(Action::PickLocation);
     }
 
@@ -1602,6 +1621,7 @@ impl App {
         self.fade.target = 1.0;
         self.hover = Hit::None;
         self.pressed = None;
+        self.hide_hint();
         self.retarget_bar();
         self.update_scope_targets();
         self.focus = None;
@@ -2401,6 +2421,13 @@ impl App {
         self.settle_bar();
     }
 
+    /// 截圖用：顯示拖曳以外操作的說明。
+    pub fn shot_hint(&mut self) {
+        self.hint.target = 1.0;
+        self.hint.settle();
+        self.settle_bar();
+    }
+
     /// 截圖用：安裝中，滑鼠移到「取消」上。
     pub fn shot_cancel_hover(&mut self) {
         self.shot_working();
@@ -2520,6 +2547,9 @@ impl App {
         if !self.scope_hot.at_rest(0.002) || !self.scope_down.at_rest(0.002) {
             return true;
         }
+        if !self.hint.at_rest(0.002) {
+            return true;
+        }
         if self.backdrop.is_some() && !self.bar.at_rest(0.3) {
             return true;
         }
@@ -2577,6 +2607,7 @@ impl App {
         self.scope_hot.run(dt, 0.002, instant);
         self.scope_down.run(dt, 0.002, instant);
         self.bar.run(dt, 0.3, instant);
+        self.hint.run(dt, 0.002, instant);
 
         let layout = self.layout;
         let mut finish: Option<Outcome> = None;
@@ -2778,6 +2809,7 @@ impl App {
         }
         // 電腦從睡眠恢復時不可以一次前進太多
         let elapsed = elapsed.min(1.0);
+        let was_animating = self.animating();
         let c = self.creep.get_or_insert_default();
         c.idle += elapsed;
         if c.idle < CREEP_DELAY {
@@ -2788,8 +2820,83 @@ impl App {
             && d.bar.target < cap
         {
             d.bar.target = cap - (cap - d.bar.target) * (-elapsed / CREEP_TAU).exp();
+            // 正在動畫時不能重設，否則會少算一段時間
+            if !was_animating {
+                self.last_tick = Instant::now();
+            }
+        }
+    }
+
+    /// 說明可不可以顯示，不考慮圖示有沒有被按著。
+    fn hint_context(&self) -> bool {
+        self.mode == Mode::Install
+            && self.prev.is_none()
+            && !self.working
+            && !self.waiting
+            && !self.picking
+            && !self.denied
+            // 焦點在「變更…」時按 Enter 會開啟選擇資料夾的視窗
+            && self.focus != Some(Stop::Change)
+    }
+
+    /// 現在可不可以開始顯示說明。
+    fn hint_allowed(&self) -> bool {
+        self.hint_context() && matches!(&self.page, Page::Drag(d) if d.phase == Phase::Idle)
+    }
+
+    /// 可以顯示說明、但是還沒有顯示，需要計時。
+    pub fn hint_waiting(&self) -> bool {
+        self.hint.target == 0.0 && self.hint_allowed()
+    }
+
+    /// 等待了 `elapsed` 秒。
+    pub fn hint_tick(&mut self, elapsed: f32) {
+        if !self.hint_waiting() {
+            return;
+        }
+        self.hint_idle += elapsed.min(1.0);
+        if self.hint_idle >= HINT_DELAY {
+            self.set_hint(1.0);
+        }
+    }
+
+    /// 使用者按下按鍵或滑鼠，重新計時。已經顯示的說明保持顯示。
+    pub fn restart_hint_wait(&mut self) {
+        self.hint_idle = 0.0;
+    }
+
+    /// 隱藏說明並重新計時。
+    fn hide_hint(&mut self) {
+        self.hint_idle = 0.0;
+        self.set_hint(0.0);
+    }
+
+    fn set_hint(&mut self, target: f32) {
+        if self.hint.target == target {
+            return;
+        }
+        let was_animating = self.animating();
+        self.hint.target = target;
+        if self.reduced {
+            self.hint.settle();
+        }
+        self.retarget_bar();
+        if !was_animating {
             self.last_tick = Instant::now();
         }
+    }
+
+    /// 沒有背景圖時說明的文字框。
+    fn hint_rect(&self) -> D2D_RECT_F {
+        let top = if self.s.scope.is_some() {
+            // 和拒絕說明相同的位置，兩者不會同時出現
+            self.layout.opt_y + 17.0
+        } else if self.downgrade_warning().is_some() {
+            362.0 + self.layout.dy
+        } else {
+            342.0 + self.layout.dy
+        };
+        rect(0.0, top, self.layout.w, top + 16.0)
     }
 
     /// 倒數前的檢查查到有程式開著要刪的檔案。還在同一次倒數裡才算：停掉倒數、不開始拆，
@@ -2922,6 +3029,7 @@ impl App {
             self.working = true;
             self.push_start();
         }
+        self.hide_hint();
         self.last_tick = Instant::now();
     }
 
@@ -3232,6 +3340,7 @@ impl App {
             self.pressed = None;
             return false;
         }
+        self.restart_hint_wait();
         let h = self.hit(x, y);
         self.pressed = Some(h);
         self.focus = None;
@@ -3243,6 +3352,8 @@ impl App {
             let (px, py) = d.pos(&layout);
             d.phase = Phase::Dragging;
             d.grab = (x - px, y - py);
+            d.press = (x, y);
+            d.moved = false;
             d.samples.clear();
             d.scale.target = PICKUP;
             d.scale.response = 0.2;
@@ -3304,6 +3415,10 @@ impl App {
         let reach = ICON / 2.0 + HIT_TOLERANCE + half;
         d.hovering = (disp.0 - target.0).abs() < reach && (disp.1 - target.1).abs() < reach;
         d.tgt.target = if d.hovering { HOVER } else { 1.0 };
+        d.moved |= (x - d.press.0).hypot(y - d.press.1) >= DRAG_SLOP;
+        if d.moved {
+            self.hide_hint();
+        }
     }
 
     /// 放開滑鼠（或滑鼠被搶走）。
@@ -3311,9 +3426,13 @@ impl App {
         let pressed = self.pressed.take();
         self.update_scope_targets();
         let mut absorb = None;
+        // 按下圖示之後沒有拖曳就放開
+        let mut clicked = false;
         if let Page::Drag(d) = &mut self.page
             && d.phase == Phase::Dragging
         {
+            d.moved |= (x - d.press.0).hypot(y - d.press.1) >= DRAG_SLOP;
+            clicked = !d.moved && !cancelled;
             let mut v = (0.0, 0.0);
             if let (Some(f), Some(l)) = (d.samples.first(), d.samples.last()) {
                 let dt = (l.0 - f.0).as_secs_f32();
@@ -3345,6 +3464,11 @@ impl App {
         if let Some(v) = absorb {
             self.start_absorb(v);
             return;
+        }
+        if matches!(&self.page, Page::Drag(d) if d.moved && d.phase == Phase::Returning) {
+            self.hide_hint();
+        } else if clicked && self.hint_context() {
+            self.set_hint(1.0);
         }
         if cancelled {
             return;
@@ -3615,11 +3739,15 @@ impl App {
             Some(n) if n == end => (!leaves).then(|| stops[first]),
             Some(n) => Some(stops[if back { n - 1 } else { n + 1 }]),
         };
+        if self.focus == Some(Stop::Change) {
+            self.hide_hint();
+        }
     }
 
     /// 清掉鍵盤焦點。用在不會走到 [`Self::mouse_down`] 的滑鼠按下訊息。
     pub fn clear_focus(&mut self) {
         self.focus = None;
+        self.restart_hint_wait();
     }
 
     fn set_hover(&mut self, h: Hit) {
@@ -4109,6 +4237,12 @@ impl App {
         }
 
         self.draw_arrow(g, t, a);
+
+        let ha = self.hint.x.clamp(0.0, 1.0) * self.group_alpha(d, a);
+        if install && ha > 0.002 {
+            let r = self.hint_rect();
+            self.text(g, self.tr(texts::HINT), &self.fonts.sub, r, t.sub, ha);
+        }
 
         // 左欄：殘影、名稱
         self.silhouette(g, t, g.app.as_ref(), home.0, home.1, d.ghost.x * a);
@@ -4811,10 +4945,15 @@ impl App {
             name_w,
             progress_w,
             cancel_w: self.cancel_width(&self.fonts.bar_path),
+            hint_w: if self.mode == Mode::Install {
+                width(self.tr(texts::HINT), &self.fonts.bar_path)
+            } else {
+                0.0
+            },
         }
     }
 
-    fn drag_bar_with(&self, denied: bool) -> DragBar {
+    fn drag_bar_with(&self, denied: bool, hint: bool) -> DragBar {
         let m = self.measured.as_ref();
         bar::drag_bar(DragInput {
             w: self.layout.w,
@@ -4827,11 +4966,45 @@ impl App {
                 .filter(|_| self.change_shown())
                 .map_or(0.0, |m| m.change_w),
             scope_w: m.and_then(|m| m.scope_w),
+            hint,
+            hint_w: m.map_or(0.0, |m| m.hint_w),
         })
     }
 
+    /// 目前的拖曳頁版面。說明出現或消失的途中，位置在兩個版面之間內插。
     fn drag_bar(&self) -> DragBar {
-        self.drag_bar_with(self.denied)
+        let x = self.hint.x.clamp(0.0, 1.0);
+        if x <= 0.0 || x >= 1.0 {
+            return self.drag_bar_with(self.denied, x >= 1.0);
+        }
+        let from = self.drag_bar_with(self.denied, false);
+        let to = self.drag_bar_with(self.denied, true);
+        let lerp = |a: f32, b: f32| a + (b - a) * x;
+        let between = |a: Option<D2D_RECT_F>, b: Option<D2D_RECT_F>| {
+            a.zip(b).map(|(a, b)| {
+                rect(
+                    lerp(a.left, b.left),
+                    lerp(a.top, b.top),
+                    lerp(a.right, b.right),
+                    lerp(a.bottom, b.bottom),
+                )
+            })
+        };
+        let path = between(from.path, to.path);
+        // 說明跟著路徑移動
+        let hint = to.hint.zip(to.path).zip(path).map(|((h, end), now)| {
+            let dy = now.top - end.top;
+            rect(h.left, h.top + dy, h.right, h.bottom + dy)
+        });
+        DragBar {
+            top: lerp(from.top, to.top),
+            height: lerp(from.height, to.height),
+            denied: between(from.denied, to.denied),
+            note: between(from.note, to.note),
+            path,
+            hint,
+            scope: between(from.scope, to.scope),
+        }
     }
 
     fn info_bar(&self, i: &Info) -> InfoBar {
@@ -4881,7 +5054,10 @@ impl App {
 
     fn bar_height_of(&self, page: &Page) -> f32 {
         match page {
-            Page::Drag(_) => self.drag_bar().height,
+            Page::Drag(_) => {
+                self.drag_bar_with(self.denied, self.hint.target > 0.0)
+                    .height
+            }
             Page::Info(i) => self.info_bar(i).height,
         }
     }
@@ -5387,6 +5563,11 @@ impl App {
                 if let Some(r) = change {
                     self.draw_change(g, t, r, &self.fonts.bar_path, 11.2, rows);
                 }
+            }
+            if let Some(r) = layout.hint {
+                let ha = rows * self.hint.x.clamp(0.0, 1.0);
+                let text = self.tr(texts::HINT);
+                self.text(g, text, &self.fonts.bar_path, r, t.sub, ha);
             }
             self.draw_bar_scope(g, t, &layout, rows);
         }
@@ -6573,6 +6754,130 @@ mod grace_tests {
         run(&mut a, 3.0);
         assert!(!a.animating());
         assert!(a.creeping());
+    }
+
+    /// 以 0.1 秒為單位等待 `tenths` 次。
+    fn idle(a: &mut App, tenths: u32) {
+        for _ in 0..tenths {
+            a.hint_tick(0.1);
+        }
+    }
+
+    /// 四角附近沒有可以按的東西。
+    const BLANK: (f32, f32) = (20.0, 200.0);
+
+    #[test]
+    fn 停了四秒才出現說明() {
+        let mut a = app(Mode::Install, false);
+        for step in [1.0, 1.0, 1.0, 0.9] {
+            a.hint_tick(step);
+        }
+        assert_eq!(a.hint.target, 0.0);
+        a.hint_tick(0.1);
+        assert_eq!(a.hint.target, 1.0);
+    }
+
+    #[test]
+    fn 按鍵和按下滑鼠會重新計時() {
+        let mouse: fn(&mut App) = |a| {
+            assert_eq!(a.hit(BLANK.0, BLANK.1), Hit::None);
+            a.mouse_down(BLANK.0, BLANK.1);
+            a.mouse_up(BLANK.0, BLANK.1, false);
+        };
+        for press in [mouse, App::restart_hint_wait] {
+            let mut a = app(Mode::Install, false);
+            a.hint_tick(1.0);
+            a.hint_tick(1.0);
+            a.hint_tick(1.0);
+            press(&mut a);
+            a.hint_tick(1.0);
+            a.hint_tick(1.0);
+            a.mouse_move(BLANK.0 + 30.0, BLANK.1);
+            a.hint_tick(1.0);
+            assert_eq!(a.hint.target, 0.0);
+            a.hint_tick(1.0);
+            assert_eq!(a.hint.target, 1.0);
+        }
+    }
+
+    #[test]
+    fn 按一下圖示立即出現說明() {
+        let mut a = app(Mode::Install, false);
+        a.mouse_down(HOME.0, HOME.1);
+        a.mouse_up(HOME.0, HOME.1, false);
+        assert_eq!(a.hint.target, 1.0);
+        assert!(a.actions.is_empty());
+        run(&mut a, 2.0);
+        assert_eq!(a.hint.target, 1.0);
+    }
+
+    #[test]
+    fn 開始拖曳時說明消失() {
+        let mut a = app(Mode::Install, false);
+        idle(&mut a, 41);
+        a.mouse_down(HOME.0, HOME.1);
+        assert_eq!(a.hint.target, 1.0);
+        a.mouse_move(HOME.0 + 3.0, HOME.1);
+        assert_eq!(a.hint.target, 1.0);
+        a.mouse_move(HOME.0 + 5.0, HOME.1);
+        assert_eq!(a.hint.target, 0.0);
+        a.mouse_up(HOME.0 + 5.0, HOME.1, false);
+        assert_eq!(a.hint.target, 0.0);
+        run(&mut a, 2.0);
+        idle(&mut a, 39);
+        assert_eq!(a.hint.target, 0.0);
+        idle(&mut a, 2);
+        assert_eq!(a.hint.target, 1.0);
+    }
+
+    #[test]
+    fn 不會顯示說明的情況() {
+        let mut denied = app(Mode::Install, false);
+        denied.shot_denied();
+        let mut picking = app(Mode::Install, false);
+        picking.request_pick();
+        let mut working = app(Mode::Install, false);
+        drop_in(&mut working);
+        let mut result = app(Mode::Install, false);
+        result.show_result(&Outcome::Cancelled);
+        let mut change = app(Mode::Install, false);
+        change.tab(false);
+        assert_eq!(change.focus, Some(Stop::Change));
+        let uninstall = app(Mode::Uninstall, false);
+        for mut a in [uninstall, denied, picking, working, result, change] {
+            assert!(!a.hint_waiting());
+            idle(&mut a, 100);
+            assert_eq!(a.hint.target, 0.0);
+        }
+    }
+
+    #[test]
+    fn 焦點移到變更時說明消失() {
+        let mut a = app(Mode::Install, false);
+        idle(&mut a, 41);
+        a.tab(false);
+        assert_eq!(a.focus, Some(Stop::Change));
+        assert_eq!(a.hint.target, 0.0);
+    }
+
+    #[test]
+    fn 顯示說明時按_enter_開始安裝() {
+        let mut a = app(Mode::Install, false);
+        idle(&mut a, 41);
+        a.enter();
+        assert_eq!(a.actions, vec![Action::Start]);
+        assert_eq!(a.hint.target, 0.0);
+    }
+
+    #[test]
+    fn 等待說明期間畫面可以休眠() {
+        let mut a = app(Mode::Install, false);
+        assert!(a.hint_waiting());
+        assert!(!a.animating());
+        idle(&mut a, 41);
+        run(&mut a, 2.0);
+        assert!(!a.hint_waiting());
+        assert!(!a.animating());
     }
 
     /// 以 60 fps 往前走 `secs` 秒（不真的睡）。
@@ -11660,6 +11965,157 @@ mod background_tests {
                 }
             }
         }
+    }
+
+    /// 全部的安裝情況。
+    fn kinds() -> [InstallKind; 5] {
+        let from = |v: &str| v.to_string();
+        [
+            InstallKind::Fresh,
+            InstallKind::Upgrade {
+                from: from("0.1.0"),
+            },
+            InstallKind::Downgrade {
+                from: from("0.3.0"),
+            },
+            InstallKind::Reinstall {
+                from: from("0.2.0"),
+            },
+            InstallKind::Unordered {
+                from: from("build 6"),
+            },
+        ]
+    }
+
+    fn hint_cases(mut check: impl FnMut(App, String)) {
+        for lang in LANGS {
+            for aspect in Aspect::ALL {
+                for backdrop in [None, Some(1.0)] {
+                    for scoped in [false, true] {
+                        for kind in kinds() {
+                            let context =
+                                format!("{lang:?} {aspect:?} {backdrop:?} {scoped} {kind:?}");
+                            let mut s = fresh(lang, aspect, scoped);
+                            s.kind = kind;
+                            check(make(s, backdrop), context);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 說明不和其他內容重疊() {
+        let mut failures = Vec::new();
+        hint_cases(|mut a, context| {
+            a.shot_hint();
+            let l = a.layout;
+            let window = rect(0.0, 0.0, l.w, l.h);
+            let text = a.tr(texts::HINT);
+            let mut others = Vec::new();
+            let (hint, need, room) = if a.backdrop.is_some() {
+                let bar = a.drag_bar();
+                let r = bar.hint.expect("說明");
+                let need = measure(&a.dw, text, &a.fonts.bar_path, 100_000.0).0;
+                others.extend([bar.note, bar.path, bar.scope].into_iter().flatten());
+                // 路徑的文字框右端可能伸到勾選框的範圍以外
+                (r, need, r.right - r.left)
+            } else {
+                let r = a.hint_rect();
+                let need = measure(&a.dw, text, &a.fonts.sub, 100_000.0).0;
+                let half = need / 2.0;
+                let shown = rect(l.w / 2.0 - half, r.top, l.w / 2.0 + half, r.bottom);
+                let ly = App::label_y(l.target.1);
+                let py = ly + a.path_offset();
+                let path_half = a.path_half(l.w, l.target.0);
+                others.push(rect(l.target.0 - 80.0, ly, l.target.0 + 80.0, ly + 16.0));
+                others.push(rect(
+                    l.target.0 - path_half,
+                    py,
+                    l.target.0 + path_half,
+                    py + 16.0,
+                ));
+                others.extend(a.change_rect());
+                if a.s.scope.is_some() {
+                    others.push(a.scope_rect());
+                }
+                if a.downgrade_warning().is_some() {
+                    let dy = l.dy;
+                    others.push(rect(0.0, 340.0 + dy, l.w, 358.0 + dy));
+                }
+                (shown, need, l.w)
+            };
+            if need > room {
+                failures.push(format!("{context}：截斷，需要 {need}，只有 {room}"));
+            }
+            if hint.left < 0.0
+                || hint.top < 0.0
+                || hint.right > window.right
+                || hint.bottom > window.bottom
+            {
+                failures.push(format!("{context}：超出視窗 {hint:?}"));
+            }
+            for o in &others {
+                if overlap(&hint, o) {
+                    failures.push(format!("{context}：重疊 {hint:?} {o:?}"));
+                }
+            }
+        });
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn 說明出現時勾選框不換位置() {
+        let mut failures = Vec::new();
+        hint_cases(|a, context| {
+            if a.backdrop.is_none() || a.s.scope.is_none() {
+                return;
+            }
+            let before = a.drag_bar_with(false, false);
+            let after = a.drag_bar_with(false, true);
+            let (b, f) = (before.scope.expect("勾選框"), after.scope.expect("勾選框"));
+            // 勾選框上緣和路徑上緣的垂直距離
+            let gap = |bar: &DragBar, s: &D2D_RECT_F| bar.path.expect("路徑").top - s.top;
+            // 和路徑同一列時跟著路徑最多上移一列，其他情況最多半列
+            let on_path = |bar: &DragBar, s: &D2D_RECT_F| {
+                // 11 字級單行文字框的筆畫中心，和勾選框的垂直中心相同代表同一列
+                let path = bar.path.expect("路徑").top + (1.0156 - 0.36) * 11.0;
+                (path - (s.top + s.bottom) / 2.0).abs() < 0.01
+            };
+            let moved = (b.top - f.top).abs();
+            let ok = if on_path(&before, &b) && on_path(&after, &f) {
+                moved <= bar::ROW && (gap(&before, &b) - gap(&after, &f)).abs() < 0.01
+            } else {
+                moved <= bar::ROW / 2.0
+            };
+            if b.left != f.left || !ok {
+                failures.push(format!("{context}：{b:?} -> {f:?}"));
+            }
+        });
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// 說明沒有顯示時，版面要和沒有這項功能時相同。
+    #[test]
+    fn 沒有說明時版面不受說明寬度影響() {
+        let mut failures = Vec::new();
+        hint_cases(|mut a, context| {
+            if a.backdrop.is_none() {
+                return;
+            }
+            let now = a.drag_bar();
+            let m = a.measured.as_mut().expect("量好的寬度");
+            let hint_w = std::mem::take(&mut m.hint_w);
+            let old = a.drag_bar();
+            if (now.height, now.scope, now.path) != (old.height, old.scope, old.path) {
+                failures.push(format!(
+                    "{context}：說明寬 {hint_w}，{:?} -> {:?}",
+                    old.scope, now.scope
+                ));
+            }
+        });
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

@@ -633,6 +633,9 @@ fn main() -> ExitCode {
         ),
         ("78-install-cancel-hover", &install, Scene::CancelHover),
         ("79-install-cancelling", &install, Scene::Cancelling),
+        ("80-hint", &install, Scene::Hint),
+        ("81-hint-scope", &scope_off, Scene::Hint),
+        ("82-hint-downgrade", &downgrade, Scene::Hint),
     ];
 
     let shooter = match Shooter::new(lang, scale) {

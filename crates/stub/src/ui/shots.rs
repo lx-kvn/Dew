@@ -26,6 +26,8 @@ pub enum Scene {
     Dragging,
     /// 做事中、進度 40%
     Working,
+    /// 顯示拖曳以外操作的說明
+    Hint,
     /// 安裝中，滑鼠移到「取消」上
     CancelHover,
     /// 按下「取消」之後，正在還原
@@ -188,6 +190,7 @@ impl Shooter {
             Scene::Initial => {}
             Scene::Dragging => app.shot_dragging(),
             Scene::Working => app.shot_working(),
+            Scene::Hint => app.shot_hint(),
             Scene::CancelHover => app.shot_cancel_hover(),
             Scene::Cancelling => app.shot_cancelling(),
             Scene::Grace => app.shot_grace(),
