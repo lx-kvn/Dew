@@ -71,6 +71,20 @@ pwsh -File scripts/update-key.ps1 check -Public 備用金鑰的公鑰 -Clipboard
 
 公鑰會寫進 `crates/packager/update-keys.txt`。
 
+## 設定簽署工具
+
+簽署工具以 Windows Hello 確認之後，使用加密保存的密碼簽署更新。決定和限制在 ADR-0021 第 9 節。簽署工具本身由任務單 212 製作，完成之前仍然由使用者自己輸入密碼簽署。
+
+每台電腦只需要設定一次。先讓環境變數 `DEW_UPDATE_KEY` 指向主要金鑰的檔案，再執行下列指令。
+
+```powershell
+pwsh -File scripts/signing-setup.ps1
+```
+
+指令碼會要求輸入主要金鑰的密碼，並以 Windows Hello 確認數次。密碼加密之後保存在 `%LOCALAPPDATA%\DewRelease\signing.json`。
+
+重新設定時加上 `-Reset`，例如更換密碼，或重設 Windows Hello 的 PIN 之後無法解密。指令碼會先詢問，輸入 `y` 之後才刪除保存的密碼和憑證。
+
 ## 確認備份的紀錄
 
 每次發布時查看最近的日期。超過六個月時，重新執行第 5 步。這裡只記錄日期和結果，不記錄保存的位置。
