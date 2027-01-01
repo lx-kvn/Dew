@@ -8,6 +8,7 @@
 //! 版面照舊專案（600×420、圖示 90、三欄），文字原則見實驗 05 的 README。
 
 mod bar;
+mod clipboard;
 mod gfx;
 mod pick;
 mod shots;

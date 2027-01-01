@@ -340,7 +340,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 |---|---|---|---|---|---|
 | [211](m9/211-signing-password-lock.md) | 以 Windows Hello 保護主要金鑰的密碼 | 否 | Sonnet | Opus 逐行審查 | 完成 |
 | [212](m9/212-sign-release.md) | 只能簽署新版本草稿的工具 | 否 | Sonnet | Opus 逐行審查，視窗由使用者確認 | 完成 |
-| [213](m9/213-result-page-keys.md) | 結果頁的「取消」、Esc、鍵盤捲動和複製 | 否 | DeepSeek | Opus | 待做 |
+| [213](m9/213-result-page-keys.md) | 結果頁的「取消」、Esc、鍵盤捲動和複製 | 否 | DeepSeek、Sonnet | Opus | 完成 |
 | [214](m9/214-cancel-link.md) | 安裝中的「取消」和緩慢前進的進度條 | 否 | DeepSeek | Opus，畫面由使用者確認 | 待做 |
 | [215](m9/215-drag-hint.md) | 需要時才提示拖曳以外的操作 | 否 | DeepSeek | Opus，畫面由使用者確認 | 待做 |
 | [216](m9/216-cancel-build.md) | 製作期間可以取消 | 否 | Sonnet | Opus 逐行審查，畫面由使用者確認 | 待做 |

@@ -20,9 +20,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result};
 
+use super::clipboard;
 use super::gfx::{BackgroundSources, Fonts, Gfx, IconSources, arrow_kind};
 use super::texts;
-use super::view::{Action, App, ICON, InUseSlot, RecycledSlot};
+use super::view::{Action, App, ICON, InUseSlot, RecycledSlot, ScrollKey};
 use super::{Arrow, Mode, Outcome, Recycled, Screen, Worker, pick};
 use crate::busy::BusyApp;
 use crate::product::PRODUCT_NAME;
@@ -551,7 +552,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         WM_KEYDOWN => {
             with_app(|a| match VIRTUAL_KEY(wp.0 as u16) {
-                VK_ESCAPE => a.request_close(),
+                // 按住不放時不可以先回到拖曳頁，又接著關閉視窗
+                VK_ESCAPE if is_repeat(lp) => {}
+                VK_ESCAPE => a.escape(),
+                // 按住不放可以連續捲動清單
+                VK_UP => a.scroll_key(ScrollKey::LineUp),
+                VK_DOWN => a.scroll_key(ScrollKey::LineDown),
+                VK_PRIOR => a.scroll_key(ScrollKey::PageUp),
+                VK_NEXT => a.scroll_key(ScrollKey::PageDown),
+                VK_HOME => a.scroll_key(ScrollKey::Start),
+                VK_END => a.scroll_key(ScrollKey::End),
                 // 按住不放不可以連續按下按鈕，否則下一個畫面的按鈕在使用者看到之前就被按下
                 VK_RETURN | VK_SPACE if is_repeat(lp) => {}
                 VK_RETURN => a.enter(),
@@ -561,6 +571,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     a.tab(shift < 0);
                 }
                 VK_SPACE => a.space(),
+                VK_C if !is_repeat(lp) => {
+                    // SAFETY: 只讀取目前執行緒的按鍵狀態
+                    let (ctrl, alt) = unsafe {
+                        (
+                            GetKeyState(i32::from(VK_CONTROL.0)) < 0,
+                            GetKeyState(i32::from(VK_MENU.0)) < 0,
+                        )
+                    };
+                    if ctrl && !alt {
+                        a.copy();
+                    }
+                }
                 _ => {}
             });
             invalidate(hwnd);
@@ -985,6 +1007,9 @@ fn run_inner(screen: Screen, mut work: impl Worker, options: RunOptions) -> Resu
                         work.set_desktop_shortcut(present, notifier(0))
                     }
                     Action::RecycleKept => work.recycle_kept(notifier(0)),
+                    Action::Copy(text) => {
+                        let _ = clipboard::set_text(hwnd, &text);
+                    }
                 }
             }
             if quit {

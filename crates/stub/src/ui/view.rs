@@ -720,6 +720,19 @@ pub enum Action {
     PickLocation,
     /// 採用建議的安裝位置
     UseSuggested,
+    /// 按了 Ctrl+C：內文是結果頁的標題、說明和清單
+    Copy(String),
+}
+
+/// 鍵盤捲動清單的方式。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScrollKey {
+    LineUp,
+    LineDown,
+    PageUp,
+    PageDown,
+    Start,
+    End,
 }
 
 pub struct App {
@@ -1857,7 +1870,6 @@ impl App {
             None => self.tr(texts::TITLE_END_FAILED_MANY).to_string(),
         };
         let retry = || btn(self.tr(texts::RETRY), Act::RetryEnd, true);
-        let close = || btn(self.tr(texts::CLOSE), Act::Done, false);
         let cancel = || btn(self.tr(texts::CANCEL), Act::Done, false);
         let force = || Btn {
             danger: true,
@@ -1868,25 +1880,25 @@ impl App {
             (
                 self.title(texts::TITLE_SYSTEM, &[("n", n)], "n"),
                 pick(texts::MSG_SYSTEM, texts::MSG_SYSTEM_MANY),
-                vec![close(), retry()],
+                vec![cancel(), retry()],
             )
         } else if explorer {
             (
                 self.title(texts::TITLE_EXPLORER, &[("n", n)], "n"),
                 self.trf(texts::MSG_EXPLORER, &[("n", n)]),
-                vec![close(), retry()],
+                vec![cancel(), retry()],
             )
         } else if protected {
             (
                 running_title(),
                 pick(texts::MSG_FORCE_FAILED, texts::MSG_FORCE_FAILED_MANY),
-                vec![close(), retry()],
+                vec![cancel(), retry()],
             )
         } else if stage == Stage::ForceFailed {
             (
                 failed_title(),
                 pick(texts::MSG_FORCE_FAILED, texts::MSG_FORCE_FAILED_MANY),
-                vec![close(), retry()],
+                vec![cancel(), retry()],
             )
         } else if stage == Stage::Left {
             (
@@ -1905,8 +1917,7 @@ impl App {
                 running_title(),
                 pick(texts::MSG_MUST_END, texts::MSG_MUST_END_MANY),
                 vec![
-                    // 英文版的「Close」容易和「Close and continue」混淆。
-                    btn(self.tr(texts::END_CANCEL), Act::Done, false),
+                    cancel(),
                     btn(self.tr(texts::END_CONTINUE), Act::EndApps, true),
                 ],
             )
@@ -2657,7 +2668,7 @@ impl App {
         self.last_tick = Instant::now();
     }
 
-    /// 關閉鈕、Esc、系統的關閉（Alt+F4）都走這裡。
+    /// 關閉鈕、系統的關閉（Alt+F4），以及沒有「取消」按鈕可退回的畫面的 Esc 都走這裡。
     /// 安裝中：要求取消並還原（只要求一次，之後按了沒反應）；解除安裝真的開始做之後：沒反應；
     /// 其他時候（包含解除安裝的倒數期間，核心還沒被叫到）：關視窗。
     pub fn request_close(&mut self) {
@@ -2667,6 +2678,20 @@ impl App {
             self.cancelling = true;
             self.actions.push(Action::Cancel);
         }
+    }
+
+    /// Esc：有「取消」按鈕可以退回的頁面（撞名和無法使用安裝位置）按下那顆按鈕，
+    /// 正在換頁時不做任何事；其他情況和關閉鈕相同。
+    pub fn escape(&mut self) {
+        if let Page::Info(i) = &self.page
+            && let Some(n) = i.buttons.iter().position(|b| b.act == Act::Back)
+        {
+            if self.prev.is_none() {
+                self.activate(Hit::Button(n));
+            }
+            return;
+        }
+        self.request_close();
     }
 
     /// 關閉鈕要不要變暗（解除安裝開始做之後不能關；倒數期間還能關，不變暗）。
@@ -3214,15 +3239,91 @@ impl App {
         if self.hit(x, y) != Hit::Box {
             return;
         }
-        let staged = match &self.page {
-            Page::Info(i) if self.backdrop.is_some() => Some(self.bar_max_scroll(i)),
-            _ => None,
+        let max = match &self.page {
+            Page::Info(i) => self.max_scroll_of(i),
+            _ => return,
         };
         if let Page::Info(i) = &mut self.page {
-            let max = staged.unwrap_or_else(|| i.max_scroll());
             i.scroll.target = (i.scroll.target - delta / 120.0 * LINE_H * 2.0).clamp(0.0, max);
             self.last_tick = Instant::now();
         }
+    }
+
+    /// 以鍵盤捲動結果頁的清單。清單不需要捲動、不在結果頁或正在換頁時沒有作用。
+    pub fn scroll_key(&mut self, key: ScrollKey) {
+        if self.prev.is_some() {
+            return;
+        }
+        let was_animating = self.animating();
+        let target = {
+            let Page::Info(i) = &self.page else {
+                return;
+            };
+            if i.lines.is_empty() {
+                return;
+            }
+            let max = self.max_scroll_of(i);
+            if max <= 0.0 {
+                return;
+            }
+            let staged = self.backdrop.is_some();
+            let line = if staged { bar::LINE } else { LINE_H };
+            let visible = if staged {
+                self.info_bar(i).list.map_or(0.0, |r| r.bottom - r.top) - bar::LIST_PAD_Y * 2.0
+            } else {
+                i.box_target() - BOX_PAD * 2.0
+            };
+            let step = (visible - line).max(line);
+            let target = match key {
+                ScrollKey::LineUp => i.scroll.target - line,
+                ScrollKey::LineDown => i.scroll.target + line,
+                ScrollKey::PageUp => i.scroll.target - step,
+                ScrollKey::PageDown => i.scroll.target + step,
+                ScrollKey::Start => 0.0,
+                ScrollKey::End => max,
+            };
+            target.clamp(0.0, max)
+        };
+        let Page::Info(i) = &mut self.page else {
+            return;
+        };
+        if i.scroll.target == target {
+            return;
+        }
+        i.scroll.target = target;
+        // 畫面睡著時 last_tick 是舊的，要把時間重設；正在動畫時不能重設，做法和
+        // `update_scope_targets` 相同。
+        if !was_animating {
+            self.last_tick = Instant::now();
+        }
+    }
+
+    /// Ctrl+C：把結果頁的內容放進 `Action::Copy`。不能複製時不送任何動作。
+    pub fn copy(&mut self) {
+        if let Some(text) = self.copy_text() {
+            self.actions.push(Action::Copy(text));
+        }
+    }
+
+    /// 結果頁可以複製的文字：標題、說明和清單的全部項目，以 `\r\n` 分隔。
+    /// 不是結果頁或正在換頁時是 `None`。
+    fn copy_text(&self) -> Option<String> {
+        if self.prev.is_some() {
+            return None;
+        }
+        let Page::Info(i) = &self.page else {
+            return None;
+        };
+        let msg = i.msg.replace('\n', "\r\n");
+        let mut parts: Vec<&str> = Vec::new();
+        if !i.title.is_empty() {
+            parts.push(&i.title);
+        }
+        if !msg.is_empty() {
+            parts.push(&msg);
+        }
+        parts.extend(i.lines.iter().map(String::as_str).filter(|s| !s.is_empty()));
+        Some(parts.join("\r\n"))
     }
 
     /// Enter：焦點在「變更…」、「復原」或結果頁的按鈕時按下它。焦點在勾選框或沒有焦點時
@@ -4574,6 +4675,14 @@ impl App {
         (i.lines.len() as f32 * bar::LINE + bar::LIST_PAD_Y * 2.0 - shown).max(0.0)
     }
 
+    fn max_scroll_of(&self, i: &Info) -> f32 {
+        if self.backdrop.is_some() {
+            self.bar_max_scroll(i)
+        } else {
+            i.max_scroll()
+        }
+    }
+
     fn bar_height_of(&self, page: &Page) -> f32 {
         match page {
             Page::Drag(_) => self.drag_bar().height,
@@ -5533,7 +5642,7 @@ mod grace_tests {
         assert_eq!(i.title, "「Haze」正在執行");
         assert_eq!(i.msg, "必須結束「Haze」才能繼續。");
         assert!(i.lines.is_empty());
-        assert_eq!(buttons(&i), [("關閉", false), ("結束並繼續", true)]);
+        assert_eq!(buttons(&i), [("取消", false), ("結束並繼續", true)]);
     }
 
     #[test]
@@ -5543,7 +5652,7 @@ mod grace_tests {
         assert_eq!(i.title, "有程式正在使用「Haze」");
         assert_eq!(i.msg, "必須結束下列程式才能繼續：");
         assert_eq!(i.lines, vec!["A".to_string(), "B".to_string()]);
-        assert_eq!(buttons(&i), [("關閉", false), ("結束並繼續", true)]);
+        assert_eq!(buttons(&i), [("取消", false), ("結束並繼續", true)]);
     }
 
     fn kinds(apps: &[(&str, BusyKind)]) -> Vec<BusyApp> {
@@ -5581,9 +5690,9 @@ mod grace_tests {
     fn 程式開著時的頁面() {
         use BusyKind::*;
         let a = app(Mode::Install, false);
-        let end = [("關閉", false), ("結束並繼續", true)];
+        let end = [("取消", false), ("結束並繼續", true)];
         let force = [("取消", false), ("強制結束", false), ("再試一次", true)];
-        let retry = [("關閉", false), ("再試一次", true)];
+        let retry = [("取消", false), ("再試一次", true)];
         let one = kinds(&[("甲", Window)]);
         let two = kinds(&[("甲", Window), ("乙", NoWindow)]);
         for first in [
@@ -5693,7 +5802,7 @@ mod grace_tests {
     #[test]
     fn 檔案總管和系統服務沒有結束的按鈕() {
         use BusyKind::*;
-        let retry = [("關閉", false), ("再試一次", true)];
+        let retry = [("取消", false), ("再試一次", true)];
         let mut a = app(Mode::Install, false);
         a.show_result(&Outcome::InstallInUse(kinds(&[
             ("甲", Window),
@@ -5725,7 +5834,7 @@ mod grace_tests {
     #[test]
     fn 權限不足的程式沒有結束的按鈕() {
         use BusyKind::*;
-        let retry = [("關閉", false), ("再試一次", true)];
+        let retry = [("取消", false), ("再試一次", true)];
         let stages = |apps: &[BusyApp]| {
             [
                 Outcome::InstallInUse(apps.to_vec()),
@@ -5796,7 +5905,7 @@ mod grace_tests {
             "Haze",
             BusyKind::Protected,
         )])));
-        assert_eq!(buttons(&protected)[0], ("Close", false));
+        assert_eq!(buttons(&protected)[0], ("Cancel", false));
     }
 
     /// 顯示程式正在執行的頁面，按下第 `n` 顆按鈕。
@@ -8662,6 +8771,301 @@ mod grace_tests {
                 assert!(b.bottom <= d.top, "{lang:?} {} {}", b.bottom, d.top);
             }
         }
+    }
+
+    // ---------- 213：結果頁的「取消」、Esc、鍵盤捲動和複製 ----------
+
+    #[test]
+    fn 程式正在使用檔案的每一種頁面都使用取消() {
+        use BusyKind::*;
+        let window = kinds(&[("甲", Window)]);
+        let cases: Vec<(&str, Vec<BusyApp>, Stage)> = vec![
+            ("一般程式", window.clone(), Stage::First),
+            ("沒有視窗的程式", kinds(&[("甲", NoWindow)]), Stage::First),
+            ("檔案總管", kinds(&[("檔案總管", Explorer)]), Stage::First),
+            ("系統服務", kinds(&[("服務甲", System)]), Stage::First),
+            ("權限不足", kinds(&[("甲", Protected)]), Stage::First),
+            ("結束後仍在執行", window.clone(), Stage::Left),
+            ("強制結束後仍在執行", window, Stage::ForceFailed),
+        ];
+        for lang in Lang::ALL {
+            let a = app_lang(lang, Mode::Install, false);
+            for (name, apps, stage) in &cases {
+                let (info, _) = a.busy_page(apps, *stage);
+                let done: Vec<&Btn> = info.buttons.iter().filter(|b| b.act == Act::Done).collect();
+                assert_eq!(done.len(), 1, "{lang:?} {name}");
+                assert_eq!(
+                    done[0].label.as_str(),
+                    texts::CANCEL.get(lang),
+                    "{lang:?} {name}"
+                );
+                assert!(!done[0].primary, "{lang:?} {name}");
+            }
+        }
+    }
+
+    fn conflict_page() -> App {
+        let mut a = app_with(
+            InstallKind::Fresh,
+            "0.2.0",
+            conflict("Haze", Some("Haze 2")),
+        );
+        drop_in(&mut a);
+        run(&mut a, 1.0);
+        a.actions.clear();
+        a
+    }
+
+    #[test]
+    fn 撞名的頁面按_esc_回到拖曳頁() {
+        let mut a = conflict_page();
+        assert!(matches!(a.page, Page::Info(_)), "應該顯示撞名的頁面");
+        a.escape();
+        assert!(matches!(a.page, Page::Drag(_)));
+        assert!(!a.quit);
+        assert!(a.actions.is_empty(), "{:?}", a.actions);
+    }
+
+    #[test]
+    fn 無法使用安裝位置的頁面按_esc_回到拖曳頁() {
+        for suggested in [None, Some("D:\\Program Files\\Haze")] {
+            let mut a = app(Mode::Install, false);
+            a.location_result(Location::Refused {
+                reason: LocationReason::Shared,
+                suggested: suggested.map(str::to_string),
+            });
+            run(&mut a, 1.0);
+            a.actions.clear();
+            a.escape();
+            assert!(matches!(a.page, Page::Drag(_)), "{suggested:?}");
+            assert!(!a.quit, "{suggested:?}");
+            assert!(a.actions.is_empty(), "{suggested:?}: {:?}", a.actions);
+        }
+    }
+
+    #[test]
+    fn 撞名的頁面按關閉鈕仍然關閉視窗() {
+        let mut a = conflict_page();
+        a.request_close();
+        assert!(a.quit);
+        assert!(!a.actions.contains(&Action::Cancel));
+    }
+
+    #[test]
+    fn 換頁期間按_esc_不關閉撞名的頁面() {
+        let mut a = app_with(
+            InstallKind::Fresh,
+            "0.2.0",
+            conflict("Haze", Some("Haze 2")),
+        );
+        let info = a.conflict_info();
+        a.go_to(Page::Info(info));
+        assert!(a.prev.is_some());
+        let title = title_of(&a).to_string();
+        let acts: Vec<Act> = match &a.page {
+            Page::Info(i) => i.buttons.iter().map(|b| b.act).collect(),
+            Page::Drag(_) => panic!("應該顯示撞名的頁面"),
+        };
+        a.actions.clear();
+        a.escape();
+        assert!(!a.quit);
+        assert_eq!(title_of(&a), title);
+        let Page::Info(i) = &a.page else {
+            panic!("頁面不應該改變");
+        };
+        assert_eq!(i.buttons.iter().map(|b| b.act).collect::<Vec<_>>(), acts);
+        assert!(a.prev.is_some());
+        assert!(a.actions.is_empty());
+    }
+
+    #[test]
+    fn 其他畫面按_esc_和關閉鈕相同() {
+        let mut a = app(Mode::Install, false);
+        a.escape();
+        assert!(a.quit);
+        assert!(a.actions.is_empty());
+
+        let mut a = app(Mode::Install, false);
+        drop_in(&mut a);
+        assert!(a.working);
+        a.actions.clear();
+        a.escape();
+        assert!(!a.quit);
+        assert_eq!(a.actions, vec![Action::Cancel]);
+        a.escape();
+        assert!(!a.quit);
+        assert_eq!(a.actions, vec![Action::Cancel], "只要求一次取消");
+    }
+
+    fn many_kept(n: usize) -> Outcome {
+        Outcome::Installed {
+            kept: (0..n)
+                .map(|i| Item::Path(format!("item {i}.txt")))
+                .collect(),
+            left_behind: false,
+            desktop_shortcut: false,
+        }
+    }
+
+    const SCROLL_KEYS: [ScrollKey; 6] = [
+        ScrollKey::LineUp,
+        ScrollKey::LineDown,
+        ScrollKey::PageUp,
+        ScrollKey::PageDown,
+        ScrollKey::Start,
+        ScrollKey::End,
+    ];
+
+    #[test]
+    fn 鍵盤可以捲動清單() {
+        for backdrop in [None, Some(1.0)] {
+            let mut a = app(Mode::Install, false);
+            a.set_backdrop(backdrop);
+            a.show_result(&many_kept(20));
+            a.actions.clear();
+            let Page::Info(i) = &a.page else {
+                panic!("應該是結果頁");
+            };
+            let line = if backdrop.is_some() {
+                bar::LINE
+            } else {
+                LINE_H
+            };
+            let max = if backdrop.is_some() {
+                a.bar_max_scroll(i)
+            } else {
+                i.max_scroll()
+            };
+            let visible = if backdrop.is_some() {
+                let list = a.info_bar(i).list.expect("清單");
+                list.bottom - list.top - bar::LIST_PAD_Y * 2.0
+            } else {
+                i.box_target() - BOX_PAD * 2.0
+            };
+            assert_eq!(visible, 5.0 * line, "{backdrop:?}");
+            assert!(max > 0.0, "{backdrop:?}");
+            let step = (visible - line).max(line);
+            let target = |a: &App| {
+                let Page::Info(i) = &a.page else {
+                    panic!("應該是結果頁");
+                };
+                i.scroll.target
+            };
+            assert_eq!(target(&a), 0.0, "{backdrop:?}");
+            for key in [ScrollKey::Start, ScrollKey::LineUp, ScrollKey::PageUp] {
+                a.scroll_key(key);
+                assert_eq!(target(&a), 0.0, "{backdrop:?} {key:?}");
+            }
+            a.scroll_key(ScrollKey::LineDown);
+            assert_eq!(target(&a), line, "{backdrop:?}");
+            a.scroll_key(ScrollKey::LineDown);
+            assert_eq!(target(&a), 2.0 * line, "{backdrop:?}");
+            a.scroll_key(ScrollKey::LineUp);
+            assert_eq!(target(&a), line, "{backdrop:?}");
+            a.scroll_key(ScrollKey::PageDown);
+            assert_eq!(target(&a), (line + step).min(max), "{backdrop:?}");
+            a.scroll_key(ScrollKey::PageUp);
+            assert_eq!(target(&a), line, "{backdrop:?}");
+            a.scroll_key(ScrollKey::End);
+            assert_eq!(target(&a), max, "{backdrop:?}");
+            a.scroll_key(ScrollKey::LineDown);
+            assert_eq!(target(&a), max, "{backdrop:?}");
+            a.scroll_key(ScrollKey::PageDown);
+            assert_eq!(target(&a), max, "{backdrop:?}");
+            a.scroll_key(ScrollKey::LineUp);
+            assert_eq!(target(&a), (max - line).max(0.0), "{backdrop:?}");
+            a.scroll_key(ScrollKey::PageUp);
+            assert_eq!(target(&a), (max - line - step).max(0.0), "{backdrop:?}");
+            a.scroll_key(ScrollKey::Start);
+            assert_eq!(target(&a), 0.0, "{backdrop:?}");
+            a.scroll_key(ScrollKey::PageDown);
+            assert_eq!(target(&a), step.min(max), "{backdrop:?}");
+        }
+    }
+
+    #[test]
+    fn 清單不需要捲動時按鍵沒有作用() {
+        for backdrop in [None, Some(1.0)] {
+            let mut one = app(Mode::Install, false);
+            one.set_backdrop(backdrop);
+            one.show_result(&many_kept(1));
+            let mut none = app(Mode::Install, false);
+            none.set_backdrop(backdrop);
+            none.show_result(&Outcome::Cancelled);
+            for a in [&mut one, &mut none] {
+                a.actions.clear();
+                let tick = a.last_tick;
+                for key in SCROLL_KEYS {
+                    a.scroll_key(key);
+                    let Page::Info(i) = &a.page else {
+                        panic!("應該是結果頁");
+                    };
+                    assert_eq!(i.scroll.target, 0.0, "{backdrop:?} {key:?}");
+                }
+                assert_eq!(a.last_tick, tick, "{backdrop:?}");
+                assert!(a.actions.is_empty(), "{backdrop:?}");
+            }
+        }
+        let mut a = app(Mode::Install, false);
+        a.actions.clear();
+        let tick = a.last_tick;
+        for key in SCROLL_KEYS {
+            a.scroll_key(key);
+            assert!(matches!(&a.page, Page::Drag(d) if d.phase == Phase::Idle));
+        }
+        assert_eq!(a.last_tick, tick);
+        assert!(a.actions.is_empty());
+    }
+
+    #[test]
+    fn 複製的內容包含標題_說明和全部項目() {
+        let mut a = app(Mode::Install, false);
+        let mut info = a.info(
+            Glyph::Info,
+            "標題".into(),
+            "第一行\n第二行。第三行。".into(),
+            vec!["項目一".into(), "項目二".into(), "項目三".into()],
+            Vec::new(),
+        );
+        info.msg_draw = "繪製用的換行\n不可以複製".into();
+        a.page = Page::Info(info);
+        a.prev = None;
+        a.actions.clear();
+        a.copy();
+        assert_eq!(
+            a.actions,
+            vec![Action::Copy(
+                "標題\r\n第一行\r\n第二行。第三行。\r\n項目一\r\n項目二\r\n項目三".into()
+            )]
+        );
+
+        let info = a.info(
+            Glyph::Info,
+            "只有標題".into(),
+            String::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        a.page = Page::Info(info);
+        a.actions.clear();
+        a.copy();
+        assert_eq!(a.actions, vec![Action::Copy("只有標題".into())]);
+
+        let mut a = conflict_page();
+        let info = a.info_for(&Outcome::Cancelled);
+        a.go_to(Page::Info(info));
+        assert!(a.prev.is_some());
+        a.actions.clear();
+        a.copy();
+        assert!(a.actions.is_empty(), "換頁期間不能複製");
+    }
+
+    #[test]
+    fn 拖曳頁不能複製() {
+        let mut a = app(Mode::Install, false);
+        a.actions.clear();
+        a.copy();
+        assert!(a.actions.is_empty());
     }
 }
 
