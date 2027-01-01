@@ -25,7 +25,7 @@
 | `.claude/skills/` | 只有特定工作才需要的規則，Claude Code 和 OpenCode 共用 |
 | `docs/hig-gaps.md` | 介面目前不符合 Apple 人機介面指南的地方，包含使用者已經決定的做法 |
 | `docs/vm-testing.md` | 虛擬機自動測試的工具、規則和已決定的做法 |
-| `docs/update-keys.md` | 更新金鑰的產生、備份和確認紀錄。指令只能由使用者執行 |
+| `docs/update-keys.md` | 更新金鑰的產生、備份和確認紀錄。除了 `scripts/sign-release.ps1`，指令只能由使用者執行 |
 | `experiments/NN-名稱/` | 技術驗證 |
 
 **舊專案是參考書，不是規則**：`../../mac-style-windows-installer_專案/mac-style-windows-installer`（相對 repo 根目錄）。它的 ADR、`CONTEXT.md`、`docs/investigations/` 可以查踩過的坑，但它的 `CLAUDE.md`、commit 規範、文件放法都不適用這裡。兩邊不相容（ADR-0003）。

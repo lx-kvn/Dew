@@ -1,6 +1,6 @@
 # 211：以 Windows Hello 保護主要金鑰的密碼
 
-- 狀態：進行中。程式和自動測試已經完成，Windows Hello 的實際流程等使用者設定時確認
+- 狀態：完成（commit 標題「以 Windows Hello 保護簽署更新的密碼」）。使用者在 2027-01-02 完成設定，通過 Windows Hello 之後可以解密
 - 危險區：否
 - 建議模型：Sonnet
 - 審查：Opus 逐行審查

@@ -42,6 +42,6 @@ pwsh -File experiments/28-hello-sign/test.ps1 delete
 
 ## 還沒驗證
 
-- OpenCode 能否使用相同的憑證。任務單 212 完成時確認。
+- OpenCode 能否使用相同的憑證。2027-01-02 只確認 OpenCode 可以執行簽署工具，當時沒有草稿，所以沒有使用憑證。
 - 重設 PIN 之後憑證是否失效。
 - Windows Hello 的視窗是否會顯示在最前面。
