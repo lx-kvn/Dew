@@ -1663,9 +1663,12 @@ fn do_action(hwnd: HWND, hit: Hit) {
             with_app(|a| a.set_dark_view(hit == Hit::StageDarkView));
         }
         Hit::CopyError => {
-            if let Some(text) = with_app(|a| a.copy_text()).flatten() {
-                // 複製失敗時不顯示任何畫面
-                let _ = ui::clipboard::set_text(hwnd, &text);
+            // 剪貼簿確實寫入成功才顯示「已複製」。失敗時不顯示任何畫面
+            if let Some(text) = with_app(|a| a.copy_text()).flatten()
+                && ui::clipboard::set_text(hwnd, &text).is_ok()
+            {
+                with_app(|a| a.copied());
+                invalidate(hwnd);
             }
         }
         Hit::BuildCancel => {

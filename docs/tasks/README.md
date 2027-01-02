@@ -346,6 +346,7 @@ M4 的決定都在 ADR-0013（2026-12-15 使用者同意）。原本給 Sonnet �
 | [216](m9/216-cancel-build.md) | 製作期間可以取消 | 否 | Sonnet | Opus 逐行審查，畫面由使用者確認 | 完成 |
 | [217](m9/217-fail-message.md) | 失敗的訊息可以完整閱讀和複製 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
 | [218](m9/218-required-and-tab-error.md) | 標示必填的欄位和有錯誤的分頁 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
+| [219](m9/219-copy-feedback.md) | 複製成功時按鈕顯示「已複製」 | 否 | Sonnet | Opus，畫面由使用者確認 | 完成 |
 
 ## 全部單子共用的規定
 

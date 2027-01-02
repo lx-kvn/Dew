@@ -550,7 +550,11 @@ fn centered(w: f32, y: f32, h: f32) -> D2D_RECT_F {
 
 /// 左右兩個按鈕：（左、右），等寬、間距 [`BTN_GAP`]，整排置中。
 fn button_pair(y: f32, labels: [&str; 2]) -> (D2D_RECT_F, D2D_RECT_F) {
-    let w = button_width(&labels);
+    pair_of_width(y, button_width(&labels))
+}
+
+/// 左右兩個寬 `w` 的按鈕，間距 [`BTN_GAP`]，整排置中。
+fn pair_of_width(y: f32, w: f32) -> (D2D_RECT_F, D2D_RECT_F) {
     let left = ((W - (2.0 * w + BTN_GAP)) / 2.0).round();
     (
         rect(left, y, left + w, y + BTN_H),
@@ -719,7 +723,13 @@ pub fn fail_layout(lines: usize, lang: Lang) -> FailLayout {
         (centered(MSG_W, y, msg_h), None)
     };
     y += msg_h + 24.0;
-    let (copy, back) = button_pair(y, [texts::COPY.get(lang), LABEL_BACK.get(lang)]);
+    // 寬度也算進「已複製」，按鈕的文字更換時位置和寬度才不會改變
+    let w = button_width(&[
+        texts::COPY.get(lang),
+        texts::COPIED.get(lang),
+        LABEL_BACK.get(lang),
+    ]);
+    let (copy, back) = pair_of_width(y, w);
     FailLayout {
         icon,
         title,
@@ -999,6 +1009,8 @@ pub struct App {
     pub(crate) read_reduced: fn() -> bool,
     /// 「做完才能關閉」顯示到什麼時候
     hint_until: Option<Instant>,
+    /// 「已複製」顯示到什麼時候
+    copied_until: Option<Instant>,
     /// 背景做完了，等進度條跑到底再換頁
     finishing: Option<Built>,
     /// 已經要求取消，正在等背景停下來
@@ -1135,6 +1147,7 @@ impl App {
             reduced: false,
             read_reduced: system_reduced_motion,
             hint_until: None,
+            copied_until: None,
             finishing: None,
             cancelling: false,
             fail_lines: 1,
@@ -1595,6 +1608,14 @@ impl App {
             FailScroll::Top => 0.0,
             FailScroll::Bottom => f32::MAX,
         })
+    }
+
+    /// 內容已經放進剪貼簿，「複製」按鈕的文字改成「已複製」兩秒。
+    pub fn copied(&mut self) {
+        if self.page == Page::Failed {
+            self.copied_until = Some(Instant::now() + std::time::Duration::from_secs(2));
+            self.kick();
+        }
     }
 
     /// 「複製」放進剪貼簿的內容：標題和完整的訊息。不在失敗頁時是 `None`。
@@ -2891,6 +2912,13 @@ impl App {
                 moving = true;
             }
         }
+        if let Some(t) = self.copied_until {
+            if now >= t {
+                self.copied_until = None;
+            } else {
+                moving = true;
+            }
+        }
         self.moving = moving;
         if !moving {
             self.last_tick = None;
@@ -2925,6 +2953,7 @@ impl App {
         self.bar = Spring::new(0.0, 0.3, 1.0);
         self.bytes = (0, 0);
         self.hint_until = None;
+        self.copied_until = None;
         self.finishing = None;
         self.cancelling = false;
         self.built = None;
@@ -3027,6 +3056,7 @@ impl App {
     pub fn back(&mut self) {
         self.page = Page::Form;
         self.fail = None;
+        self.copied_until = None;
         self.leave_page();
     }
 
@@ -3416,7 +3446,12 @@ impl App {
                         }
                         (None, _) => {}
                     }
-                    button(Hit::CopyError, texts::COPY.get(self.lang), false);
+                    let copy = if self.copied_until.is_some() {
+                        texts::COPIED
+                    } else {
+                        texts::COPY
+                    };
+                    button(Hit::CopyError, copy.get(self.lang), false);
                     button(Hit::Back, LABEL_BACK.get(self.lang), true);
                 }
             }
@@ -5278,6 +5313,45 @@ mod tests {
                 );
                 assert_eq!(width(&l.copy), width(&l.back));
                 assert!(l.copy.right < l.back.left);
+            }
+        }
+    }
+
+    #[test]
+    fn 複製成功顯示兩秒() {
+        let (mut app, _) = app_failed("失敗");
+        app.copied();
+        assert!(app.copied_until.is_some());
+        assert!(app.animating());
+        let later = Instant::now() + std::time::Duration::from_secs(3);
+        app.step_dt(1.0 / 60.0, later);
+        assert_eq!(app.copied_until, None);
+        assert!(!app.animating());
+    }
+
+    #[test]
+    fn 不在失敗頁時不顯示已複製() {
+        let mut app = app_with_form();
+        app.copied();
+        assert_eq!(app.copied_until, None);
+    }
+
+    #[test]
+    fn 返回之後不再顯示已複製() {
+        let (mut app, _) = app_failed("失敗");
+        app.copied();
+        app.back();
+        assert_eq!(app.copied_until, None);
+    }
+
+    #[test]
+    fn 複製按鈕放得下兩種文字() {
+        for lang in Lang::ALL {
+            let fonts = Fonts::new(&factory(), lang).unwrap();
+            let room = width(&fail_layout(1, lang).copy);
+            for label in [texts::COPY, texts::COPIED, LABEL_BACK] {
+                let need = fonts.measure(label.get(lang), &fonts.button).0;
+                assert!(need < room, "{lang:?}：需要 {need}，只有 {room}");
             }
         }
     }

@@ -499,6 +499,12 @@ ui::texts! {
         en: "Copy",
         ja: "コピー",
     }
+    COPIED {
+        tw: "已複製",
+        cn: "已复制",
+        en: "Copied",
+        ja: "コピーしました",
+    }
     REQUIRED {
         tw: "必填",
         cn: "必填",
