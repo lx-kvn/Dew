@@ -22,7 +22,7 @@
 | 元件 | 微軟的說明 | 來源 |
 |---|---|---|
 | Visual C++ 可轉散發套件 | 只有取得 Visual Studio 授權的人可以隨自己的程式散布，並且不可以修改檔案。Community 版也包含在內 | [可轉散發的檔案](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution)、[轉散發 Visual C++ 檔案](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170) |
-| .NET 執行階段 | Windows 版的下載檔案使用 .NET Library License，其中多數檔案使用 MIT 授權。轉散發的條件還要閱讀授權條款的原文 | [授權說明](https://github.com/dotnet/core/blob/main/license-information.md)、[Windows 的授權說明](https://github.com/dotnet/core/blob/main/license-information-windows.md) |
+| .NET 執行階段 | Windows 版的下載檔案使用 .NET Library License，其中多數檔案使用 MIT 授權。條款允許隨自己的應用程式散布，不可以單獨散布，並要求使用者同意保護程度相當的條款。文件沒有說明是否包含完整的安裝程式，見實驗 26 | [授權說明](https://github.com/dotnet/core/blob/main/license-information.md)、[Windows 的授權說明](https://github.com/dotnet/core/blob/main/license-information-windows.md) |
 
 因此採用下列規則。
 
@@ -37,10 +37,10 @@
 
 | 元件 | 判斷是否已安裝 |
 |---|---|
-| Visual C++ v14 可轉散發套件，x64 和 x86 | 登錄表 `VisualStudio\14.0\VC\Runtimes\<架構>` 的版本 |
-| .NET 桌面執行階段，指定主要版本 | 登錄表 `dotnet\Setup\InstalledVersions\<架構>\sharedfx\Microsoft.WindowsDesktop.App`，或 `shared` 資料夾中的版本 |
+| Visual C++ v14 可轉散發套件，x64 和 x86 | 登錄表 32 位元檢視的 `VisualStudio\14.0\VC\Runtimes\<架構>`，讀取 `Installed` 和版本 |
+| .NET 桌面執行階段，指定主要版本 | `shared\Microsoft.WindowsDesktop.App` 資料夾中的版本。安裝位置從登錄表 32 位元檢視的 `dotnet\Setup\InstalledVersions\<架構>` 取得 |
 
-確切的機碼、32 位元檢視和版本比較的方式由實驗 26 確認。
+實驗 26 確認 .NET 在登錄表的版本清單不可靠，它會留下已經移除的版本，也會缺少已經安裝的版本，所以改以資料夾判斷。
 
 ### 4. 安裝的流程
 
@@ -77,5 +77,4 @@ README 目前承諾 Dew 製作的安裝檔不會連線到網路。這項功能�
 ## 還沒驗證
 
 - 第 3 節的判斷方式和第 4 節的流程都還沒有實際執行。
-- .NET Library License 對轉散發的完整條件還沒有閱讀原文。
 - 沒有網路、下載中斷，以及元件的安裝程式等待其他安裝工作時的行為。
